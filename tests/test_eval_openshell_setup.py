@@ -58,6 +58,25 @@ class _Double(FakeOpenShell):
             for one in listings
         ]
         self.held: list[list[str]] = []
+        # Of each of the backend's own commands: its name, the time and the most it was let to
+        # answer.
+        self.asked: list[tuple[str, float, int]] = []
+
+    def __call__(
+        self, argv: Sequence[str], *, stdin: bytes | None, timeout: float, max_output_bytes: int
+    ) -> CliResult:
+        command = argv[argv.index("--") + 1 :] if "--" in argv else []
+        if command[:2] == ["sh", "-c"] and command[2].startswith(HELPER_MARK):
+            self.asked.append(
+                (
+                    command[2].splitlines()[0][len(HELPER_MARK) :].strip(),
+                    timeout,
+                    max_output_bytes,
+                )
+            )
+        return super().__call__(
+            argv, stdin=stdin, timeout=timeout, max_output_bytes=max_output_bytes
+        )
 
     def _helper(self, sandbox: Any, script: str, args: list[str]) -> CliResult:
         what = script.splitlines()[0][len(HELPER_MARK) :].strip()
@@ -212,9 +231,54 @@ def test_what_the_trial_names_is_held_out_of_the_tree_that_comes_back(tmp_path: 
 
     ((hold, *named),) = cli.held
     assert named == ["./lock.json", "./node_modules"]
+    # Asked as the whole tree is: ten minutes and the half a minute the CLI is let to come
+    # back by itself, and four times the tree's bound of 50 MiB and 64 MiB more.
+    assert _held_ask(cli) == (630.0, 276_824_064)
     assert hold.startswith("./.assay-held-") and len(hold) == len("./.assay-held-") + 12
     assert all(one in "0123456789abcdef" for one in hold[-12:])
     assert _answers(cli)[-1:] == ["tree-held"]
+
+
+def _held_ask(cli: _Double) -> tuple[float, int]:
+    ((_, seconds, capture),) = [one for one in cli.asked if one[0] == "tree-held"]
+    return seconds, capture
+
+
+def test_a_held_tree_that_the_sandbox_cannot_hand_back_is_refused_in_these_words(
+    tmp_path: Path,
+) -> None:
+    cli = _Double(
+        [],
+        held_answer=CliResult(74, b"", b"Error: exec output could not be delivered intact", False),
+    )
+    backend = _backend(cli)
+    handle = backend.create(_spec(tmp_path / "w"))
+
+    with pytest.raises(SandboxError) as raised:
+        backend.copy_out(handle, tmp_path / "out", exclude=("node_modules",))
+
+    assert str(raised.value) == (
+        "cannot take the trial's tree out of the sandbox:"
+        " Error: exec output could not be delivered intact"
+    )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_held_archive_cut_off_before_it_was_all_taken_is_refused_in_these_words(
+    tmp_path: Path,
+) -> None:
+    # Not unpacked: half a tree would read as one where the rest had been deleted.
+    cli = _Double([], held_answer=CliResult(0, b"half of an archive", b"", True))
+    backend = _backend(cli)
+    handle = backend.create(_spec(tmp_path / "w"))
+
+    with pytest.raises(SandboxError) as raised:
+        backend.copy_out(handle, tmp_path / "out", exclude=("node_modules",))
+
+    assert str(raised.value) == (
+        "the trial's tree came back as more than 276824064 bytes of archive: too much to take back"
+    )
+    assert not (tmp_path / "out").exists()
 
 
 def test_each_holding_is_under_a_name_of_its_own(tmp_path: Path) -> None:
@@ -238,20 +302,6 @@ def test_where_nothing_is_named_the_tree_comes_back_as_it_did(tmp_path: Path) ->
     backend.copy_out(handle, tmp_path / "again", exclude=())
 
     assert cli.held == [] and _answers(cli)[-2:] == ["tree", "tree"]
-
-
-def test_a_held_tree_that_the_sandbox_cannot_hand_back_is_the_sandbox_s_own_failure(
-    tmp_path: Path,
-) -> None:
-    cli = _Double(
-        [],
-        held_answer=CliResult(74, b"", b"Error: exec output could not be delivered intact", False),
-    )
-    backend = _backend(cli)
-    handle = backend.create(_spec(tmp_path / "w"))
-
-    with pytest.raises(SandboxError, match="cannot take the trial's tree out of the sandbox"):
-        backend.copy_out(handle, tmp_path / "out", exclude=("node_modules",))
 
 
 # --- the scripts, run under sh ------------------------------------------------------------------
