@@ -455,8 +455,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had given up to it while other trials ran beside it, one whose result was being recorded, one
   claimed before any worker had it. Each is put back now, and as well when something that is no
   error of a trial's ends the run; a trial whose result was recorded stands. `assay eval status`
-  shows none of them running after an interrupted run. A resume ran such rows before too,
-  putting back every one left `running`.
+  shows none of them running after an interrupted run. Where what ends the run is no
+  interrupt — a worker's `SystemExit`, an error of the run's own — the run says `failed`
+  and no longer `running`, as a run still going on does. A resume ran such rows before
+  too, putting back every one left `running`, and continues such a run as it continues an
+  interrupted one.
 - `assay eval report` printed an arm's line as `harness=claude )` where the version of its
   harness was not recorded, and its JSON held an empty string for the version. The line reads
   `harness=claude version unknown)`, the words the review app's pages use, and the JSON holds
