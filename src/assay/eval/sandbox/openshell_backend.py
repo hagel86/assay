@@ -537,8 +537,6 @@ class OpenShellBackend:
         except SandboxError as error:
             _LOG.warning("sandbox %s: %s", box.name, error)
 
-    # -- What comes back --------------------------------------------------------------------
-
     def setup(
         self,
         handle: SandboxHandle,
@@ -564,24 +562,7 @@ class OpenShellBackend:
         after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
         return result, roots(changed(before, after))
 
-    def _listing(self, box: OpenShellHandle, *, seconds: float, cap: int) -> dict[str, str]:
-        """The work tree as the sandbox lists it, for what a command changed there. The
-        listing is small — a line for each file, link and directory — and is let to be as long
-        as the tree's archive may be. One that fails, that is cut off before it was all taken
-        or that is in no form to read is refused: half a listing would read as a tree of fewer
-        files."""
-        from assay.eval.sandbox.changes import read_listing
-        from assay.eval.sandbox.openshell_inside import LIST
-
-        ran = self._helper(box.name, LIST, seconds=seconds, cap=cap)
-        if ran.code != 0:
-            raise self._refusal(ran, "list the work tree")
-        if ran.truncated:
-            raise SandboxError(
-                f"the listing of the work tree came back as more than {cap} bytes: too much to"
-                " take back"
-            )
-        return read_listing(ran.stdout.decode("utf-8", "replace"))
+    # -- What comes back --------------------------------------------------------------------
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         """The work tree put at ``dest``. ``exclude`` names paths, from the tree's root, that
@@ -619,6 +600,25 @@ class OpenShellBackend:
                 " take back"
             )
         return ran.stdout
+
+    def _listing(self, box: OpenShellHandle, *, seconds: float, cap: int) -> dict[str, str]:
+        """The work tree as the sandbox lists it, for what a command changed there. The
+        listing is small — a line for each file, link and directory — and is let to be as long
+        as the tree's archive may be. One that fails, that is cut off before it was all taken
+        or that is in no form to read is refused: half a listing would read as a tree of fewer
+        files."""
+        from assay.eval.sandbox.changes import read_listing
+        from assay.eval.sandbox.openshell_inside import LIST
+
+        ran = self._helper(box.name, LIST, seconds=seconds, cap=cap)
+        if ran.code != 0:
+            raise self._refusal(ran, "list the work tree")
+        if ran.truncated:
+            raise SandboxError(
+                f"the listing of the work tree came back as more than {cap} bytes: too much to"
+                " take back"
+            )
+        return read_listing(ran.stdout.decode("utf-8", "replace"))
 
     @staticmethod
     def _land(archive: bytes, dest: Path) -> None:

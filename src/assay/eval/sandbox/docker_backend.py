@@ -555,6 +555,34 @@ class DockerBackend:
             session=session,
         )
 
+    def setup(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """Run the setup command ``argv`` in the sandbox's work tree, before the agent's
+        command: a container of the sandbox's own, on no network and holding no placeholder.
+        Said: how the run ended — the trial reads it — and the outermost paths the command
+        created, changed or removed under the work tree, which the host reads as the tree the
+        container mounts."""
+        assert isinstance(handle, DockerHandle)
+        from assay.eval.sandbox.changes import changed, describe, roots
+
+        work = handle.spec.work_tree
+        before = describe(work)
+        result = self.exec(
+            handle,
+            argv,
+            stdin=None,
+            timeout=timeout,
+            max_output_bytes=max_output_bytes,
+            offline=True,
+        )
+        return result, roots(changed(before, describe(work)))
+
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""
         self._remove_container(handle.container_name, env)
@@ -673,34 +701,6 @@ class DockerBackend:
             usage=usage,
             provider_signal=session.provider_signal if session is not None else None,
         )
-
-    def setup(
-        self,
-        handle: SandboxHandle,
-        argv: Sequence[str],
-        *,
-        timeout: timedelta,
-        max_output_bytes: int,
-    ) -> tuple[ExecResult, tuple[str, ...]]:
-        """Run the setup command ``argv`` in the sandbox's work tree, before the agent's
-        command: a container of the sandbox's own, on no network and holding no placeholder.
-        Said: how the run ended — the trial reads it — and the outermost paths the command
-        created, changed or removed under the work tree, which the host reads as the tree the
-        container mounts."""
-        assert isinstance(handle, DockerHandle)
-        from assay.eval.sandbox.changes import changed, describe, roots
-
-        work = handle.spec.work_tree
-        before = describe(work)
-        result = self.exec(
-            handle,
-            argv,
-            stdin=None,
-            timeout=timeout,
-            max_output_bytes=max_output_bytes,
-            offline=True,
-        )
-        return result, roots(changed(before, describe(work)))
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         """The work tree copied to ``dest``, links kept as links. ``exclude`` names paths, from
