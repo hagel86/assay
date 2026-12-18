@@ -363,6 +363,25 @@ def test_a_limit_of_the_runner_s_own_that_the_source_does_not_name_stands() -> N
     ]
 
 
+def test_the_processor_count_of_the_runner_s_own_stands_where_the_source_names_a_memory_alone() -> (
+    None
+):
+    # The other way round: the source speaks to the memory alone.
+    fake = FakeProcess([(0, "", "")])
+    given = DockerTestRunner(process=fake, limits=DockerLimits(cpus=1.0, memory_mb=4096))
+
+    given.limited(DockerLimits(memory_mb=8192)).run(A_DIGEST, TREE, ("true",), TIMEOUT)
+
+    assert _limits_of(fake.calls[0]) == [
+        "--cpus",
+        "1.0",
+        "--memory",
+        "8192m",
+        "--memory-swap",
+        "8192m",
+    ]
+
+
 def _mounts_of(call: Any) -> list[str]:
     return [call.argv[at + 1] for at, word in enumerate(call.argv) if word == "-v"]
 
