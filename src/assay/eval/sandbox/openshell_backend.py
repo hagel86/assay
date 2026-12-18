@@ -585,9 +585,10 @@ class OpenShellBackend:
             # The paths named are moved under one holding of the tree's own, which the archive
             # leaves out. Moved, since the tree is gone with the sandbox; under a name made for
             # this one archive, since `tar` matches an exclude by pattern, and a path of the
-            # tree could otherwise be named like one left out. The tree is not taken back again
-            # that way: the first copy's holding would be in it. The command ends where it finds
-            # a holding, and hands back nothing.
+            # tree could otherwise be named like one left out. The holding goes with the copy,
+            # and what was under it with the holding: a copy taken again carries neither. A
+            # holding found in the tree before anything is moved is none of this command's,
+            # and ends it.
             holding = f"./.assay-held-{secrets.token_hex(6)}"
             ran = self._helper(
                 box.name,

@@ -196,11 +196,13 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
     the patch made of the copy against the base — as it is always made, naming no path — shows
     the base's version of each of those paths and the agent's work elsewhere.
 
-    The paths are the sandbox's to say, so each is read before anything is taken away. One
-    that is not a path under the tree (:func:`_under_the_root`) is refused, and so is one above
-    which a link stands in the tree: what would be taken away and put back under it is then
-    elsewhere than in the tree. A path that is nowhere in the tree and nowhere in the base is
-    passed over.
+    The paths are the sandbox's to say, so each is read before anything is taken away under
+    it. One that is not a path under the tree (:func:`_under_the_root`) is refused, and so is
+    one above which a link stands in the tree: what would be taken away and put back under it
+    is then elsewhere than in the tree. What cannot be taken away or put back for an error of
+    the file system is refused as the sandbox's own, with the path named. A path that is
+    nowhere in the tree and nowhere in the base is passed over. The paths before one that is
+    refused have been put back already.
     """
     for path in moved:
         if not _under_the_root(path):
@@ -208,8 +210,8 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
                 f"cannot put the base back under {path!r}: not a path under the tree"
             )
         now = _reached(tree, path)
-        _take_away(now)
         try:
+            _take_away(now)
             _put_back(base / path, now)
         except OSError as error:
             raise SandboxError(f"cannot put the base back under {path}: {error}") from None

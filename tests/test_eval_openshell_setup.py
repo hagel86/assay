@@ -459,9 +459,8 @@ def test_the_held_tree_comes_back_without_what_is_named_and_with_all_else(tmp_pa
     assert (dest / "README").read_text(encoding="utf-8") == "read\n"
     assert not (dest / "node_modules").exists()
     assert not (dest / ".assay-held-0123456789ab").exists()
-    # What was named stands under the holding, out of the tree.
-    assert sorted(one.name for one in (work / _HOLD).iterdir()) == ["1", "2"]
-    assert (work / _HOLD / "1" / "a" / "f.js").is_file()
+    # What was named is gone from the tree, with the holding it was moved under.
+    assert not list(work.glob(".assay-held-*"))
     assert not (work / "node_modules").exists()
     assert not (work / "packages" / "app" / "node_modules").exists()
     assert (work / "packages" / "app" / "keep.txt").is_file()
@@ -494,7 +493,9 @@ def _names_of(work: Path) -> set[str]:
     return {"."} | {"./" + one.relative_to(work).as_posix() for one in work.rglob("*")}
 
 
-def test_two_named_paths_of_one_name_are_held_apart(tmp_path: Path) -> None:
+def test_two_named_paths_of_one_name_are_both_left_out(tmp_path: Path) -> None:
+    # Moved under the holding one by one, each to a name of its own: the second does not land
+    # on the first, and the command does not fail on it.
     work = _held_tree(tmp_path)
     whole = _names_of(work)
 
@@ -502,11 +503,10 @@ def test_two_named_paths_of_one_name_are_held_apart(tmp_path: Path) -> None:
 
     assert (code, said) == (0, "")
     assert _archive_names(archive) == whole - {"./a/x", "./b/x"}
-    assert (work / _HOLD / "1").read_text(encoding="utf-8") == "a\n"
-    assert (work / _HOLD / "2").read_text(encoding="utf-8") == "b\n"
+    assert _names_of(work) == whole - {"./a/x", "./b/x"}
 
 
-def test_a_link_that_is_named_is_held_and_the_tree_about_it_comes_back(tmp_path: Path) -> None:
+def test_a_link_that_is_named_is_gone_and_the_tree_about_it_comes_back(tmp_path: Path) -> None:
     work = _held_tree(tmp_path)
     whole = _names_of(work)
 
@@ -514,11 +514,11 @@ def test_a_link_that_is_named_is_held_and_the_tree_about_it_comes_back(tmp_path:
 
     assert (code, said) == (0, "")
     assert _archive_names(archive) == whole - {"./node_modules/link"}
-    assert (work / _HOLD / "1").is_symlink()
+    assert _names_of(work) == whole - {"./node_modules/link"}
 
 
 def test_the_order_the_paths_are_named_in_is_not_kept_of_them(tmp_path: Path) -> None:
-    # The outermost and one under it: one is held, and the other is gone with it.
+    # The outermost and one under it: the outer is left out, and the other with it.
     work = _held_tree(tmp_path)
     whole = _names_of(work)
 
