@@ -11,10 +11,16 @@ import os
 import shutil
 import stat
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 from assay.eval.patch import Extracted, Rejected, extract_patch
+from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxLimits, SandboxSpec
 from assay.eval.sandbox.changes import as_before
+from assay.testing.fake_sandbox import FakeExecStep
+from assay.testing.fake_setup import FakeSetupBackend
 
 _LEFT_OUT = ("lock.json", "node_modules", "old.txt", "src/gen", "vendor/x")
 
@@ -272,3 +278,122 @@ def test_a_link_the_agent_made_is_still_refused_where_only_the_command_s_is_left
     assert _patch_of(base, final, *_LEFT_OUT) == Rejected(
         "symlink", "symlink not allowed: src/link"
     )
+
+
+# --- what is put back stays under the tree ----------------------------------------------------
+
+
+def test_a_link_the_agent_left_above_a_left_out_path_is_not_followed(tmp_path: Path) -> None:
+    # The command changed what is under `src/gen`; the agent then replaced `src` by a link to a
+    # directory of another tree. The paths left out are read off the sandbox, and the tree is
+    # not read for links until the patch is made of it: what is taken away and put back is to
+    # reach no directory but the tree's own.
+    other = _tree(tmp_path, "other", setup=False, agent=False)
+    (other / "src" / "gen" / "a.go").write_text("package other\n", encoding="utf-8")
+    base = _base(tmp_path / "base")
+    final = _tree(tmp_path, "final", setup=False, agent=True)
+    shutil.rmtree(final / "src")
+    os.symlink(other / "src", final / "src")
+
+    for moved in (("src/gen/a.go",), ("src/gen",)):
+        with pytest.raises(SandboxError, match="cannot put the base back under src/gen"):
+            as_before(base, final, moved)
+
+    assert [str(one.relative_to(other)) for one in other.rglob("*")] == [
+        "src",
+        "src/gen",
+        "src/gen/a.go",
+    ]
+    assert (other / "src" / "gen" / "a.go").read_text(encoding="utf-8") == "package other\n"
+    assert (final / "src").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["", ".", "..", "../base", "src/../app.py", "src//gen", "src/./gen", "src/gen/"],
+)
+def test_a_left_out_path_that_is_not_one_under_the_tree_is_refused_and_the_trees_stand(
+    tmp_path: Path, named: str
+) -> None:
+    # Nothing is taken away before the path is read as one under the tree: a path that is the
+    # tree, above it, absolute or spelled otherwise would take away what the agent did, or
+    # what is not the trial's.
+    base = _base(tmp_path / "base")
+    final = _tree(tmp_path, "final", setup=True, agent=True)
+
+    for one in (named, str(final / "src")):
+        with pytest.raises(SandboxError, match="cannot put the base back under"):
+            as_before(base, final, (one,))
+
+    assert (base / "app.py").read_text(encoding="utf-8") == "def add(a, b):\n    return a - b\n"
+    assert (final / "app.py").read_text(encoding="utf-8") == "def add(a, b):\n    return a + b\n"
+    assert (final / "node_modules" / "pkg" / "index.js").is_file()
+
+
+def test_a_directory_of_a_left_out_path_that_the_agent_made_a_file_is_refused(
+    tmp_path: Path,
+) -> None:
+    # The command's file would be put back under a directory the agent no longer has: the
+    # agent's file is not taken away for it.
+    base = _base(tmp_path / "base")
+    final = _tree(tmp_path, "final", setup=False, agent=True)
+    shutil.rmtree(final / "src" / "gen")
+    (final / "src" / "gen").write_text("the agent's file\n", encoding="utf-8")
+
+    with pytest.raises(SandboxError, match="cannot put the base back under src/gen/a.go"):
+        as_before(base, final, ("src/gen/a.go",))
+
+    assert (final / "src" / "gen").read_text(encoding="utf-8") == "the agent's file\n"
+
+
+# --- from the sandbox to the patch, on the fake backend ----------------------------------------
+
+
+_DONE = ExecResult(
+    exit_code=0, timed_out=False, stdout="", stderr="", truncated=False, wall_seconds=0.0
+)
+_LIMITS = SandboxLimits(cpus=1.0, memory_mb=512, pids=128, tmp_mb=64, max_tree_mb=50)
+
+
+def _spec(work: Path) -> SandboxSpec:
+    return SandboxSpec(
+        name="one",
+        image="sha256:" + "a" * 64,
+        work_tree=work,
+        input_files={"prompt.txt": b"solve it"},
+        bundle=None,
+        env={},
+        limits=_LIMITS,
+    )
+
+
+def test_from_the_sandbox_to_the_patch_the_agent_s_work_alone_is_graded(tmp_path: Path) -> None:
+    # The whole of it, on the fake backend: the command's changes are read off the tree, the
+    # tree is copied out without them, the base is put back under them, and the patch is made.
+    base = _base(tmp_path / "base")
+    work = tmp_path / "work"
+    shutil.copytree(base, work)
+    backend = FakeSetupBackend(
+        script=[
+            FakeExecStep(result=_DONE, mutate=lambda tree: _ran_setup(tree, nested_git=False)),
+            FakeExecStep(result=_DONE, mutate=_agent_worked),
+        ]
+    )
+    handle = backend.create(_spec(work))
+    waited = timedelta(minutes=5)
+
+    _, left_out = backend.setup(
+        handle, ["make", "generate"], timeout=waited, max_output_bytes=1 << 16
+    )
+    backend.exec(handle, ["agent"], stdin="solve", timeout=waited, max_output_bytes=1 << 16)
+    out = tmp_path / "out"
+    backend.copy_out(handle, out, exclude=left_out)
+
+    assert left_out == ("lock.json", "node_modules", "old.txt", "src/gen/a.go")
+    as_before(base, out, left_out)
+    kept = extract_patch(base, out)
+    assert isinstance(kept, Extracted) and kept.files == ("app.py", "src/build/g.go", "src/new.py")
+    graded = _applied(base, kept.patch, tmp_path / "graded")
+    assert (graded / "lock.json").read_text(encoding="utf-8") == '{"locked": false}'
+    assert (graded / "old.txt").is_file()
+    assert not (graded / "node_modules").exists()

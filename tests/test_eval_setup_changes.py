@@ -201,6 +201,17 @@ def test_a_directory_that_cannot_be_read_says_so_too(tmp_path: Path) -> None:
     assert roots(changed(before, describe(tree))) == ("held",)
 
 
+@_A_SKIP
+def test_a_tree_whose_root_cannot_be_read_is_refused(tmp_path: Path) -> None:
+    # The root is no path under the tree: described, it would be left out as nothing and as
+    # everything at once.
+    tree = _tree(tmp_path / "work", **{"a.txt": "one\n"})
+    tree.chmod(0)
+
+    with pytest.raises(SandboxError, match="cannot read the work tree"):
+        describe(tree)
+
+
 def test_a_special_file_is_said_to_be_one_and_no_file(tmp_path: Path) -> None:
     tree = _tree(tmp_path / "work", **{"pipe": "text\n"})
     before = describe(tree)
@@ -399,6 +410,30 @@ def test_a_line_that_is_in_no_form_of_the_listing_is_refused(line: str) -> None:
         read_listing("1479881546 3 ./a.txt\n" + line + "\n")
 
 
+@pytest.mark.parametrize(
+    "twice",
+    [
+        "1479881546 3 ./a.txt\n1479881546 3 ./a.txt\n",
+        "d ./a.txt\n1479881546 3 ./a.txt\n",
+        "1479881546 3 ./a.txt\nd ./a.txt\n",
+        "l 61620a\t./a.txt\nd ./a.txt\n",
+        "o ./a.txt\n1479881546 3 ./a.txt\n",
+    ],
+    ids=[
+        "a file twice",
+        "a directory, then a file",
+        "a file, then a directory",
+        "a link, then a directory",
+        "another entry, then a file",
+    ],
+)
+def test_a_path_the_listing_names_twice_is_refused(twice: str) -> None:
+    # A path is one thing in a tree, and one line says what: a second is a listing of a tree
+    # that changed under the passes, or of no tree.
+    with pytest.raises(SandboxError, match="cannot read the listing of the work tree"):
+        read_listing(twice)
+
+
 def test_the_listing_names_itself_as_the_backend_s_commands_do(tmp_path: Path) -> None:
     assert LIST.splitlines()[0] == f"{HELPER_MARK}list"
 
@@ -460,7 +495,7 @@ def test_the_listing_fails_where_cksum_leaves_a_file_out(tmp_path: Path) -> None
     # A line for every file find named, and no more: one missing would pass the next file's
     # checksum to it, and half a listing would read as a tree of fewer files.
     tree = _tree(tmp_path / "work", a="one\n", b="two\n", c="three\n")
-    written = _cksum_of(tmp_path / "bin", '$cksum "$@" | sed \'$d\'' + "\n")
+    written = _cksum_of(tmp_path / "bin", "$cksum \"$@\" | sed '$d'" + "\n")
 
     code, out = _sh(_listing_of(tree), (), tree, first=written)
 
