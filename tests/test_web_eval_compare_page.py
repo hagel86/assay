@@ -613,7 +613,7 @@ SHELL = "openshell-2026-12-06"  # the same, on another sandbox backend
 
 def cap_note(run: str) -> str:
     """What a page says of a capped ``run`` that recorded no rule."""
-    return f"The token-cap rule is not recorded (made before PR #271) for {run}."
+    return f"The token-cap rule is not recorded for {run}."
 
 
 @pytest.fixture
