@@ -48,7 +48,8 @@ class EvalRun:
     assay_version: str
     # The config's hash with its budget left out: None for runs recorded before it was.
     config_hash_no_budget: str | None = None
-    # STUB: the rule the run's per-trial token cap is counted by, by name; None where none is
+    # The rule the run's per-trial token cap is counted by, by name; None for a run recorded
+    # before it was kept, whatever rule it ran under.
     token_cap_rule: str | None = None
 
 
@@ -221,7 +222,7 @@ class EvalStore:
         row = conn.execute(
             "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
             "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
-            "config_hash_no_budget "
+            "config_hash_no_budget, token_cap_rule "
             "FROM eval_runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
@@ -243,7 +244,7 @@ class EvalStore:
         assay_version: str,
         status: str = "running",
         config_hash_no_budget: str | None = None,
-        token_cap_rule: str | None = None,  # STUB: taken, and written nowhere
+        token_cap_rule: str | None = None,
     ) -> EvalRun:
         if status not in _RUN_STATUSES:
             raise EvalStoreError(f"invalid run status: {status!r}")
@@ -252,8 +253,8 @@ class EvalStore:
             conn.execute(
                 "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
                 "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
-                "assay_version, config_hash_no_budget) "
-                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "assay_version, config_hash_no_budget, token_cap_rule) "
+                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     created_at,
@@ -267,6 +268,7 @@ class EvalStore:
                     budget_json,
                     assay_version,
                     config_hash_no_budget,
+                    token_cap_rule,
                 ),
             )
             return self._require_run(conn, run_id)
@@ -276,7 +278,7 @@ class EvalStore:
             row = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
                 "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
-                "config_hash_no_budget "
+                "config_hash_no_budget, token_cap_rule "
                 "FROM eval_runs WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
@@ -289,7 +291,8 @@ class EvalStore:
             rows = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
                 "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
-                "config_hash_no_budget FROM eval_runs ORDER BY created_at DESC, rowid DESC"
+                "config_hash_no_budget, token_cap_rule "
+                "FROM eval_runs ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
             return tuple(_row_to_run(r) for r in rows)
 

@@ -126,7 +126,8 @@ def _app(
 
 
 def _term(app: WebApp, run_id: str = "capped") -> str:
-    """What the run's page says in its term "Token cap per trial", as a browser reads it."""
+    """What the run's page writes in its term "Token cap per trial": the inside of the term's
+    ``dd``, as the page holds it, entities and all."""
     with served(app) as running:
         return _term_of(running, run_id)
 
@@ -135,8 +136,9 @@ def _term_of(running: Site, run_id: str) -> str:
     page = running.get(f"/eval/run/{run_id}")
 
     assert page.status == 200
-    (term,) = re.findall(r"<dt>Token cap per trial</dt><dd>(.*?)</dd>", flat(page.text))
-    return _text(term)
+    found: list[str] = re.findall(r"<dt>Token cap per trial</dt><dd>(.*?)</dd>", flat(page.text))
+    (term,) = found
+    return term
 
 
 # --- what a run records -------------------------------------------------------------------------
@@ -292,7 +294,7 @@ def test_a_run_planned_under_this_assay_has_its_page_say_the_rule_in_words(
     with served(review_app(tmp_path, cfg)) as running:
         said = _term_of(running, run_id)
 
-    assert said == f"600000 ({WORDS})"
+    assert _text(said) == f"600000 ({WORDS})"
 
 
 # --- what a run's page says of it ---------------------------------------------------------------
@@ -303,7 +305,7 @@ def test_a_run_page_says_the_rule_the_run_recorded(
 ) -> None:
     app = _app(tmp_path, monkeypatch, rule=RULE, budget_json=CAPPED)
 
-    assert _term(app) == f"600000 ({WORDS})"
+    assert _text(_term(app)) == f"600000 ({WORDS})"
 
 
 def test_a_run_page_says_of_a_run_that_recorded_no_rule_that_none_is_recorded(
@@ -311,7 +313,7 @@ def test_a_run_page_says_of_a_run_that_recorded_no_rule_that_none_is_recorded(
 ) -> None:
     app = _app(tmp_path, monkeypatch, rule=None, budget_json=CAPPED)
 
-    assert _term(app) == f"600000 ({UNRECORDED})"
+    assert _text(_term(app)) == f"600000 ({UNRECORDED})"
 
 
 def test_a_run_page_names_a_rule_it_knows_no_words_of_and_invents_none(
@@ -319,7 +321,7 @@ def test_a_run_page_names_a_rule_it_knows_no_words_of_and_invents_none(
 ) -> None:
     app = _app(tmp_path, monkeypatch, rule=STRANGER, budget_json=CAPPED)
 
-    assert _term(app) == f"600000 ({UNKNOWN})"
+    assert _text(_term(app)) == f"600000 ({UNKNOWN})"
 
 
 def test_a_rule_s_name_is_shown_as_text_whatever_it_holds(
@@ -327,10 +329,11 @@ def test_a_rule_s_name_is_shown_as_text_whatever_it_holds(
 ) -> None:
     hostile = '<img src=x onerror="alert(1)">'
     app = _app(tmp_path, monkeypatch, rule=hostile, budget_json=CAPPED)
+    term = _term(app)
 
-    assert (
-        _term(app)
-        == f"600000 ({shown(hostile)} is not a token-cap rule this app knows the words of)"
+    assert hostile not in term, "the name is shown as text and is never read as markup"
+    assert term == (
+        f"600000 ({shown(hostile)} is not a token-cap rule this app knows the words of)"
     )
 
 
@@ -342,7 +345,7 @@ def test_on_the_backend_that_counts_no_tokens_the_cap_is_said_not_enforced_whate
     must not say how the gateway counts, recorded or not, when no gateway counts."""
     app = _app(tmp_path, monkeypatch, rule=rule, budget_json=CAPPED, backend="openshell")
 
-    assert _term(app) == NOT_ENFORCED
+    assert _text(_term(app)) == NOT_ENFORCED
 
 
 @pytest.mark.parametrize("rule", RULES, ids=["recorded", "not recorded", "not known"])
@@ -351,4 +354,4 @@ def test_a_run_that_set_no_cap_says_none_whatever_its_rule(
 ) -> None:
     app = _app(tmp_path, monkeypatch, rule=rule)
 
-    assert _term(app) == "none"
+    assert _text(_term(app)) == "none"

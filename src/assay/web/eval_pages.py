@@ -423,6 +423,11 @@ _CAP_RULE = (
     "Token-cap counting changed in PR #271 (cache reads now count a tenth); "
     "runs are not marked with the rule they used."
 )
+# How the per-trial token cap counts, by the name of the rule a run recorded when it was
+# planned. A name stands for one rule for good: a new rule takes a new name, and the old one
+# keeps wording the runs that recorded it.
+_CAP_RULES = {"cache_read_tenth": "a token read from the provider's cache counts as a tenth of one"}
+_RULE_NOT_RECORDED = "rule not recorded (made before PR #271)"
 _CAP_NOTE = '<p class="flag">{said}</p>\n'
 _ROWGROUP = '<tr><th scope="rowgroup" colspan="3">{name} ({count})</th></tr>\n'
 _TASK_GROUP = "<tbody>\n" + _ROWGROUP + "{rows}</tbody>\n"
@@ -2322,16 +2327,19 @@ def _statement(t: Pen, catalog: FileCatalog, trial: EvalTrial) -> str:
     return said
 
 
-def _cap_words(cap: int | None, backend: str, rule: str | None = None) -> str:
-    """A run's per-trial token cap: with how the gateway counts it, with that the backend
-    counts no tokens and holds nothing, or as none where the run set none."""
-    if rule is not None:
-        pass  # STUB: the rule the run recorded is read nowhere yet
+def _cap_words(cap: int | None, backend: str, rule: str | None) -> str:
+    """A run's per-trial token cap: with how the gateway counts it by the rule the run
+    recorded, with that none is recorded where the run stored none, with that the backend counts
+    no tokens and holds nothing, or as none where the run set none. A rule this app knows no
+    words of is named as that, and none are invented for it."""
     if cap is None:
         return "none"
     if backend == "openshell":
         return f"{cap} (not enforced: this backend counts no tokens)"
-    return f"{cap} (a token read from the provider's cache counts as a tenth of one)"
+    if rule is None:
+        return f"{cap} ({_RULE_NOT_RECORDED})"
+    known = _CAP_RULES.get(rule) or f"{rule} is not a token-cap rule this app knows the words of"
+    return f"{cap} ({known})"
 
 
 def _pct(value: float | None) -> str:

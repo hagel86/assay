@@ -170,7 +170,7 @@ def test_a_run_page_says_its_per_trial_token_cap_and_how_the_cap_counts(
         page = running.get("/eval/run/capped")
 
     assert page.status == 200
-    words = shown("600000 (a token read from the provider's cache counts as a tenth of one)")
+    words = shown("600000 (rule not recorded (made before PR #271))")
     assert f"<dt>Token cap per trial</dt><dd>{words}</dd>" in flat(page.text)
 
 

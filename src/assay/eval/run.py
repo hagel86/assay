@@ -547,6 +547,10 @@ def run_eval(
                 sandbox_backend=config.sandbox.backend,
                 budget_json=canonical_json(config.budget),
                 assay_version=__version__,
+                # The rule the gateway counts the per-trial cap by, as a run records it; the
+                # eval pages word it by the same name. It is no field of the config, so no hash
+                # and no fingerprint takes it in.
+                token_cap_rule="cache_read_tenth",
             )
             for record in records:
                 store.add_arm(record)
