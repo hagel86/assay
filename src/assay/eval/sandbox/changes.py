@@ -137,7 +137,8 @@ def read_listing(text: str) -> dict[str, str]:
             crc, size, path = summed.groups()
             found[_listed(path)] = f"f-{size}:{crc}"
     for path in running:
-        if path not in found:
+        # A file the listing named, and once: what is not a file's line is no line to say so of.
+        if not found.get(path, "").startswith("f-"):
             _refused()
         found[path] = "f+" + found[path][2:]
     return found
@@ -176,12 +177,14 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
 
 
 def _take_away(path: Path) -> None:
-    """What stands at ``path``, link, file or directory with all under it; nothing where
-    nothing does."""
-    if path.is_symlink() or path.is_file():
+    """What stands at ``path`` — a link, a file, a fifo or a socket, or a directory with all
+    under it; nothing where nothing does."""
+    if path.is_symlink():
         path.unlink()
     elif path.is_dir():
         shutil.rmtree(path)
+    elif os.path.lexists(path):
+        path.unlink()
 
 
 def _put_back(was: Path, now: Path) -> None:
