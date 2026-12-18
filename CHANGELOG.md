@@ -28,7 +28,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out is left out by path: the agent's changes under a path the command changed are not in the
   patch, and a file the command made that the agent copied or moved elsewhere is in it under
   its new name. `assay.testing.fake_setup.FakeSetupBackend` is the fake backend with the two
-  operations. No trial runs a setup command yet: the eval config names none.
+  operations. No trial ran a setup command before the next entry.
+- A trial runs its task's setup command before the agent, so that the agent can run the
+  repository's own tests instead of fixing code blind. An eval config names a command for a
+  task source (`setup.sources.<source id>`: `command`, a list of words run as written, and
+  `timeout`, ten minutes where none is written), by source so that repositories differ; a
+  source it names none for has its trials run as they always did, call for call. On each fresh
+  copy of the base tree, before any sandbox of the agent's is made, the command runs there at
+  the base commit with no network and no credential: `SetupSandbox` has a third operation,
+  `prepare`, which makes a sandbox from the spec's image, limits and work tree alone, runs the
+  command and takes the sandbox away, whatever came of it. The Docker backend runs it in a
+  container given no network, with no gateway made for it; the OpenShell backend, where the
+  tree is the sandbox's own, makes a sandbox with no provider under a policy with no network in
+  it, and the tree that sandbox hands back stands on the host in place of the one sent, within
+  the bound `sandbox.max_tree_mb` gives a tree's archive. A setup command asked of a sandbox
+  that has a provider is refused there and nothing runs. The agent's sandbox is then made of the
+  tree as the command left it. The tree taken back from it leaves out what the command changed
+  and the base is put back under those paths before the patch is made of it, so the patch is
+  the agent's alone: it sets no `tests_modified`, trips no protected glob, and a generated tree
+  of any size is nothing to its size. The prompt is the same with a command as without, and the
+  test patch is applied where it always was. How long the command took and what it changed are
+  kept with the trial in a table of their own (`eval_trial_setup`, migration 0016), apart from
+  the agent's wall time and tokens; a trial recorded before has none, and nothing is said of
+  any setup. A command that exits non-zero, is cut off or cannot run ends the trial as an infra
+  error by `setup_failed`, with what came of it and the end of what it said in the agent log,
+  scrubbed, and the agent's command never runs; a resume runs the trial again. A run whose
+  backend cannot run the command is refused before any trial. A command named for a source no
+  selected task is from is said of on stderr, for no trial runs it. What is left out is left
+  out by path, and by nothing else: the agent's changes under a path the command changed are
+  not in the patch, so a setup command is to change no path the agent has work under. The
+  `setup` block stands in the config's canonical form, so every config's hash moves.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no

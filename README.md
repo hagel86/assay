@@ -290,6 +290,11 @@ gateway:
 sandbox:
   # The gateway runs in a container of its own, from a stock Python image pinned by digest.
   gateway_image: python@sha256:0000000000000000000000000000000000000000000000000000000000000000
+setup:
+  sources:
+    org/repo:                        # a task source, as the catalog names it
+      command: [npm, ci, --offline]  # run in /work before the agent, with no network
+      timeout: 10m
 ```
 
 ```bash
@@ -336,6 +341,16 @@ money is the harness's own: a harness that reports what a trial spent at the mod
 price (Claude Code does, in its line of result) has it shown per trial and summed per arm,
 in the report and on the run's page, as the harness's estimate and not as a bill. A trial
 whose harness said none is left out of those sums.
+
+**Setup before the agent.** Nothing installs a repository's dependencies in a trial, so an agent
+cannot run the repository's own tests unless the config says how. `setup.sources` names a setup
+command for a task source. It runs in `/work` at the base commit before the agent starts, with
+no network and no credential, and its time is kept apart from the agent's. What the command
+creates or changes stays out of the patch, so the patch is the agent's alone. A command that
+fails or times out ends the trial as an infra error (`setup_failed`) and the agent never runs.
+The agent's own edits under a path the command changed are left out too, so keep the command
+off the paths the agent has work under. A source with no command runs its trials as it always
+did ([docs/SPEC.md](docs/SPEC.md), section 4.10).
 
 Trials run `max_parallel` at once. A number written in the config is that number, any integer
 of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
