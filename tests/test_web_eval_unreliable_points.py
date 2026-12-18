@@ -32,6 +32,7 @@ from test_web_eval_trends import (
     PASSED,
     TIDES,
     TREND,
+    _rows,
     _shown,
     _tide,
     opened,
@@ -372,6 +373,19 @@ def test_the_style_sheet_greys_the_row_of_a_point_that_is_not_drawn(tides: Site)
 
     for selector in GREYED:
         assert _value(_declarations(css, selector), "color") == "var(--muted)", selector
+
+
+def test_a_series_heading_counts_every_point_of_the_series_drawn_or_not(
+    tides: Site, tmp_path: Path
+) -> None:
+    """A series' heading in the table counts the points the series holds: four where one of its
+    four is left out of the timeline, over the four rows under it."""
+    _unsound_run(tmp_path)
+
+    rows = _rows(_shown(tides))
+
+    assert [one for one in rows if len(one) == 1] == [["m1 (4)"], ["m2 (4)"]]
+    assert len([one for one in rows if len(one) > 1]) == 8, "four rows in each series"
 
 
 # --- what the page says of it -------------------------------------------------------------------
