@@ -29,12 +29,19 @@ class SetupSandbox(SandboxBackend, Protocol):
         timeout: timedelta,
         max_output_bytes: int,
     ) -> tuple[ExecResult, tuple[str, ...]]:
-        """Run ``argv`` in the sandbox's work tree, on no network, before the agent's command.
-        Said: how the run ended, and the outermost paths the command created, changed or
-        removed under the work tree."""
+        """Run ``argv`` in the sandbox's work tree before the agent's command. Said: how the
+        run ended, and the outermost paths the command created, changed or removed under the
+        work tree.
+
+        What the command can reach is the backend's to say, and each says: the Docker
+        backend's runs on no network and holds none of the trial's credentials; the OpenShell
+        backend's runs as the agent's command does, under the sandbox's own policy, and what
+        that policy refuses it is logged with the agent's refusals."""
         ...
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         """The work tree put at ``dest`` without the paths ``exclude`` names, from the tree's
-        root, and all that is under them."""
+        root, and all that is under them. A tree copied out once that way is not copied out
+        again so: a backend may refuse it, as what the first copy left out is then still in
+        the sandbox's own tree."""
         ...

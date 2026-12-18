@@ -369,7 +369,11 @@ under them. The Docker backend and the OpenShell backend both are one. What `set
 what is left out is read with `assay.eval.sandbox.changes`: a tree is described by what each of
 its files holds and whether its owner may run it, by where each of its links points, and by its
 directories; what two descriptions disagree on is what changed; and a tree is put back as the
-base holds it under the paths named.
+base holds it under the paths named. The Docker backend's command runs on no network; the
+OpenShell backend's runs under the sandbox's own policy, whose refusals of it are logged with
+the agent's. What is left out is left out by path: the agent's changes under a path the command
+changed are not in the patch, and a file the command made that the agent moved elsewhere is in
+it under its new name, so a setup command is to change no path the agent has work under.
 
 ### 3.2 Per-HUT notes
 
