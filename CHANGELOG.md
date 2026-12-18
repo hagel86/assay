@@ -417,6 +417,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The compare page and the trends page said of any page holding a run that set a per-trial
+  token cap that token-cap counting changed in PR #271, and that runs are not marked with the
+  rule they used. A run records its rule now, and each page names the runs whose caps are not
+  all counted by one recorded rule. Where two or more rules were recorded, each is said in its
+  own words with the runs that recorded it — "The token-cap rule differs: a token read from
+  the provider's cache counts as a tenth of one (run-b) and cache_read_fifth is not a
+  token-cap rule this app knows the words of (run-c)." — and where a run recorded none, that
+  run is: "The token-cap rule is not recorded (made before PR #271) for run-a." Where every
+  capped run on the page recorded one rule, nothing is said. A cap on the OpenShell backend,
+  which counts no tokens, is passed over, and a run is named once however many of its arms
+  are chosen.
 - A run's page showed an arm's cost as one sentence in the narrowest column of its arms table:
   111 pixels at 1280, where the table takes its whole box, for 139 characters once the note of a
   cut-off stood in it, and a row of the table stood 289 pixels high — 97 and 332 under a classic
