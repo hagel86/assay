@@ -201,8 +201,14 @@ def test_a_run_that_was_cut_off_comes_back_as_one(tmp_path: Path) -> None:
         CliResult(1, b"", b"find: cannot read ./x: Permission denied", False),
         CliResult(0, b"1479881546 3 ./a.txt\nand then something else\n", b"", False),
         CliResult(0, b"x ./a.txt\n", b"", False),
+        CliResult(0, b"1479881546 3 ./caf\xe9\n", b"", False),
     ],
-    ids=["the listing failed", "a line in no form", "a path the listing does not name"],
+    ids=[
+        "the listing failed",
+        "a line in no form",
+        "a path the listing does not name",
+        "a name that is no text",
+    ],
 )
 def test_a_listing_that_cannot_be_read_is_the_sandbox_s_own_failure(
     tmp_path: Path, answer: CliResult
@@ -291,6 +297,21 @@ def test_each_holding_is_under_a_name_of_its_own(tmp_path: Path) -> None:
 
     (first, _), (second, _) = cli.held
     assert first != second
+
+
+def test_a_tree_copied_out_with_paths_held_is_not_copied_out_again_holding_others(
+    tmp_path: Path,
+) -> None:
+    # The first copy's holding is still in the tree: a second copy would hand back what was
+    # left out, under the holding's name.
+    work = _held_tree(tmp_path)
+    (code, _, _), _ = _sh(TREE_HELD, (_HOLD, "./node_modules"), work), None
+    assert code == 0
+
+    code, archive, _ = _sh(TREE_HELD, ("./.assay-held-ba9876543210", "./a"), work)
+
+    assert code != 0
+    assert archive == b""
 
 
 def test_where_nothing_is_named_the_tree_comes_back_as_it_did(tmp_path: Path) -> None:
