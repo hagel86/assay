@@ -345,6 +345,24 @@ def test_a_limit_the_runner_already_had_is_replaced_not_added_to() -> None:
     assert argv[argv.index("--pids-limit") + 1] == "64", argv
 
 
+def test_a_limit_of_the_runner_s_own_that_the_source_does_not_name_stands() -> None:
+    # The source speaks to the processors alone: the memory the runner was given is still
+    # the memory of its containers.
+    fake = FakeProcess([(0, "", "")])
+    given = DockerTestRunner(process=fake, limits=DockerLimits(cpus=1.0, memory_mb=4096))
+
+    given.limited(DockerLimits(cpus=4.0)).run(A_DIGEST, TREE, ("true",), TIMEOUT)
+
+    assert _limits_of(fake.calls[0]) == [
+        "--cpus",
+        "4.0",
+        "--memory",
+        "4096m",
+        "--memory-swap",
+        "4096m",
+    ]
+
+
 def _mounts_of(call: Any) -> list[str]:
     return [call.argv[at + 1] for at, word in enumerate(call.argv) if word == "-v"]
 
