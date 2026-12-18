@@ -298,6 +298,13 @@ def _every_row(cfg: EvalConfig) -> list[EvalTrial]:
         return [row for run in store.list_runs() for row in store.trials(run.run_id)]
 
 
+def _the_run_says(cfg: EvalConfig) -> str:
+    """The status of the catalog's one run, as whatever ended the run left it."""
+    with FileCatalog(cfg.catalog_path()) as cat:
+        (run,) = EvalStore(cat).list_runs()
+        return str(run.status)
+
+
 def test_what_ends_the_run_other_than_an_interrupt_puts_the_trials_back_before_it_leaves(
     tmp_path: Path,
 ) -> None:
@@ -323,6 +330,8 @@ def test_what_ends_the_run_other_than_an_interrupt_puts_the_trials_back_before_i
         ("pending", None),
         ("pending", None),
     ]
+    # The run itself does not say it is going on either.
+    assert _the_run_says(cfg) == "failed"
 
 
 def test_what_ends_the_run_other_than_an_interrupt_puts_the_trial_back_with_one_worker(
@@ -347,6 +356,8 @@ def test_what_ends_the_run_other_than_an_interrupt_puts_the_trial_back_with_one_
         ("pending", None),
         ("pending", None),
     ]
+    # The run itself does not say it is going on either.
+    assert _the_run_says(cfg) == "failed"
 
 
 def test_an_interrupt_landing_as_a_result_is_recorded_puts_the_trial_back_with_one_worker(
