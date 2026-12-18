@@ -279,7 +279,7 @@ class _V:
 
 def parse_eval_config(data: object) -> EvalConfig:
     v = _V()
-    root = v.mapping(data, "", _TOP_KEYS)
+    root = v.mapping(data, "", _TOP_KEYS | {"setup"})
     if root is None:
         raise ConfigError(["config: root document must be a mapping"])
 

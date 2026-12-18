@@ -144,6 +144,20 @@ class ReplaySpec:
     max_mb: int = 20
 
 
+# How long a setup command has where its source names no time for it.
+SETUP_TIMEOUT = timedelta(minutes=10)
+
+
+@dataclass(frozen=True)
+class SourceSetup:
+    """A task source's setup command, run in a trial's work tree before the agent's command.
+    ``source_id`` is the source's id as the catalog names it, so that repositories differ."""
+
+    source_id: str
+    command: tuple[str, ...]
+    timeout: timedelta = SETUP_TIMEOUT
+
+
 @dataclass(frozen=True)
 class HarnessSpec:
     name: str
@@ -189,6 +203,7 @@ class EvalConfig:
     gateway: GatewayConfig = GatewayConfig()
     stats: StatsSpec = StatsSpec()
     replay: ReplaySpec = ReplaySpec()
+    setup: tuple[SourceSetup, ...] = ()
     # Where the config was read from, where it was read from a file, as the path was given. It
     # is no part of what the config says: it takes part in neither equality nor the canonical
     # form, so neither in a config's hash nor in what a run stores of it.
@@ -214,6 +229,11 @@ class EvalConfig:
             if arm.id == arm_id:
                 return arm
         raise KeyError(arm_id)
+
+    def setup_for(self, source_id: str) -> SourceSetup | None:
+        # STUB: the config reads no setup block, and nothing is named.
+        _ = source_id
+        return None
 
 
 def canonical_json(value: Any) -> str:
