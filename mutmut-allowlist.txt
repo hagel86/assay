@@ -607,4 +607,4 @@ assay.eval.sandbox.changes.x__file__mutmut_12@6ef9888a: hashlib names its digest
 assay.eval.sandbox.changes.x_read_listing__mutmut_16@9ee980c0: a link's line split at its last tab instead of its first is refused the same where it holds a second: by the target's hex, or by the tab in the path
 assay.eval.sandbox.changes.x_read_listing__mutmut_85@30a50ebc: a path the listing named no file for is read as what nothing holds, "" or "XXXX": neither begins with "f-", and the listing is refused either way
 assay.eval.sandbox.openshell_inside.x__add_tree__mutmut_6@fdfde638: `recursive=None` is as false as `False` to `tarfile.add`, which adds the one path it is given and nothing under it
-assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_listing__mutmut_24@c486edae: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_listing__mutmut_24@5eae290c: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
