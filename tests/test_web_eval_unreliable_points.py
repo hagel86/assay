@@ -149,6 +149,16 @@ def _page(site: Site, query: dict[str, str], cohort: str = TREND) -> str:
     return site.get(f"{TIDES}?{urlencode({**asked, **query})}").text
 
 
+_LEGEND = re.compile(r'<li><svg class="swatch-mark"[^>]*>(<[^>]+>).*?</svg> (.*?)</li>')
+
+
+def _keyed(page: str) -> dict[str, str]:
+    """Each series a timeline's legend names, by its name, with the tag of the mark it is
+    named by: its shape and the class that gives it its colour. The legend's entry on the
+    hollow mark is not a series."""
+    return {name: tag for tag, name in _LEGEND.findall(page) if name != "incomplete or unreliable"}
+
+
 def _lines(wide: Any) -> list[tuple[str, str, str, str]]:
     """Where each line of a timeline runs, from its point to the one before it."""
     return [
@@ -374,6 +384,23 @@ def test_where_every_point_is_unreliable_no_chart_stands_and_the_page_says_why(
     )
     assert _hollow(wide) == [("56", "14"), ("408", "14"), ("56", "192"), ("408", "192")]
     assert len(tagged(wide, "mark")) == 4
+
+
+def test_a_series_keeps_its_shape_and_colour_where_a_series_before_it_is_left_out(
+    site: Site, tmp_path: Path
+) -> None:
+    """Four series, the second of one unreliable point. Left out, it is in no legend, and the
+    third and the fourth are named by the shape and the colour that are their own: those they
+    are named by asked for, with the second among them and in its own."""
+    _crowd(tmp_path, SOUND, SHAKY, SOUND, SOUND)
+
+    left_out = _keyed(_page(site, {}, cohort=LONE))
+    asked = _keyed(_page(site, {ASKED: "1"}, cohort=LONE))
+
+    assert sorted(left_out) == ["m1", "m3", "m4"], "the second is left out of the timeline"
+    assert sorted(asked) == ["m1", "m2", "m3", "m4"]
+    assert {name: asked[name] for name in left_out} == left_out
+    assert len(set(asked.values())) == 4, "each series in a shape and a colour of its own"
 
 
 def test_a_point_whose_run_is_not_finished_is_drawn_whatever_the_page_is_asked_for(
