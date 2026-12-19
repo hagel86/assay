@@ -30,6 +30,7 @@ from assay.sources.base import SourceProvider
 from assay.sources.github import GitHubSource
 from assay.trackers.base import IssueTracker
 from assay.trackers.github_issues import GitHubIssues
+from assay.trackers.jira import JiraCloud
 from assay.transport.http import Backend, HttpClient, RateLimiters
 from assay.transport.urllib_backend import UrllibBackend
 
@@ -115,8 +116,29 @@ def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> Iss
 
 def _jira(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
     """Jira Cloud: the site its ``host`` names, the Basic credential of its own
-    ``username_env`` and ``token_env``, the client carrying no token of its own."""
-    raise NotImplementedError("_jira")
+    ``username_env`` and ``token_env``, the client carrying no token of its own — the
+    adapter builds the ``Authorization`` header itself, so no bearer value ever rides
+    for the jira host, and the rate-limit budget stays keyed per (host, token name)."""
+    source_host = request.source.host or default_host(request.source.provider)
+    client = HttpClient(
+        request.backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name=request.token_name,
+        retry=request.retry,
+        rate_limit=request.rate_limit,
+        sleep=request.sleep,
+    )
+    return JiraCloud(
+        request.source.repo,
+        client,
+        host=tracker.host,
+        username=request.username,
+        token=request.token,
+        project_keys=tracker.project_keys,
+        link_patterns=tracker.link_patterns or request.source.pull_links,
+        source_host=source_host,
+    )
 
 
 def _default_runner() -> TestRunner:

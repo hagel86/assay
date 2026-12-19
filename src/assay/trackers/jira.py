@@ -4,29 +4,113 @@ One Cloud site per tracker, named by its bare ``host`` (``example.atlassian.net`
 API root is ``https://{host}/rest/api/3``. The credential is Basic — the two values the
 config names as environment variables, joined with a colon and encoded, riding the
 adapter's own ``Authorization`` header — because the client this tracker is built with
-holds no token and so adds no Bearer one. ``probe`` is one ``GET /myself`` per source
-per run; ``resolve`` reads the issue, then the issue's development panel, then its
-comments page by page; ``link_keys`` is the pure step every tracker shares, with the
-built-in Jira key pattern where no configured pattern stands.
+holds no token and so adds no Bearer one, and the rate-limit budget stays keyed per
+(host, credential name). ``probe`` is one ``GET /myself`` per source per run;
+``resolve`` reads the issue, then the issue's development panel, then its comments page
+by page; ``link_keys`` is the pure step every tracker shares, with the built-in Jira
+key pattern where neither the tracker nor the source configures one.
+
+A ticket the site refuses — 403 or 404 on the issue — is no ticket, not the source's
+error: a Jira 403 is one ticket's restriction, and aborting the source on it would
+stall the run on one private ticket forever. A 401 raises, as everywhere. The
+development panel is best-effort: a panel that cannot be read leaves the regex source
+standing and decides nothing.
 """
 
 from __future__ import annotations
 
+import base64
+import json
+import re
 from collections.abc import Sequence
-from typing import Any, ClassVar
+from datetime import datetime
+from typing import Any, ClassVar, TypeVar
+from urllib.parse import quote, urlsplit
 
-from assay.trackers.base import Candidate, Resolved
-from assay.trackers.linking import JIRA_KEY_PATTERN
-from assay.transport.http import HttpClient
+from assay.trackers.adf import adf_to_text
+from assay.trackers.base import Candidate, DevLink, Resolved, Ticket, TicketComment
+from assay.trackers.linking import (
+    DEV_PANEL_SOURCE,
+    JIRA_KEY_PATTERN,
+    dev_panel_link,
+    hints_before,
+    link,
+    link_keys,
+)
+from assay.transport.http import HttpClient, HttpStatusError, Response
+
+T = TypeVar("T", dict[Any, Any], list[Any])
 
 
 class JiraDataError(ValueError):
     """The site answered, but not with data assay can read: a body that is not JSON, a
-    missing field, a value of the wrong shape."""
+    missing field, a value of the wrong shape. The message names the endpoint path and
+    the field, and never a value of the credential."""
+
+
+def _json(response: Response, path: str, kind: type[T]) -> T:
+    """The body as JSON of ``kind``; anything else is a JiraDataError naming the path."""
+    try:
+        value = json.loads(response.body)
+    except (ValueError, RecursionError) as error:
+        raise JiraDataError(f"{path}: the body is not valid JSON ({error})") from None
+    if not isinstance(value, kind):
+        raise JiraDataError(
+            f"{path}: the body is a JSON {type(value).__name__}, not a {kind.__name__}"
+        )
+    return value
+
+
+def _need(obj: dict[str, Any], key: str, path: str) -> Any:
+    if key not in obj:
+        raise JiraDataError(f"{path}: the object has no {key} field")
+    return obj[key]
+
+
+_ZONE = re.compile(r"([+-]\d{2})(\d{2})$")  # a Jira offset's ``+0000`` spelling
+
+
+def _stamp(value: Any, path: str, key: str) -> datetime:
+    """A Jira stamp — ``2026-12-19T10:20:30.000+0000``, the same with a colon, or
+    ending ``Z`` — read as an aware datetime. Anything else is the typed error."""
+    text = value if isinstance(value, str) else None
+    if text is not None:
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        moment = _read_stamp(_ZONE.sub(r"\1:\2", text))
+        if moment is not None:
+            return moment
+    raise JiraDataError(f"{path}: {key} is {value!r}, not a timestamp")
+
+
+def _read_stamp(text: str) -> datetime | None:
+    """The text as an aware datetime, or None: a naive stamp is no stamp at all."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _pull_number(pull: Any) -> int | None:
+    """The pull's own number as the panel reports it: an integer, or digits written as
+    text; anything else is an entry the panel does not vouch for."""
+    if isinstance(pull, dict):
+        number = pull.get("id")
+        if type(number) is int:
+            return number
+        if isinstance(number, str) and number.isdigit():
+            return int(number)
+    return None
 
 
 class JiraCloud:
-    """Jira Cloud as an :class:`~assay.trackers.base.IssueTracker`."""
+    """Jira Cloud as an :class:`~assay.trackers.base.IssueTracker`.
+
+    ``repo`` and ``source_host`` name the source's repository and its forge: the
+    development panel's links are matched against the candidate's own repository, so
+    neither takes part in a read.
+    """
 
     name: ClassVar[str] = "jira"
 
@@ -58,32 +142,151 @@ class JiraCloud:
         Jira Cloud site speaking REST v3 and that the credential is accepted. A site
         that refuses raises the transport's own error — the source aborts with nothing
         written, before any candidate is linked."""
-        raise NotImplementedError("JiraCloud.probe")
+        self._client.request("GET", f"{self._root()}/myself", headers=self._headers())
 
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
         """The ticket keys the candidate links to, best first; no network."""
-        raise NotImplementedError("JiraCloud.link_keys")
+        return link_keys(
+            candidate, project_keys=self._project_keys, link_patterns=self._link_patterns
+        )
 
     def resolve(self, candidate: Candidate) -> Resolved | None:
-        """The linked ticket with its hints, or ``None`` when no ticket resolves."""
-        raise NotImplementedError("JiraCloud.resolve")
+        """The linked ticket with its hints, or ``None`` when no ticket resolves.
+
+        A pull that links no key never reaches the site. An issue the site refuses —
+        403, one account's restriction, or 404, a ticket gone — is ``None``: the pull
+        skips, or continues under ``allow_pull_statement``, instead of stalling its
+        source. A read the site refuses otherwise — a bad credential (401) — raises."""
+        found = link(candidate, project_keys=self._project_keys, link_patterns=self._link_patterns)
+        if not found.keys:
+            return None
+        key = found.keys[0]  # G17: one ticket per record; the first key is the ticket
+        issue = self._issue(key)
+        if issue is None:  # 403 or 404: one ticket's restriction, not the source's error
+            return None
+        path = f"{self._root()}/issue/{quote(key, safe='')}"
+        fields = self._fields(issue, path)
+        links = self._dev_links(_need(issue, "id", path))
+        panel = dev_panel_link(links, repo=candidate.repo, number=candidate.pull_number)
+        return Resolved(
+            ticket=Ticket(
+                key=key,
+                title=_need(fields, "summary", path),
+                body=adf_to_text(fields.get("description")),
+                state=_need(_need(fields, "status", path), "name", path),
+                created_at=_stamp(_need(fields, "created", path), path, "created"),
+                project=_need(_need(fields, "project", path), "key", path),
+                dev_links=links,
+            ),
+            link_sources=(DEV_PANEL_SOURCE if panel else found.source,),
+            hints=hints_before(self._comments(key), candidate.first_commit_at),
+        )
+
+    def _fields(self, issue: dict[str, Any], path: str) -> dict[str, Any]:
+        """The issue's ``fields`` mapping: a missing one, or one of another shape, is
+        the typed error."""
+        fields = _need(issue, "fields", path)
+        if not isinstance(fields, dict):
+            raise JiraDataError(f"{path}: fields is {type(fields).__name__}, not a mapping")
+        return fields
+
+    def _root(self) -> str:
+        return f"https://{self._host}/rest/api/3"
 
     def _headers(self) -> dict[str, str]:
         """The Accept header, and the Basic credential the two values build, when both
         are held. Neither value ever reaches a URL, an error or a log line."""
-        raise NotImplementedError("JiraCloud._headers")
+        headers = {"Accept": "application/json"}
+        if self._username is not None and self._token is not None:
+            joined = f"{self._username}:{self._token}".encode()
+            headers["Authorization"] = "Basic " + base64.b64encode(joined).decode("ascii")
+        return headers
 
     def _issue(self, key: str) -> dict[str, Any] | None:
-        """The issue that key names, or None when the site refuses it."""
-        raise NotImplementedError("JiraCloud._issue")
+        """The issue that key names, or None when the site refuses it: a restriction of
+        one ticket (403), or a ticket that is gone (404). Every other refusal raises."""
+        url = f"{self._root()}/issue/{quote(key, safe='')}"
+        path = urlsplit(url).path
+        try:
+            response = self._client.request("GET", url, headers=self._headers())
+        except HttpStatusError as error:
+            if error.status in (403, 404):
+                return None
+            raise
+        return _json(response, path, dict)
 
-    def _dev_links(self, issue_id: Any) -> tuple[Any, ...]:
-        """The development panel's pull requests for the issue."""
-        raise NotImplementedError("JiraCloud._dev_links")
+    def _dev_links(self, issue_id: Any) -> tuple[DevLink, ...]:
+        """The development panel's pull requests for the issue, best-effort: a panel
+        that cannot be read — 403, 404, a body of another shape — is no panel at all,
+        and the regex source stands; only a 401 raises."""
+        url = (
+            f"https://{self._host}/rest/dev-status/1.0/issue/detail"
+            f"?issueId={quote(str(issue_id), safe='')}&applicationType=GitHub&dataType=pullrequest"
+        )
+        path = urlsplit(url).path
+        try:
+            response = self._client.request("GET", url, headers=self._headers())
+        except HttpStatusError as error:
+            if error.status in (403, 404):
+                return ()
+            raise
+        try:
+            detail = _json(response, path, dict).get("detail")
+        except JiraDataError:
+            return ()
+        links: list[DevLink] = []
+        for entry in detail if isinstance(detail, list) else []:
+            pulls = entry.get("pullRequests") if isinstance(entry, dict) else None
+            for one in pulls if isinstance(pulls, list) else []:
+                number = _pull_number(one)
+                address = one.get("url") if isinstance(one, dict) else None
+                if number is not None and isinstance(address, str):
+                    links.append(DevLink(kind="pull", sha=None, pull_number=number, url=address))
+        return tuple(links)
 
-    def _comments(self, key: str) -> list[Any]:
-        """Every comment on the issue, in created order, page by page."""
-        raise NotImplementedError("JiraCloud._comments")
+    def _comments(self, key: str) -> list[TicketComment]:
+        """Every comment on the issue, in created order, page by page until a page says
+        last: ``isLast`` true, the window reaching ``total``, or a page with no
+        comment."""
+        comments: list[TicketComment] = []
+        start = 0
+        while True:
+            url = (
+                f"{self._root()}/issue/{quote(key, safe='')}/comment"
+                f"?orderBy=created&startAt={start}&maxResults={self._page_size}"
+            )
+            path = urlsplit(url).path
+            body = _json(self._client.request("GET", url, headers=self._headers()), path, dict)
+            entries = body.get("comments")
+            if not isinstance(entries, list):
+                raise JiraDataError(f"{path}: the page has no comments field")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise JiraDataError(
+                        f"{path}: a comment is a JSON {type(entry).__name__}, not an object"
+                    )
+                comments.append(self._comment(entry, path))
+            if not entries or body.get("isLast") is True:
+                return comments
+            page_start = body.get("startAt")
+            if type(page_start) is not int:
+                page_start = start
+            start = page_start + len(entries)
+            total = body.get("total")
+            if type(total) is int and start >= total:
+                return comments
+
+    def _comment(self, entry: dict[str, Any], path: str) -> TicketComment:
+        """One comment: its id, its author — ``ghost`` when the site carries none — its
+        times, and its ADF body as text."""
+        author = entry.get("author")
+        return TicketComment(
+            id=str(_need(entry, "id", path)),
+            author="ghost" if not isinstance(author, dict) else _need(author, "displayName", path),
+            created_at=_stamp(_need(entry, "created", path), path, "created"),
+            updated_at=_stamp(_need(entry, "updated", path), path, "updated"),
+            body=adf_to_text(entry.get("body")),
+        )
 
 
 __all__ = ["JiraCloud", "JiraDataError"]

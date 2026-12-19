@@ -18,6 +18,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from assay.collect.record import strip_html_comments
 from assay.trackers.base import Candidate, DevLink, TicketComment
@@ -190,7 +191,15 @@ def dev_panel_link(links: Sequence[DevLink], *, repo: str, number: int) -> bool:
     """Whether the ticket's development panel holds the candidate's pull: an entry
     whose pull number is the candidate's and whose URL path is ``/{owner}/{repo}/
     pull/{number}`` for the candidate's repository, compared without case."""
-    raise NotImplementedError("dev_panel_link")
+    for entry in links:
+        if entry.pull_number != number:
+            continue
+        parts = [part for part in urlsplit(entry.url).path.split("/") if part]
+        if len(parts) != 4 or parts[2] != "pull" or parts[3] != str(number):
+            continue
+        if f"{parts[0]}/{parts[1]}".lower() == repo.strip().lower():
+            return True
+    return False
 
 
 __all__ = [

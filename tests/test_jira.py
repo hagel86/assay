@@ -32,6 +32,7 @@ from assay.collect.record import build_statement
 from assay.config.loader import load_config
 from assay.config.schema import IssueTrackerConfig, RateLimitConfig, RetryConfig
 from assay.sources.base import Commit, SourceProvider
+from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.testing.fake_tracker import FakeTracker
 from assay.trackers.base import Candidate, DevLink
@@ -105,15 +106,15 @@ def tracker(backend: ScriptedBackend, **overrides: Any) -> JiraCloud:
 
 
 def candidate(first_commit_at: datetime | None = None, **kw: Any) -> Candidate:
-    return Candidate(
-        repo=REPO,
-        pull_number=5,
-        title="Fix refund lag",
-        body="See PAY-12",
-        commit_messages=("fix refund lag",),
-        first_commit_at=first_commit_at,
-        **kw,
-    )
+    values: dict[str, Any] = {
+        "repo": REPO,
+        "pull_number": 5,
+        "title": "Fix refund lag",
+        "body": "See PAY-12",
+        "commit_messages": ("fix refund lag",),
+    }
+    values.update(kw)
+    return Candidate(first_commit_at=first_commit_at, **values)
 
 
 def resolved_of(backend: ScriptedBackend, **overrides: Any) -> Any:
@@ -668,7 +669,7 @@ def jira_tracker(backend: ScriptedBackend) -> JiraCloud:
 def test_a_jira_source_collects_its_ticket_and_its_hints(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
-    land_keyed(history, 1, "Fix refund lag PAY-12")
+    land_keyed(history, 5, "Fix refund lag PAY-12")  # the panel fixture holds pull 5
     backend = ScriptedBackend(
         page(served("myself")),
         *issue_flow(page(served("dev_panel"))),
@@ -677,13 +678,13 @@ def test_a_jira_source_collects_its_ticket_and_its_hints(
     result = run_once(
         history,
         catalog,
-        FakeTestRunner(good(1)),
+        FakeTestRunner(good(5)),
         tmp_path,
         effective=jira_effective(),
         tracker=jira_tracker(backend),
     )
 
-    assert result.records == ("github:acme/payments-core:1",)
+    assert result.records == ("github:acme/payments-core:5",)
     assert [call[1] for call in backend.calls] == [
         MYSELF_URL,  # the probe: once per run, before the first candidate links
         ISSUE_URL,
@@ -691,7 +692,7 @@ def test_a_jira_source_collects_its_ticket_and_its_hints(
         COMMENTS_PAGE_0,
         COMMENTS_PAGE_2,
     ]
-    record = record_of(catalog, 1)
+    record = record_of(catalog, 5)
     assert record.tracker == TrackerInfo(
         kind="jira",
         host=HOST,
@@ -789,20 +790,23 @@ def refused_probe_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    answer: Response,
+    *answers: Response,
 ) -> int:
     """A run over a config whose jira tracker's probe is refused; the exit code. The
     run's output must carry neither credential value."""
     monkeypatch.setenv("ASSAY_JIRA_USER", USER)
     monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
     config = write_config(tmp_path, [jira_source_entry("a", "acme/a")])
-    backend = ScriptedBackend(answer)
+    backend = ScriptedBackend(*answers)
 
-    def nowhere(request: Any) -> SourceProvider:
-        raise AssertionError("no listing is walked: the probe fires before the first candidate")
+    def seed_provider(request: Any) -> SourceProvider:
+        # The provider is built at preparation; its listing is walked only after the
+        # probe, so a refused probe reaches no pull of it.
+        return FakeSource()
 
-    monkeypatch.setattr(registry, "_PROVIDERS", {"github": nowhere})
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": seed_provider})
     monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
 
     code = main(["collect", "--config", str(config)])
     captured = capsys.readouterr()
@@ -826,6 +830,6 @@ def test_a_401_on_the_probe_aborts_with_nothing_written(
 def test_a_credential_reaches_no_output_when_the_site_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = refused_probe_run(tmp_path, monkeypatch, capsys, raw(500, b"nope"))
+    code = refused_probe_run(tmp_path, monkeypatch, capsys, *[raw(500, b"nope") for _ in range(6)])
 
     assert code == 2  # every retry is exhausted; the values rode no line of the output
