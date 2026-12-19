@@ -38,6 +38,7 @@ import re
 import shutil
 import stat
 import tempfile
+import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -644,7 +645,7 @@ def context_digest(tree: Path) -> str:
     with its mode and its content digest, each field length-prefixed. A symlink is never
     read: the staging copies none."""
     files: list[tuple[str, str, str]] = []
-    for root, directories, names in os.walk(tree, followlinks=False):
+    for root, directories, names in os.walk(tree):
         here = Path(root)
         directories[:] = sorted(name for name in directories if not (here / name).is_symlink())
         for name in sorted(names):
@@ -657,8 +658,8 @@ def context_digest(tree: Path) -> str:
     digest = hashlib.sha256()
     for where, spelling, ref in sorted(files):
         for piece in (where, spelling, ref):
-            data = piece.encode("utf-8")
-            digest.update(len(data).to_bytes(8, "big") + data)
+            data = piece.encode()
+            digest.update(len(data).to_bytes(8) + data)
     return "sha256:" + digest.hexdigest()
 
 
@@ -710,8 +711,10 @@ def install_overlay(
     image was made for (``environment.setup``, COLLECTOR 5.4).
 
     The lock digest of ``lock_tree`` — the tree at the candidate's own commit, whose
-    dependency set the install is for — keys the cache: a hit whose image the daemon
-    still holds is the candidate's digest, and nothing runs. A miss installs the source's
+    dependency set the install is for — keys the cache, and a hit counts only while the
+    stored command is the command as configured (an entry installed by another command is
+    not what this one is good for): a hit whose image the daemon still holds is the
+    candidate's digest, and nothing runs. A miss installs the source's
     setup in a container of ``image_digest`` over ``tree``, the base checkout, commits
     it, and stores it. A failure is the cheap path failing: a Dockerfile source's recipe
     image is rebuilt (cache bypassed, the new digest stored) and the overlay is tried
@@ -720,17 +723,19 @@ def install_overlay(
     lock = lock_digest(lock_tree, extra=source.environment.lockfiles)
     key = image_key(source.id, dockerfile_ref, lock)
     cached = cache.get(key)
-    if cached is not None and image_present(cached.image, process=process):
+    if (
+        cached is not None
+        and image_present(cached.image, process=process)
+        and cached.command == tuple(source.environment.setup)
+    ):
         if journal is not None:
             journal.image_reused(source.id, cached.image)
         return cached.image, lock
-    tag = f"assay-{source.id}"
     try:
         overlaid = overlay_install(
             image_digest,
             tree,
             source.environment.setup,
-            tag,
             timeout=source.environment.setup_timeout,
             process=process,
             secrets=secrets,
@@ -739,7 +744,7 @@ def install_overlay(
         if recipe is None:  # a prebuilt image has no recipe to rebuild: rejected at once
             raise OverlayRejected(str(first)) from None
         rebuilt, rebuilt_key = _rebuilt_recipe_image(
-            source, recipe, tag, process=process, secrets=secrets
+            source, recipe, process=process, secrets=secrets
         )
         if journal is not None:
             journal.image_rebuilt(source.id, rebuilt)
@@ -749,7 +754,6 @@ def install_overlay(
                 rebuilt,
                 tree,
                 source.environment.setup,
-                tag,
                 timeout=source.environment.setup_timeout,
                 process=process,
                 secrets=secrets,
@@ -767,20 +771,27 @@ def install_overlay(
 def _rebuilt_recipe_image(
     source: SourceConfig,
     recipe: Recipe,
-    tag: str,
     *,
     process: ProcessRunner,
     secrets: Sequence[str] = (),
 ) -> tuple[str, str]:
     """The recipe's image built again — the cache bypassed for the build, the new digest
     stored under the recipe's key — as ``(digest, key)``. The staging is the recipe's
-    own directory minus every test path, exactly as the first build staged it."""
-    with staged_recipe(recipe, test_paths=source.test_paths) as (staged, context):
-        digest = build_image(
-            staged / recipe.path.name,
-            staged,
-            tag,
-            process=process,
-            secrets=secrets,
-        )
-    return digest, image_key(source.id, recipe.content_ref, context)
+    own directory minus every test path, exactly as the first build staged it. The build
+    runs under a tag of this call's own, removed after the read-back, so two candidates
+    rebuilding beside each other cannot hand one the other's image."""
+    tag = f"assay-rebuild-{uuid.uuid4().hex[:12]}"
+    try:
+        with staged_recipe(recipe, test_paths=source.test_paths) as (staged, context):
+            digest = build_image(
+                staged / recipe.path.name,
+                staged,
+                tag,
+                process=process,
+                secrets=secrets,
+            )
+        return digest, image_key(source.id, recipe.content_ref, context)
+    finally:
+        from assay.docker import _untag_quietly  # deferred: the docker module owns tags
+
+        _untag_quietly(process, tag, {})
