@@ -20,7 +20,7 @@ from test_eval_setup_run import _TRIALS, _config, _passes, _run
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
 from assay.eval.compare import UNMATCHED, compare, render_json, render_text
-from assay.eval.metrics import task_flips
+from assay.eval.metrics import cohorts, task_flips
 from assay.eval.report import build_report
 from assay.eval.report import render_json as report_json
 from assay.eval.report import render_text as report_text
@@ -197,6 +197,28 @@ def test_a_run_that_ran_a_setup_command_and_recorded_no_hash_pairs_with_no_run(
         (f"setup hashes differ: {_A} in named, {unrecorded} in ran", UNMATCHED, 0),
     ]
     assert flips.unmatched_reason == f"setup hashes differ: none in none, {unrecorded} in ran"
+
+
+def test_two_arms_of_one_run_are_ranked_together_whatever_the_run_recorded_of_its_setup(
+    tmp_path: Path,
+) -> None:
+    # Two arms of one run ran under one setup, whatever the run recorded of it: ranked
+    # together, by the comparison and by the task page, where a trial of the run kept a
+    # command whose hash the run did not.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "ran", setup_hash=None)
+        _kept(store, "ran")
+        store.add_arm(EvalArm("ran", "b", _SAME, "fake", "1.0", None, None, "m2", "{}"))
+        (second,) = store.plan_trials("ran", [("b", "t1", 0)])
+        store.finish_trial(second.trial_id, "passed", agent_wall_seconds=2.0)
+        (pair,) = compare(store, "ran:a", "ran:b").comparisons
+        flips = task_flips(store, "ran:a", "ran:b")
+        grouped = cohorts(store, "ran:a", "ran:b")
+
+    assert (pair.verdict, pair.unmatched_reason, pair.n_tasks) == ("tie", None, 1)
+    assert (flips.unmatched_reason, len(flips.both_perfect)) == (None, 1)
+    assert len(grouped) == 1
 
 
 # --- the report ---------------------------------------------------------------------------------

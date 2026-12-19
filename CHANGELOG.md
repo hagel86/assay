@@ -316,8 +316,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table, a cost cell per arm, and a note that the figure is the harness's estimate and not
   a bill. Assay computes no price of its own.
 - `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
-  when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
-  is unmatched, and the comparison names each field that differs with what each run holds. A
+  when their runs hold the same task-set, prompt-template and setup hashes; a pair whose runs
+  differ is unmatched, and the comparison names each field that differs with what each run
+  holds. A
   mistyped id is refused with the runs and the arms there are, and with the run that holds an
   arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
   is. With one arm chosen, the compare page offers the arms of other

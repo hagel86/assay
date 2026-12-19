@@ -168,6 +168,48 @@ def test_the_header_of_a_cohort_whose_command_nobody_recorded_says_so(tooled: Si
     assert "not charted: other cohort" in first
 
 
+def test_a_pair_that_differs_in_setup_alone_is_said_to(tmp_path: Path, tooled: Site) -> None:
+    page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}", f"{BLIND}:{ARM_A}")).text
+
+    # The pair's row names setup; where the task diff would stand, the page says the two ran
+    # under different setups, and not that they ran other tasks or prompts.
+    assert "<td>unmatched" in page and "Task diff" not in page
+    assert (
+        '<p class="flag">These arms ran under different setups, so they are not charted'
+        " together.</p>\n"
+    ) in page
+    assert "different tasks or prompts" not in page
+
+
+@pytest.mark.parametrize("tooled_too", [False, True], ids=["prompt-alone", "prompt-and-setup"])
+def test_a_pair_that_differs_in_its_prompt_is_said_to(
+    tmp_path: Path, tooled: Site, tooled_too: bool
+) -> None:
+    # The pair's row names the prompt template, and the setup too where the runs differ in it;
+    # where the task diff would stand, the page says the two use different tasks or prompts,
+    # and not that they ran under other setups alone.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=6))) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "other-prompt", (ARM_A,), status="finished", prompt=_OTHER_HASH
+        )
+        make_trial(store, "other-prompt", ARM_A, TASK_ID, Outcome.PASSED)
+        if tooled_too:
+            with cat.transaction() as conn:
+                conn.execute(
+                    "UPDATE eval_runs SET setup_hash = ? WHERE run_id = 'other-prompt'", (SETUP,)
+                )
+    page = tooled.get(_compare_path(f"{PAIR}:{ARM_A}", "other-prompt:arm-a")).text
+
+    assert "<td>unmatched" in page and "prompt-template hashes differ" in page
+    assert "Task diff" not in page
+    assert (
+        '<p class="flag">These arms use different tasks or prompts, so they are not charted'
+        " together.</p>\n"
+    ) in page
+
+
 def test_arms_are_grouped_by_the_setup_their_runs_ran_too(tmp_path: Path, tooled: Site) -> None:
     with FileCatalog(tmp_path / CATALOG) as cat:
         store = EvalStore(cat)
