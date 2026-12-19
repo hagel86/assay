@@ -35,6 +35,8 @@ from assay.eval.metrics import (
     Timed,
     called,
     cohorts,
+    cut_off,
+    cut_off_mark,
     task_flips,
     timed,
     tokens,
@@ -355,6 +357,7 @@ _NOT_CHARTED = (
 )
 _NOT_OF_PAIR = "not of the pair"
 _NO_FINISHED = "no finished trials"
+_LOWER_BOUNDS = "; totals are lower bounds"  # said with how many of an arm's trials the cap cut off
 _OTHER_COHORT = "not charted: other cohort"
 # --- trends --------------------------------------------------------------------------------------
 
@@ -619,6 +622,10 @@ def _run_page(
     # what the report says of itself, in the order a reader needs it: not all of it is there
     # yet, and then that what is there cannot be trusted
     flags = (_INCOMPLETE if report.incomplete else "") + (_UNRELIABLE if report.unreliable else "")
+    cut = {
+        one.arm_id: cut_off(trial for trial in stored if trial.arm_id == one.arm_id)
+        for one in report.arms
+    }
     return pages.page(
         t,
         200,
@@ -635,7 +642,7 @@ def _run_page(
             share=t(_pct(report.max_excluded_share)),
             flags=flags,
             arms_table=pages.table_box("arms", "Arms"),
-            arms="".join(_arm_row(t, one, run_id) for one in report.arms),
+            arms="".join(_arm_row(t, one, run_id, cut=cut[one.arm_id]) for one in report.arms),
             pass_rate=_pass_rate(t, report.arms),
             trials=listed,
             cost_note=t(_COST_NOTE),
@@ -1045,7 +1052,9 @@ def _chosen_row(
 ) -> str:
     """One arm chosen, as the table of arms holds it: of another cohort than the first group's,
     it is said not charted and nothing more; of that cohort, with what its run's report says
-    of it — or, where no report could be built, that it has no finished trial."""
+    of it — or, where no report could be built, that it has no finished trial. Its mark says
+    it is unreliable where the report does, and how many of its trials the token cap cut off
+    where any were."""
     arm = member.arm
     named = t(f"{arm.harness} {arm.harness_version}")
     if not of_first:
@@ -1066,6 +1075,7 @@ def _chosen_row(
             mark=_NO_FINISHED,
         )
     one = said[_key(member)]
+    cut = cut_off(store.trials(member.run.run_id, arm_id=arm.arm_id))
     return _CHART_ROW.format(
         arm=t(member.ref),
         model=t(arm.model),
@@ -1076,8 +1086,16 @@ def _chosen_row(
         trials=t(f"{one.valid_trials} / {one.finished_trials} / {one.planned_trials}"),
         dropped=t(str(len(one.dropped_tasks))),
         paired=t(_paired(comparison, pair, str(member.ref))),
-        mark=t("unreliable" if one.unreliable else ""),
+        mark=t(
+            _marks("unreliable" if one.unreliable else "", cut_off_mark(cut, one.finished_trials))
+        ),
     )
+
+
+def _marks(*said: str) -> str:
+    """What tells an arm, as the cell of its marks says it: each mark that stands, a semicolon
+    and a space between, and nothing where none does."""
+    return "; ".join(one for one in said if one)
 
 
 def _paired(comparison: Comparison | None, pair: tuple[str, str], ref: str) -> str:
@@ -1982,9 +2000,12 @@ def _printed(t: Pen, catalog: FileCatalog, artifact: EvalArtifact) -> str:
     return f'<h3>{title}</h3>\n<pre id="{name}">{t(text)}</pre>\n'
 
 
-def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
+def _arm_row(t: Pen, arm: ArmReport, run_id: str, *, cut: int = 0) -> str:
     """One arm of the arms table. Its name is a link to the page of the run's trials that are
-    this arm's, and each outcome it counted a link to the ones that ended in it."""
+    this arm's, and each outcome it counted a link to the ones that ended in it. Where ``cut``
+    of its finished trials were cut off by the token cap, its tokens and its cost say so, and
+    that the totals are lower bounds — beside a figure, and not beside not measured: a trial
+    the cap stopped had spent only what it had spent when it stopped."""
     trials = (
         f"{arm.planned_trials} / {arm.valid_trials} / {arm.finished_trials} / {arm.excluded_trials}"
     )
@@ -2006,10 +2027,23 @@ def _arm_row(t: Pen, arm: ArmReport, run_id: str) -> str:
         ci=t(_rate_interval(arm.bootstrap_ci)),
         outcomes=outcomes,
         wall=t(_measured(_seconds(arm.mean_wall_seconds))),
-        tokens=t(_measured(_count(arm.total_tokens))),
+        tokens=t(_with_note(_measured(_count(arm.total_tokens)), _cut_note(cut, arm))),
         denied=t(arm.egress_denied),
-        cost=t(_arm_cost(arm)),
+        cost=t(_with_note(_arm_cost(arm), _cut_note(cut, arm))),
     )
+
+
+def _with_note(written: str, note: str) -> str:
+    """An arm's figures with the ``note`` after them, where there are figures. Beside not
+    measured nothing stands: there is no total there to be a lower bound."""
+    return written if written == NOT_MEASURED else written + note
+
+
+def _cut_note(cut: int, arm: ArmReport) -> str:
+    """The note beside an arm's tokens and its cost where ``cut`` of its finished trials were
+    cut off by the token cap, and nothing where none were."""
+    said = cut_off_mark(cut, arm.finished_trials)
+    return f" ({said}{_LOWER_BOUNDS})" if said else ""
 
 
 def _pass_rate(t: Pen, arms: Sequence[ArmReport]) -> str:
