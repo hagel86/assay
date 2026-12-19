@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import string
+from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
 from assay.eval.adapters.base import (
+    NO_TOOLS_NAMED,
     AgentProcessResult,
     AgentReport,
     HarnessAdapter,
@@ -104,8 +106,60 @@ class CliAdapter(HarnessAdapter):
             files={"prompt.txt": ctx.prompt.encode("utf-8"), **files},
         )
 
-    def refused_tools(self, tools: ToolsSpec = ToolsSpec()) -> str | None:
-        raise NotImplementedError
+    def refused_tools(self, tools: ToolsSpec = NO_TOOLS_NAMED) -> str | None:
+        """Why this adapter cannot give *these* tools to its harness, or None where it can.
+        The servers are given where the harness's ``mcp_args`` name the words that take the
+        config file: that is how a generic command declares it. Hooks have no generic shape,
+        and are refused whatever the harness says."""
+        if tools.hooks:
+            return (
+                f"the {self.kind} adapter has no way to give a harness hooks:"
+                " no shape of them is generic"
+            )
+        if tools.mcp_servers and not self.spec.mcp_args:
+            return (
+                f"the {self.kind} adapter has no way to give a harness MCP servers:"
+                " mcp_args under the harness names the words that take an MCP config file"
+            )
+        return None
+
+    def given_tools(
+        self, tools: ToolsSpec, render: Callable[[str], str], input_dir: str
+    ) -> tuple[tuple[str, ...], Mapping[str, bytes]]:
+        """What an invocation is given for the tools its arm names: the arguments are the
+        command's own (:meth:`gives_arguments`), and the arm's servers are given in one config
+        file written among the trial's inputs, in the shape most harnesses read — one object
+        under ``mcpServers``, each server run by a command of its own or reached at an address
+        — named on the command by the words the harness's ``mcp_args`` write, with the file's
+        path where ``{mcp_config}`` stands. An arm that names no server is given no file and
+        no word, whatever the words say. Hooks are not given: no shape of them is generic, and
+        :meth:`refused_tools` says so."""
+        refused = self.refused_tools(tools)
+        if refused is not None:
+            raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
+        if not tools.mcp_servers:
+            return (), {}
+        path = f"{input_dir}/assay-mcp.json"
+        servers: dict[str, dict[str, Any]] = {}
+        for server in tools.mcp_servers:
+            if server.url:
+                reached: dict[str, Any] = {"url": render(server.url)}
+                if server.headers:
+                    reached["headers"] = {render(k): render(v) for k, v in server.headers}
+                servers[server.name] = reached
+            else:
+                run: dict[str, Any] = {
+                    "command": render(server.command[0]),
+                    "args": [render(word) for word in server.command[1:]],
+                }
+                if server.env:
+                    run["env"] = {render(k): render(v) for k, v in server.env}
+                servers[server.name] = run
+        file = json.dumps({"mcpServers": servers}).encode("utf-8")
+        words = tuple(
+            path if word == "{mcp_config}" else render(word) for word in self.spec.mcp_args
+        )
+        return words, {"assay-mcp.json": file}
 
     def gives_arguments(self) -> bool:
         """The extra arguments are added to the command as they are written."""

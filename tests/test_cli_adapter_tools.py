@@ -189,7 +189,9 @@ def test_mcp_args_load_as_the_harness_names_them() -> None:
             "harnesses.agent.mcp_args: expected a list of strings",
             id="not-a-list",
         ),
-        pytest.param([1], "harnesses.agent.mcp_args[0]: expected a string", id="not-a-word"),
+        pytest.param(
+            [1], "harnesses.agent.mcp_args[0]: expected a non-empty string", id="not-a-word"
+        ),
     ],
 )
 def test_words_that_name_no_file_the_way_a_harness_does_are_refused(words: Any, said: str) -> None:

@@ -38,6 +38,13 @@ _SETTINGS_FILE = "/assay/in/assay-settings.json"
 _MCP_FLAGS = ("--mcp-config", _MCP_FILE, "--strict-mcp-config")
 _SETTINGS_FLAGS = ("--settings", _SETTINGS_FILE)
 _REFUSED = "the {kind} adapter has no way to give a harness MCP servers or hooks"
+# What the generic adapter refuses, now it has a way to give the servers: one that names no
+# words for the config file, and hooks, which have no generic shape.
+_NO_WORDS = (
+    "the cli adapter has no way to give a harness MCP servers: mcp_args under the harness"
+    " names the words that take an MCP config file"
+)
+_NO_HOOKS = "the cli adapter has no way to give a harness hooks: no shape of them is generic"
 
 
 def _spec(**what: Any) -> Any:
@@ -225,29 +232,47 @@ def test_the_generic_adapter_gives_the_extra_arguments_to_its_command() -> None:
 
 
 @pytest.mark.parametrize(
-    "tools",
+    ("tools", "said"),
     [
-        pytest.param(ToolsSpec(mcp_servers=(_SERVER,)), id="a-server"),
-        pytest.param(ToolsSpec(mcp_servers=(_REMOTE,)), id="a-remote-server"),
-        pytest.param(ToolsSpec(hooks=(Hook("Stop", ("true",)),)), id="a-hook"),
+        pytest.param(
+            ToolsSpec(mcp_servers=(_SERVER,)),
+            _NO_WORDS,
+            id="a-server",
+        ),
+        pytest.param(
+            ToolsSpec(mcp_servers=(_REMOTE,)),
+            _NO_WORDS,
+            id="a-remote-server",
+        ),
+        pytest.param(
+            ToolsSpec(hooks=(Hook("Stop", ("true",)),)),
+            _NO_HOOKS,
+            id="a-hook",
+        ),
     ],
 )
-def test_the_generic_adapter_refuses_servers_and_hooks_naming_its_harness(tools: ToolsSpec) -> None:
-    # It knows no way to pass them: nothing is silently left out.
+def test_the_generic_adapter_refuses_servers_and_hooks_naming_its_harness(
+    tools: ToolsSpec, said: str
+) -> None:
+    # The harness names no mcp_args, and hooks have no generic shape: nothing is silently
+    # left out.
     with pytest.raises(ConfigError) as refused:
         CliAdapter(_spec()).invocation(_with(tools))
 
-    assert refused.value.problems == ("harnesses.claude_code: " + _REFUSED.format(kind="cli"),)
+    assert refused.value.problems == (f"harnesses.claude_code: {said}",)
 
 
 def test_an_adapter_that_says_nothing_of_tools_says_it_cannot_give_servers_and_hooks() -> None:
     # Such an adapter never asks for an arm's tools, so it cannot refuse them at an
-    # invocation: it says of itself that it has no way, and a run refuses the arm before any.
+    # invocation: asked of tools that name anything, it says it has no way, and a run refuses
+    # the arm before any trial. Tools that name nothing ask for nothing.
     bare = _Bare(HarnessSpec(name="bare", adapter="bare"))
+    named = ToolsSpec(mcp_servers=(_SERVER,))
 
-    assert bare.refused_tools() == _REFUSED.format(kind="bare")
-    assert CliAdapter(_spec()).refused_tools() == _REFUSED.format(kind="cli")
-    assert ClaudeCodeAdapter(_spec()).refused_tools() is None
+    assert bare.refused_tools(named) == _REFUSED.format(kind="bare")
+    assert bare.refused_tools(ToolsSpec()) is None
+    assert CliAdapter(_spec()).refused_tools(named) == _NO_WORDS
+    assert ClaudeCodeAdapter(_spec()).refused_tools(named) is None
 
 
 def test_an_adapter_says_whether_it_gives_a_command_extra_arguments() -> None:
@@ -308,7 +333,7 @@ def test_what_is_said_of_a_run_whose_adapter_cannot_give_an_arm_its_tools() -> N
     assert arm_tools.unsupported(adapters, config(ok, quiet).arms) is None
     # The harness's adapter is the one asked, whoever serves it.
     assert arm_tools.unsupported({"claude": generic}, config(ok, quiet).arms) == (
-        "arm ok: " + _REFUSED.format(kind="cli") + " (harness claude)"
+        "arm ok: " + _NO_WORDS + " (harness claude)"
     )
 
 
@@ -347,4 +372,4 @@ def test_an_arm_whose_harness_has_no_adapter_here_is_passed_over() -> None:
 
     said = arm_tools.unsupported({"generic": CliAdapter(_spec(name="generic"))}, [first, second])
 
-    assert said == f"arm second: {_REFUSED.format(kind='cli')} (harness generic)"
+    assert said == f"arm second: {_NO_WORDS} (harness generic)"

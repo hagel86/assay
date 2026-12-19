@@ -884,10 +884,21 @@ def _parse_hooks(v: _V, raw: object, path: str) -> tuple[Any, ...]:
 
 def _parse_mcp_args(v: _V, raw: object, path: str) -> tuple[str, ...]:
     """The words that name an MCP config file on a harness's command, with ``{mcp_config}``
-    where the file's path goes."""
-    if raw is None or raw == []:
+    where the file's path goes: a list of non-empty strings, read as the harness's command's
+    are, that name ``{mcp_config}`` once, as a word of its own, and no other placeholder
+    nothing fills — and none that a sandbox gives after, as a server's words name none."""
+    words = v.str_list(raw, path)
+    if not words:
         return ()
-    raise NotImplementedError
+    for at, word in enumerate(words):
+        v.placeholders(word, f"{path}[{at}]", known=_FIXED_PLACEHOLDERS | frozenset({"mcp_config"}))
+        v._sandbox_gives(word, f"{path}[{at}]")
+        if looks_like_credential(word):
+            v.err(f"{path}[{at}]", "value looks like a credential")
+    said = sum(word.count("{mcp_config}") for word in words)
+    if said != 1 or not any(word == "{mcp_config}" for word in words):
+        v.err(path, "expected {mcp_config} once, as a word of its own, where the file's path goes")
+    return words
 
 
 def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
@@ -897,7 +908,9 @@ def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
     m = v.mapping(raw, "harnesses")
     if m is None:
         return ()
-    allowed = frozenset({"adapter", "version", "bundle", "command", "stdin", "env", "usage", "mcp_args"})
+    allowed = frozenset(
+        {"adapter", "version", "bundle", "command", "stdin", "env", "usage", "mcp_args"}
+    )
     out: list[HarnessSpec] = []
     for name, entry in sorted(m.items()):
         p = f"harnesses.{name}"

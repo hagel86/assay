@@ -8,7 +8,7 @@ token, starts a container or uses the network."""
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 from test_eval_run import _seed_env
 from test_eval_run_outcomes import _graded
@@ -99,6 +99,7 @@ def test_a_run_gives_its_harness_the_servers_by_its_words(tmp_path: Any) -> None
 
     out = run_eval(
         cfg,
+        epochs=1,
         sandbox=sandbox,
         trees=trees,
         grader=_graded(1),
@@ -106,8 +107,9 @@ def test_a_run_gives_its_harness_the_servers_by_its_words(tmp_path: Any) -> None
     )
 
     assert (out.exit_code, out.status, out.completed_trials) == (0, "finished", 1)
+    assert out.run_id is not None
     (spec,) = sandbox.specs
-    (argv,) = [what[0] for name, what in sandbox.calls if name == "exec"]
+    (argv,) = [cast(Any, what)[0] for name, what in sandbox.calls if name == "exec"]
     assert argv == ("/bin/agent", "--model", "m", *_MCP_WORDS)
     assert "assay-mcp.json" in spec.input_files
     with FileCatalog(cfg.catalog_path()) as cat:
