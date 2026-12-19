@@ -578,7 +578,9 @@ def test_the_command_records_the_id_line_as_it_is_asked(tmp_path: Path) -> None:
     assert code == 0
     run_id = out.getvalue().strip()
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
-        baseline = json.loads(EvalStore(cat).get_run(run_id).baseline_json or "{}")
+        held = EvalStore(cat).get_run(run_id)
+        assert held is not None
+        baseline = json.loads(held.baseline_json or "{}")
     assert baseline["label"] == LABEL
 
 
