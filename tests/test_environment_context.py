@@ -172,3 +172,25 @@ def test_a_symlink_is_skipped_and_the_files_named_after_it_are_digested(
     assert context_digest(root) == expected_digest(
         [("env.Dockerfile", 0o644, b"FROM python\n"), ("pkg/z.py", 0o644, b"Z = 2\n")]
     )
+
+
+def test_a_huge_context_file_is_read_in_bounded_memory(tmp_path: Path) -> None:
+    """``context_digest`` reads each file in bounded memory, the cap
+    ``_content_ref`` reads in — an 8 MiB file is never held whole. Kills
+    ``assay.collect.environment.x__content_ref__mutmut_5``: a read of no bound
+    swallows the file whole."""
+    import tracemalloc
+
+    big = b"x" * (8 * 1024 * 1024)
+    root = tmp_path / "tree"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "big.bin").write_bytes(big)
+    tracemalloc.start()
+
+    digest = context_digest(root)
+
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert digest == expected_digest([("pkg/big.bin", 0o644, big)])
+    assert peak < 4 * 1024 * 1024, peak

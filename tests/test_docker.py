@@ -38,11 +38,11 @@ from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
 DIGEST = "sha256:" + "5c9d" * 16
+TAG = "assay-payments-core-setup"
 OTHER = "sha256:" + "ee07" * 16
 IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
 TREE = Path("/trees/candidate")
 OVERLAY = ("pip", "install", "-e", ".")
-TAG = "assay-payments-core-setup"
 
 
 def raised(call: Callable[[], object], kind: type[BaseException]) -> BaseException:
@@ -1143,3 +1143,21 @@ def test_the_fake_docker_refuses_an_unscripted_verb_and_hooks_a_scripted_one() -
     )
     hooked(["docker", "rm", "-f", "container-y"], {}, 5.0)
     assert seen == ["container-y"]
+
+
+def test_a_commit_that_answers_no_digest_names_the_call_and_the_pin() -> None:
+    """A commit whose answer pins nothing is refused, the message naming the call it
+    made and the pin's own refusal whole. Kills
+    ``assay.docker.x_overlay_install__mutmut_73``."""
+    fake = FakeProcess([(0, "", ""), (0, "", ""), (0, "not a digest", ""), (0, "", "")])
+
+    with pytest.raises(RunnerInstallError) as raised:
+        overlay_install(IMAGE, TREE, ("pip", "install"), timeout=TIMEOUT, process=fake)
+
+    create, _start, _commit, remove = fake.calls
+    name = list(create.argv)[list(create.argv).index("--name") + 1]
+    assert str(raised.value) == (
+        f"docker commit {name} pins nothing: image must be pinned by digest —"
+        " 'name@sha256:<64 hex digits>' or 'sha256:<64 hex digits>' — got 'not a digest'"
+    )
+    assert [call.argv[1] for call in fake.calls] == ["create", "start", "commit", "rm"]

@@ -714,8 +714,8 @@ def install_overlay(
     cache: ImageCache,
     process: ProcessRunner,
     secrets: Sequence[str] = (),
-    recipe: Recipe | None = None,
-    journal: RunJournal | None = None,
+    recipe: Recipe | None,
+    journal: RunJournal | None,
     put_blob: Callable[[bytes], str],
 ) -> tuple[str, str, str | None]:
     """The image digest one candidate's validation runs in, the lock digest that image

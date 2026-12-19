@@ -111,10 +111,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validation run, in a container of the source's image created by digest with the candidate's
   base tree mounted at `/work`, the scrubbed child environment, no credential and the network
   the image's build had, under `environment.setup_timeout` (ten minutes by default). A
-  container that exits 0 is committed under a tag of assay's own and pinned by digest through
-  the same check every image is pinned by, and that digest is what the candidate's validation
-  runs in and its record pins — every admitted task still pins exactly one immutable image
-  digest. The overlaid image is cached under the dependency lock digest at the candidate's own
+  container that exits 0 is committed without a tag — `docker commit` answers the image's
+  own `sha256:` Id, pinned through the same check every image is pinned by, so the read-back
+  depends on no name another overlay beside it could move — and that digest is what the
+  candidate's validation runs in and its record pins — every admitted task still pins exactly
+  one immutable image digest. The overlaid image is cached under the dependency lock digest at the candidate's own
   commit (the lock files of npm, cargo, Maven, Gradle, .NET, Go and the common spellings of
   the rest, named by spelling only — no package manager is run or parsed — with
   `environment.lockfiles` adding whole-path globs), so two candidates whose commits hold one

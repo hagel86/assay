@@ -689,9 +689,7 @@ assay.collect.environment.x__freeze_said__mutmut_37@cd8ec247: a codec's name in 
 assay.collect.run.x__frozen_at_build__mutmut_21@5a7baac5: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
 assay.config.schema.x__mirror_problem__mutmut_24@92013462: the boundary character 32 is the space, which the check's own whitespace clause refuses already, so either bound refuses the same set
 assay.config.schema.x__mirror_problem__mutmut_25@a4f81f3a: the first character past the boundary is the space, which the check's own whitespace clause refuses already, so either bound refuses the same set
-assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
-assay.collect.environment.x__content_ref__mutmut_5@ca243adc: a read of no bound swallows the file in one gulp and hashes the same bytes the capped loop does
-assay.collect.environment.xǁOverlayRejectedǁ__init____mutmut_1@9665f0a1: the message is the exception's own text, which no reader reads — the detail attribute carries what is said
+assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in a message the presence check swallows to answer False, and a readable record is the same answer either way
 assay.docker.x_image_present__mutmut_19@cd2e2ca5: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
 assay.testing.fake_docker.xǁFakeDockerǁ__call____mutmut_7@876a51db: a command of no words routes to no verb either way, and the refusal names the call it had
 assay.collect.environment.x_install_overlay__mutmut_93@06633552: the entry's lock digest is written for a reader that compares the command alone, so the lock it stores is asked of the run and not of the cache
