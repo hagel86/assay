@@ -299,3 +299,12 @@ def test_the_claude_code_adapter_s_servers_file_is_held_to_the_contract() -> Non
         check_adapter_contract(ClaudeCodeAdapter(harness), ctx)
 
     assert "assay-mcp.json" in str(refused.value)
+
+
+def test_a_file_of_no_encoding_the_checks_read_is_read_all_the_same() -> None:
+    # A file of the trial's inputs holds whatever the adapter wrote: bytes of no encoding are
+    # read as what they are, and hold no credential and no word unfilled.
+    ctx = _ctx_of(credential=_PLACEHOLDER)
+    adapter = _Writer(files={"assay-mcp.json": b"\xff\xfe bin \xff"})
+
+    check_adapter_contract(adapter, ctx)

@@ -669,6 +669,8 @@ assay.eval.adapters.cli_adapter.x__mcp_servers_file__mutmut_33@e9e2d5fb: a codec
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_11@606c2539: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_13@b3d87b46: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeholder of 'XXXX' exempts only the word 'XXXX', which looks as little like a credential as anything
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_32@87549134: an encoding left out is decode's own default, which is utf-8, as it is set to here
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_35@7e6397d8: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
