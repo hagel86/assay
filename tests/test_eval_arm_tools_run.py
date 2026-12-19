@@ -18,9 +18,11 @@ import pytest
 from test_eval_config import _minimal_doc
 from test_eval_run import _adapter_factory, _seed_env
 from test_eval_run_outcomes import _graded
+from test_eval_trial import _setup_trial
 
 from assay.catalog import migrations
 from assay.catalog.store import FileCatalog
+from assay.eval import tools as arm_tools
 from assay.eval.adapters import adapter_for
 from assay.eval.adapters.base import (
     AgentProcessResult,
@@ -36,9 +38,11 @@ from assay.eval.report import render_text as report_text
 from assay.eval.run import RunOutcome, run_eval
 from assay.eval.sandbox.base import ExecResult, SandboxError
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
+from assay.eval.tasks import select_tasks
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, ToolsSpec, canonical_json
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
+from assay.types import Outcome
 
 _CLAUDE = ("/opt/harness/bin/claude", "-p", "--model", "{model}")
 _STREAM = ("--output-format", "stream-json", "--verbose")
@@ -372,6 +376,53 @@ def test_a_trial_of_a_tooled_arm_is_given_three_attempts_as_any_trial_is(tmp_pat
     assert [(row.outcome, row.error_code) for row in ended] == [
         ("infra_error", "sandbox_infra")
     ] * _OF_AN_ARM
+
+
+def test_what_a_caller_gives_a_trial_is_what_the_tooled_trial_is_run_with(tmp_path: Path) -> None:
+    # The tools' trial hands the trial's own keyword arguments on as they were given: a secret
+    # the agent prints is scrubbed from its log, and one attempt makes one sandbox.
+    cfg, trees = _config(tmp_path, memory=_TOOLS)
+    (adapter,) = [adapter_for(one) for one in cfg.harnesses]
+    grader = _graded(1)
+    canary = "sk-ant-api03-CanarySecret99887766"
+    talking = FakeExecStep(ExecResult(0, False, f"fixed with {canary}\n", "", False, 0.2))
+    lost = FakeExecStep(ExecResult(0, False, "", "", False, 0.1), raise_error=SandboxError("lost"))
+
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store, row = _setup_trial(cat, arm_id=cfg.arms[0].id)
+        (task,) = select_tasks(cat, cfg).tasks[:1]
+        said = arm_tools.execute_trial(
+            row,
+            task,
+            cfg.arms[0],
+            adapter,
+            FakeBackend(script=[talking]),
+            trees,
+            grader,
+            cfg,
+            workdir=tmp_path / "work",
+            keep_workdirs=False,
+            secrets=(canary,),
+        )
+        sandbox = FakeBackend(script=[lost] * 3)
+        failing = arm_tools.execute_trial(
+            row,
+            task,
+            cfg.arms[0],
+            adapter,
+            sandbox,
+            trees,
+            grader,
+            cfg,
+            workdir=tmp_path / "work",
+            keep_workdirs=False,
+            secrets=(),
+            infra_max_attempts=1,
+        )
+
+    assert said.agent_log == "fixed with ***\n"
+    assert (failing.outcome, failing.error_code) == (Outcome.INFRA_ERROR, "sandbox_infra")
+    assert [name for name, _ in sandbox.calls].count("create") == 1
 
 
 # --- what is recorded ---------------------------------------------------------------------------
