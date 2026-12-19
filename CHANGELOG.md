@@ -75,6 +75,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again where the copy is made over it. The `setup` block stands in a config's canonical form only
   where it names a command, so a config that names none keeps its hash, and a run made without a
   setup command is resumed under the config it was made with.
+- A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
+  a hash of each setup command with its time, by source, over the sources the run's tasks are
+  from, or `none` where no task of the run is from a source the config names a command for
+  (migration 0017). `assay eval compare` ranks two arms together only where their runs' setup
+  is the same: a pair whose runs differ is reported as unmatched, naming setup with what each
+  run holds, as it names a differing task-set or prompt hash. A run recorded before the column
+  existed reads unrecorded, with none invented for it, and pairs with one that recorded `none`
+  only where no trial of it kept a setup command, since none ran one; where one did, a command
+  ran whose hash is not known, and it pairs with no run. A pair kept apart by its setup
+  alone is said to have run under different setups — or, where a run of it ran a command
+  whose hash is not known, not to have run under setups known to be the same — and never
+  to have run other tasks or other prompts. A resume keeps what the run stored.
+  `assay eval report` says the setup a run recorded or that none is recorded, and for each arm
+  how long its setup commands took together and over how many trials, and the paths they left
+  out of the patch. The compare page and the trends page read the rule the same way: with one
+  arm chosen, an arm of a run under another setup is held back and says so, as is the arm of
+  a run whose setup command is not recorded; chosen all the
+  same, arms of runs under another setup are of two cohorts and only one is charted, under a
+  header that says its setup; and on the trends a point under another setup is joined to no
+  line and names the change. Runs made before a setup command existed were run with the agent
+  unable to run the repository's own tests, and are not comparable with runs that name a setup
+  command.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
@@ -273,8 +295,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table, a cost cell per arm, and a note that the figure is the harness's estimate and not
   a bill. Assay computes no price of its own.
 - `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
-  when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
-  is unmatched, and the comparison names each field that differs with what each run holds. A
+  when their runs hold the same task-set and prompt-template hashes and ran under the same
+  setup, a run that recorded no setup being as one that recorded `none` where no trial of
+  it ran a command; a pair whose runs differ is unmatched, and the comparison names each
+  field that differs with what each run holds. A
   mistyped id is refused with the runs and the arms there are, and with the run that holds an
   arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
   is. With one arm chosen, the compare page offers the arms of other

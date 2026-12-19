@@ -37,6 +37,7 @@ from assay.eval.report import (
     build_report,
     load_blob_config,
 )
+from assay.eval.setup import setup_known
 from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
@@ -217,37 +218,42 @@ class Member:
 
 @dataclass(frozen=True)
 class Cohort:
-    """The arms chosen that compare joins — of runs with one task set and one prompt template
-    — with the tasks planned among them, each counted once."""
+    """The arms chosen that compare joins — of runs with one task set, one prompt template and
+    one setup — with the tasks planned among them, each counted once. ``setup_hash`` is what
+    the runs' setup is grouped by, as :func:`assay.eval.setup.setup_known` says of it."""
 
     task_set_hash: str
     prompt_hash: str
+    setup_hash: str
     members: tuple[Member, ...]
     n_tasks: int
 
 
 def cohorts(store: EvalStore, *arms: ArmRef | str) -> tuple[Cohort, ...]:
-    """``arms`` grouped by the rule of :func:`compare`, a run's task-set and prompt hashes: a
-    group's arms in the order they were named, and the groups in the order of the first arm in
-    each. An arm that is no run's, that a run does not have, or that is written some other way
-    than ``RUN:ARM``, is refused as compare refuses it."""
+    """``arms`` grouped by the rule of :func:`compare`: a run's task-set and prompt hashes and
+    the setup it ran, as a comparison reads it. A group's arms in the order they were named,
+    and the groups in the order of the first arm in each. An arm that is no run's, that a run
+    does not have, or that is written some other way than ``RUN:ARM``, is refused as compare
+    refuses it."""
     try:
         refs = tuple(one if isinstance(one, ArmRef) else ArmRef.parse(one) for one in arms)
     except ValueError as error:
         raise ValueError(f"{error}. {ArmRef.stored(store)}") from None
     loaded = _loaded(store, refs)
-    by_run: dict[tuple[str, str], list[ArmRef]] = {}
+    by_run: dict[tuple[str, str, str], list[ArmRef]] = {}
     for ref in refs:
         run = loaded[ref].run
-        by_run.setdefault((run.task_set_hash, run.prompt_hash), []).append(ref)
+        held = (run.task_set_hash, run.prompt_hash, setup_known(store, run))
+        by_run.setdefault(held, []).append(ref)
     return tuple(
         Cohort(
             task_set_hash=task_set,
             prompt_hash=prompt,
+            setup_hash=setup,
             members=tuple(Member(ref, loaded[ref].run, _record(store, ref)) for ref in named),
             n_tasks=len({one.task_id for ref in named for one in loaded[ref].trials}),
         )
-        for (task_set, prompt), named in by_run.items()
+        for (task_set, prompt, setup), named in by_run.items()
     )
 
 
@@ -564,11 +570,16 @@ def trends(
     no costs — or with none where its run finished no trial, and with how many of its finished
     trials the token cap cut off. Each arm after the first of its series says how it differs
     from those before it, and whether a line joins it to the point before it: nothing joins two
-    whose harness version, adapter, params, budget or epochs differ. No point is dropped."""
-    runs = sorted(
-        (one for one in store.list_runs() if (one.task_set_hash, one.prompt_hash) == cohort),
-        key=lambda one: (one.created_at, one.run_id),
-    )
+    whose harness version, adapter, params, budget, epochs or setup differ. No point is dropped."""
+    # Each run with its setup as a comparison reads it: a point under another setup than the
+    # one before it is joined to no line, as compare ranks no such pair.
+    runs = [
+        replace(one, setup_hash=setup_known(store, one))
+        for one in sorted(
+            (one for one in store.list_runs() if (one.task_set_hash, one.prompt_hash) == cohort),
+            key=lambda one: (one.created_at, one.run_id),
+        )
+    ]
     series: dict[str, list[Moment]] = {}
     for run in runs:
         try:
@@ -664,6 +675,7 @@ def _fields(moment: Moment) -> dict[str, object]:
         "epochs": _epochs_of(moment),
         "sandbox backend": moment.run.sandbox_backend,
         "assay version": moment.run.assay_version,
+        "setup": moment.run.setup_hash,
     }
 
 
@@ -684,6 +696,8 @@ FINISHED = "finished"  # a run's status once it has run its course
 UNKNOWN = "unknown"  # a harness version nobody recorded, as a difference or a note says it
 UNKNOWN_VERSION = "version unknown"  # the same, as a table's cell of the version says it
 _CUTS = frozenset(
-    {"harness version", "adapter", "params", "budget", "epochs"}
+    {"harness version", "adapter", "params", "budget", "epochs", "setup"}
 )  # the differences that cut a series: no line joins across them
-_WORDLESS = frozenset({"params", "budget"})  # said to differ, not how: their texts are long
+_WORDLESS = frozenset(
+    {"params", "budget", "setup"}
+)  # said to differ, not how: their texts are long

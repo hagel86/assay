@@ -574,6 +574,11 @@ def run_eval(
                 # eval pages word it by the same name. It is no field of the config, so no hash
                 # and no fingerprint takes it in.
                 token_cap_rule="cache_read_tenth",
+                # What the run's trials run as their setup, by hash: `eval compare` ranks two
+                # runs' arms together only where it is the same. Over the tasks the run plans,
+                # and not the tasks that were selected: a limit may leave none of a source the
+                # config names a command for, and then no trial runs it.
+                setup_hash=trial_setup.hash_of(config, planned.tasks),
             )
             for record in records:
                 store.add_arm(record)

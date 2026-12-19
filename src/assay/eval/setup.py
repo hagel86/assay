@@ -20,11 +20,12 @@ a token of the trial's through.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import os
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
@@ -48,11 +49,11 @@ from assay.eval.sandbox.base import (
 )
 from assay.eval.sandbox.changes import as_before, under_a_link
 from assay.eval.sandbox.setup import SetupSandbox, TreeNotBroughtBack, setup_spec
-from assay.eval.store import EvalStore, EvalTrial, SetupRecord
+from assay.eval.store import EvalRun, EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
 from assay.eval.trial import TrialExecution, TrialOutcome
-from assay.eval.types import ArmSpec, EvalConfig, ReplaySpec, SourceSetup
+from assay.eval.types import ArmSpec, EvalConfig, ReplaySpec, SourceSetup, canonical_json
 from assay.types import Outcome
 
 SETUP_FAILED = "setup_failed"
@@ -407,3 +408,72 @@ def note_unused(
                 f"assay: a setup command is named for source {named.source_id!r}, and no selected"
                 " task is from it: no trial runs it"
             )
+
+
+# What a run records of its setup where no task of it is from a source the config names a
+# command for: such a run ran blind, as every run did before any had a setup command.
+NO_SETUP = "none"
+
+# What a comparison reads of a run that recorded no hash where a trial of it kept a setup
+# command: one ran, and which is not known, so no run's setup is the same as its. Kept by no
+# run, and said as it stands in the reason a pair carries.
+UNRECORDED_SETUP = "an unrecorded setup command"
+
+
+def hash_of(config: EvalConfig, tasks: Sequence[EvalTask]) -> str:
+    """What a run is to record of its setup: :data:`NO_SETUP` where no task of ``tasks`` is
+    from a source the config names a command for, and else a digest of each command with its
+    time, by source — over the sources the run's tasks are from and no other, so that a
+    command kept for a source whose tasks left the selection moves no hash.
+
+    The form is kept from one version to the next: a run's hash is read by whatever compares
+    it later.
+    """
+    sources = {task.source_id for task in tasks}
+    held = tuple(
+        sorted(
+            (one.source_id, one.command, one.timeout)
+            for one in config.setup
+            if one.source_id in sources
+        )
+    )
+    if not held:
+        return NO_SETUP
+    return "sha256:" + hashlib.sha256(canonical_json(held).encode("utf-8")).hexdigest()
+
+
+def as_compared(store: EvalStore, run: EvalRun) -> EvalRun:
+    """``run`` as a comparison reads its setup. Where it recorded no hash and a trial of it kept
+    a setup command, a command ran whose hash is not known: :data:`UNRECORDED_SETUP` stands in
+    for it, and no run's setup is read as the same as its. Else the run as it is, and what a
+    run that recorded none is against another is :func:`same_setup`'s to say."""
+    if run.setup_hash is None and store.setup_records(run.run_id):
+        return replace(run, setup_hash=UNRECORDED_SETUP)
+    return run
+
+
+def same_setup(one: str | None, two: str | None) -> bool:
+    """Whether two runs' setup is the same, as far as a comparison is told of it. Two runs
+    that recorded the same are. A run that recorded no setup hash is as one that recorded
+    :data:`NO_SETUP`, since no trial of it kept a command (:func:`as_compared`); with a run
+    that recorded a command it is not. A run whose command is not recorded is the same as no
+    run's."""
+    if one == two:
+        return one != UNRECORDED_SETUP
+    return NO_SETUP in (one, two) and None in (one, two)
+
+
+def setup_known(store: EvalStore, run: EvalRun) -> str:
+    """The setup of ``run`` as a comparison reads it (:func:`as_compared`), never left
+    unrecorded: what it recorded; :data:`NO_SETUP` where it recorded none and no trial of it
+    kept a command; and where one did, that an unrecorded command ran in this run, which joins
+    no other run's arms and is a group of its own."""
+    held = as_compared(store, run).setup_hash
+    if held is None:
+        return NO_SETUP
+    return held if held != UNRECORDED_SETUP else f"{UNRECORDED_SETUP} in {run.run_id}"
+
+
+def setup_said(held: str | None) -> str:
+    """A run's recorded setup as a line of comparison names it."""
+    return "not recorded" if held is None else held

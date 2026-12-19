@@ -127,11 +127,11 @@ def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
     )
 
 
-def test_fresh_catalog_is_v16_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+def test_fresh_catalog_is_v17_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
     fresh = tmp_path / "fresh"
     with FileCatalog(fresh) as cat:
         with cat.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
 
     old_dir = tmp_path / "v7"
     old_dir.mkdir()
@@ -165,7 +165,7 @@ def test_fresh_catalog_is_v16_and_v7_upgrades_preserving_records(tmp_path: Path)
 
     with FileCatalog(old_dir) as upgraded:
         with upgraded.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 17
         assert upgraded.get_record("github:org/repo:1") is not None
 
 
@@ -204,7 +204,7 @@ def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path
 
     with FileCatalog(old_dir) as cat:
         with cat.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 17
         rows = {r.trial_id: r for r in EvalStore(cat).trials("run-old")}
         assert rows["t-pass"].outcome == "passed" and rows["t-pass"].score == 1
         assert rows["t-infra"].outcome == "infra_error" and rows["t-infra"].error_code == "boom"

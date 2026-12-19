@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +13,7 @@ from assay.catalog.records import RecordFilter
 from assay.catalog.store import FileCatalog
 from assay.eval.cost import trial_costs
 from assay.eval.sandbox.base import EgressDenial
+from assay.eval.setup import NO_SETUP, setup_said
 from assay.eval.stats import (
     cluster_bootstrap_ci,
     dropped_tasks,
@@ -20,7 +21,7 @@ from assay.eval.stats import (
     task_scores,
     wilson,
 )
-from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial, SetupRecord
 from assay.eval.types import EvalConfig, StatsSpec
 from assay.types import Outcome
 
@@ -139,6 +140,12 @@ class ArmReport:
     mean_cost_usd: float | None
     mean_cost_usd_passing: float | None
     measured_cost_trials: int
+    # What the arm's trials kept of their setup command: how long the commands took together
+    # and over how many trials, and the paths they left out of the patch. Nothing over none.
+    setup_seconds_total: float | None = None
+    setup_trials: int = 0
+    setup_mean_seconds: float | None = None
+    setup_held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -153,6 +160,9 @@ class Report:
     incomplete: bool
     unreliable: bool
     arms: tuple[ArmReport, ...]
+    # The setup the run recorded when it was made, by hash, or "none". None for a run
+    # recorded before runs recorded their setup.
+    setup_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -310,6 +320,7 @@ def _arm_report(
     max_tokens: int | None,
     denials: tuple[EgressDenial, ...] = (),
     costs: Mapping[str, float | None],
+    setup: Sequence[SetupRecord] = (),
 ) -> ArmReport:
     planned = len(trials)
     finished = [t for t in trials if t.status == "done" and t.outcome is not None]
@@ -378,6 +389,12 @@ def _arm_report(
         "unmeasured" if not said else "partial" if len(said) < len(finished) else "measured"
     )
 
+    # The setup commands of the trials that kept one: their time together over those that ran,
+    # and every path they left out of the patch.
+    timed = [one.seconds for one in setup if one.seconds is not None]
+    setup_total = math.fsum(timed) if timed else None
+    setup_held = tuple(sorted({path for one in setup for path in one.held}))
+
     by_tier: dict[str, list[float]] = {}
     for tid, sc in sorted(scores.items()):
         tier = tier_by_task.get(tid, "unlabelled")
@@ -433,6 +450,10 @@ def _arm_report(
             math.fsum(passing_said) / len(passing_said) if passing_said else None
         ),
         measured_cost_trials=len(said),
+        setup_seconds_total=setup_total,
+        setup_trials=len(timed),
+        setup_mean_seconds=setup_total / len(timed) if setup_total is not None else None,
+        setup_held=setup_held,
     )
 
 
@@ -467,6 +488,9 @@ def build_report(
     tier_by_task = _tier_lookup(catalog)
     arms = store.arms(run_id)
     all_denials = store.denials(run_id)
+    kept = store.setup_records(run_id)
+    # Every record kept is a trial of the run's, so each has an arm here.
+    arm_of_trial = {t.trial_id: t.arm_id for t in all_trials}
     said = trial_costs(catalog, all_trials) if costs is None else costs
     arm_reports = tuple(
         _arm_report(
@@ -479,8 +503,9 @@ def build_report(
             bootstrap_resamples=boot,
             seed=run.seed,
             max_tokens=_stored_max_tokens(run.budget_json),
-            denials=tuple(kept.denial for kept in all_denials if kept.arm_id == arm.arm_id),
+            denials=tuple(one.denial for one in all_denials if one.arm_id == arm.arm_id),
             costs=said,
+            setup=tuple(one for one in kept if arm_of_trial[one.trial_id] == arm.arm_id),
         )
         for arm in arms
     )
@@ -499,6 +524,7 @@ def build_report(
         incomplete=incomplete,
         unreliable=unreliable,
         arms=arm_reports,
+        setup_hash=run.setup_hash,
     )
 
 
@@ -520,6 +546,24 @@ def _wall_line(arm: ArmReport) -> str:
         f"  per trial {_seconds(arm.mean_wall_seconds)}"
         f"  per passing trial {_seconds(arm.mean_wall_seconds_passing)}"
     )
+
+
+def _setup_line(recorded: str | None, arm: ArmReport) -> str:
+    """An arm's setup as a line says it: what its trials kept of their setup command, where any
+    is kept; and where none is, what the run recorded — no setup, or none recorded."""
+    if arm.setup_trials:
+        said = (
+            f"  setup: {_seconds(arm.setup_seconds_total)} total"
+            f"  per trial {_seconds(arm.setup_mean_seconds)}  n={arm.setup_trials}"
+        )
+        if arm.setup_held:
+            said += f"\n  setup left out of the patch: {', '.join(arm.setup_held)}"
+        return said
+    if recorded is None:
+        return "  setup: not recorded"
+    if recorded == NO_SETUP:
+        return "  setup: none"
+    return "  setup: none kept"
 
 
 def _tokens_line(arm: ArmReport) -> str:
@@ -582,6 +626,7 @@ def render_text(report: Report) -> str:
             f"sandbox_backend: {report.sandbox_backend}  seed: {report.seed}",
             f"task_set_hash: {report.task_set_hash}",
             f"prompt_hash: {report.prompt_hash}",
+            f"setup_hash: {setup_said(report.setup_hash)}",
             "note: intervals describe this task set (1-3 repositories), not all code.",
             "",
         ]
@@ -621,6 +666,7 @@ def render_text(report: Report) -> str:
             f"excluded_rate: {arm.excluded_rate * 100:.1f}%  mean_wall: {wall_str}"
         )
         lines.append(_wall_line(arm))
+        lines.append(_setup_line(report.setup_hash, arm))
         lines.append(_tokens_line(arm))
         lines.append(_cost_line(arm))
         counts_str = ", ".join(f"{k}={v}" for k, v in sorted(arm.outcome_counts.items()))
@@ -641,6 +687,7 @@ def render_json(report: Report) -> str:
         "status": report.status,
         "task_set_hash": report.task_set_hash,
         "prompt_hash": report.prompt_hash,
+        "setup_hash": report.setup_hash,
         "seed": report.seed,
         "sandbox_backend": report.sandbox_backend,
         "max_excluded_share": report.max_excluded_share,
@@ -686,6 +733,10 @@ def render_json(report: Report) -> str:
                 "mean_cost_usd": a.mean_cost_usd,
                 "mean_cost_usd_passing": a.mean_cost_usd_passing,
                 "measured_cost_trials": a.measured_cost_trials,
+                "setup_seconds_total": a.setup_seconds_total,
+                "setup_trials": a.setup_trials,
+                "setup_mean_seconds": a.setup_mean_seconds,
+                "setup_held": list(a.setup_held),
                 "egress_denied": a.egress_denied,
                 "egress_denials": [denial_json(d) for d in a.egress_denials],
                 "dropped_tasks": list(a.dropped_tasks),

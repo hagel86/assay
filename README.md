@@ -224,8 +224,8 @@ With `--eval-config FILE` the app also serves the eval runs of that config's cat
 - **Eval runs** (`/eval/`) is headed "Runs" and lists every run with when it was made (UTC), its status, its arms as links into a comparison, how many trials it holds and how far they got; it leads on to comparing arms, to the trends of a cohort and to planning a run.
 - **A run** (`/eval/run/{id}`) holds what `assay eval report --json` prints, with the same numbers laid out: a chart of each arm's pass rate with its table, and the trials — each shown with the statement it ran against and flagged when the statement was edited since — filtered by arm and by outcome, at most two hundred rows with a link to the rest. Where the token cap cut off some of an arm's trials, its tokens and its cost say how many and that the totals are lower bounds. Its token cap per trial is said with the rule the run recorded when it was planned, or with that no rule is recorded for a run made before rules were recorded. The report's own JSON stands at the end, folded away.
 - **A trial** (`/eval/run/{id}/trial/{arm}/{task}/{epoch}`) shows its facts and flags, the statement it ran against, its patch, its grade log, its agent log and its transcript.
-- **Compare arms** (`/eval/compare`) compares any arms, of one run or of two, over the tasks and prompt they share: each arm's pass rate and interval, each pair's verdict, and for a chosen pair the tasks they disagree on; then the time, the tokens, the cost and the tool calls of each arm per trial, and cost against pass rate. An arm that cannot be measured says why — and so does a Wilson interval that is not defined —, nothing a run did not keep is read as zero, and an arm whose trials the token cap cut off is marked with how many. Where the runs chosen set token caps that are not all counted by one recorded rule, a note names those that differ or recorded none. Its column headings wrap, so that in a window 1280 pixels wide every column of the table is in view. Each option of its picker says when its run was made, how the run stands, and how many of the arm's trials ended in an infra or a grader error. The comparison's own JSON stands at the end, folded away.
-- **Trends** (`/eval/trends`) follows one cohort run after run, by model or by harness: a point for each run's pass rate with its interval, hollow where the run is not finished; a point whose result is unreliable is left out of the timeline unless `?unreliable=1` asks for it, its row in the table greyed and saying so; marked where the token cap cut off some of its arm's trials, and a series cut where the harness version, the run's budget or its epochs changed or the version is unknown. A note names the capped runs whose recorded rule differs from the others' or is not recorded. A series is drawn in the colour of its key — its model, or its harness as the page is read — with the shape that goes with it.
+- **Compare arms** (`/eval/compare`) compares any arms, of one run or of two, over the tasks, prompt and setup they share: each arm's pass rate and interval, each pair's verdict, and for a chosen pair the tasks they disagree on; then the time, the tokens, the cost and the tool calls of each arm per trial, and cost against pass rate. An arm that cannot be measured says why — and so does a Wilson interval that is not defined —, nothing a run did not keep is read as zero, and an arm whose trials the token cap cut off is marked with how many. Where the runs chosen set token caps that are not all counted by one recorded rule, a note names those that differ or recorded none. Its column headings wrap, so that in a window 1280 pixels wide every column of the table is in view. Each option of its picker says when its run was made, how the run stands, and how many of the arm's trials ended in an infra or a grader error; with one arm chosen, an arm of a run over other tasks, under another prompt or under another setup is held back and says which, as is one of a run whose setup command is not recorded. The comparison's own JSON stands at the end, folded away.
+- **Trends** (`/eval/trends`) follows one cohort run after run, by model or by harness: a point for each run's pass rate with its interval, hollow where the run is not finished; a point whose result is unreliable is left out of the timeline unless `?unreliable=1` asks for it, its row in the table greyed and saying so; marked where the token cap cut off some of its arm's trials, and a series cut where the harness version, the run's budget, its epochs or its setup changed or the version is unknown. A note names the capped runs whose recorded rule differs from the others' or is not recorded. A series is drawn in the colour of its key — its model, or its harness as the page is read — with the shape that goes with it.
 - **Plan a run** (`/eval/plan`) says what the loaded config would run — its tasks, epochs, trials, budget caps and arms — and the smallest gap of pass rate that many tasks could tell, with the command that would run it.
 
 ![The compare page, light, 1280 pixels wide](docs/screenshots/compare.light.1280.png)
@@ -321,10 +321,10 @@ that reports no count is a crash. `adapter: cli` with `usage: anthropic_json` re
 that `--output-format json` prints, and keeps no transcript.
 Each arm of a comparison is named `RUN_ID:ARM_ID`, and the two need not be of one run: a
 rerun of one arm stands against an arm of the run it was repeated from, and is ranked with it
-when the two runs selected the same tasks and used the same prompt template. A pair whose
-runs differ is reported as unmatched, naming each field that differs with what each run
-holds, and no statistic is taken of it. An id that names no run or no arm, or is written some
-other way than `RUN:ARM`, is refused with the runs and the arms there are.
+when the two runs selected the same tasks, used the same prompt template and ran the same
+setup. A pair whose runs differ is reported as unmatched, naming each field that differs with
+what each run holds, and no statistic is taken of it. An id that names no run or no arm, or is
+written some other way than `RUN:ARM`, is refused with the runs and the arms there are.
 
 `assay eval report` gives an arm two intervals over its tasks. The Wilson one stands only where
 every task of it scores 0 or 1, since Wilson counts passes out of tasks that are each one yes or
@@ -354,7 +354,8 @@ not taken back from a sandbox, as the agent's own tree is not: a setup command t
 link, as a virtual environment or a package manager's binaries directory does, ends the trial
 as `setup_failed`, saying that the command ran and its tree could not be brought back. A
 source with no command runs its trials as it always did
-([docs/SPEC.md](docs/SPEC.md), section 4.10).
+([docs/SPEC.md](docs/SPEC.md), section 4.10). A run records a hash of the setup its
+trials ran, and `assay eval compare` does not rank arms of two runs whose setup differs.
 
 Trials run `max_parallel` at once. A number written in the config is that number, any integer
 of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
