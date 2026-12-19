@@ -67,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a link, as the agent's own tree is: a command that ran and left one, as a virtual environment
   does, ends the trial by `setup_failed`, saying that the command ran and its tree could not
   be brought back. The same is said, with the command's time and what it said, where the tree
-it left cannot be read to say what it changed. The copy the command left is opened again where the
+  it left cannot be read to say what it changed. The copy the command left is opened again where the
   command closed a directory of it, so that the trial's directory is taken away as any other's is
   and a resume runs the trial again. The `setup` block stands in a config's canonical form only
   where it names a command, so a config that names none keeps its hash, and a run made without a
