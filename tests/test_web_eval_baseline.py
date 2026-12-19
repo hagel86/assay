@@ -185,6 +185,120 @@ def _read_results(entries: list[dict[str, object]]) -> tuple[Entry, ...]:
 _ = _read_results
 
 
+def _serve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    record: bool = True,
+    by: str | None = BY,
+    tasks: int = 1,
+    measured: bool = False,
+) -> Generator[Site]:
+    """An app over a catalog that holds the admitted tasks, an agent run over them, and,
+    where ``record`` asks, a baseline of the same tasks. ``measured`` finishes the agent's
+    first trial with tokens, an agent log that reports a cost, and a transcript that holds
+    three calls of a tool."""
+    from assay.eval.tasks import task_set_hash
+    from assay.eval.types import prompt_hash
+
+    config_path = _write_eval_config(tmp_path, tmp_path / CATALOG)
+    buckets = ("under_15_min", "15_min_1_h", "1_h_4_h")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        for number in range(tasks):
+            _seed_task(catalog, f"github:acme/payments-core:{number + 1}", buckets[number])
+        config = load_eval_config(config_path)
+        store = EvalStore(catalog)
+        selection = _selection(config_path)
+        store.create_run(
+            run_id=AGENT,
+            config_hash=HASH,
+            config_blob=catalog.put_blob(b"{}"),
+            task_set_hash=task_set_hash(selection.tasks),
+            prompt_hash=prompt_hash(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm(AGENT, "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            AGENT,
+            [("arm-a", f"github:acme/payments-core:{number + 1}", 0) for number in range(tasks)],
+        )
+        store.finish_trial(
+            planned[0].trial_id,
+            Outcome.PASSED,
+            agent_wall_seconds=30.0,
+            **(
+                {
+                    "input_tokens": 1200,
+                    "output_tokens": 900,
+                    "agent_log_ref": catalog.put_blob(
+                        b'{"total_cost_usd": 0.5}\n{"total_cost_usd": 0.5}'
+                    ),
+                }
+                if measured
+                else {}
+            ),
+        )
+        if tasks > 1:
+            store.finish_trial(
+                planned[1].trial_id,
+                Outcome.FAILED_TESTS,
+                agent_wall_seconds=45.0,
+                **(
+                    {
+                        "input_tokens": 800,
+                        "output_tokens": 600,
+                        "agent_log_ref": catalog.put_blob(b'{"total_cost_usd": 0.25}'),
+                    }
+                )
+                if measured
+                else {},
+            )
+        if measured:
+            from assay.eval.metrics import TOOL_CALL
+
+            events = "\n".join(
+                json.dumps({"seq": seq, "kind": kind, "text": f"step {seq}"})
+                for seq, kind in enumerate(
+                    ("tool_call", "tool_call", "tool_call", "stdout"), start=1
+                )
+            )
+            store.put_artifact(planned[0].trial_id, "transcript", events.encode("utf-8"))
+        store.set_run_status(AGENT, "finished")
+        if record:
+            record_baseline(
+                store,
+                catalog,
+                config,
+                selection,
+                tuple(
+                    Entry(
+                        task_id=f"github:acme/payments-core:{number + 1}",
+                        passed=True,
+                        active_seconds=60.0 + 15.0 * number,
+                    )
+                    for number in range(tasks)
+                ),
+                label=LABEL,
+                by=by,
+            )
+    from test_web_eval_pages import review_app
+
+    with served(review_app(tmp_path, load_eval_config(config_path))) as running:
+        _ = monkeypatch
+        yield running
+
+
+@pytest.fixture
+def rich_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Site]:
+    """The app over three tasks of three tiers: the agent passed the first (its tokens, its
+    cost and its tool calls measured), failed the second, and never finished the third; the
+    person passed all three."""
+    yield from _serve(tmp_path, monkeypatch, tasks=3, measured=True)
+
+
 def test_the_runs_list_gives_a_baseline_its_badge(baseline_site: Site, tmp_path: Path) -> None:
     baseline = _baseline_id(tmp_path)
 
@@ -328,3 +442,106 @@ def test_the_baseline_page_holds_the_record_line_by_line(
     at = page.index('<p class="warning">This run is a human baseline.</p>')
     said = page[at : page.index("</table>", at) + len("</table>")]
     assert said.splitlines() == list(_BASELINE_BLOCK), said
+
+
+def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
+    rich_site: Site, tmp_path: Path
+) -> None:
+    """The arm's row carries what its trials measured — tokens counted, a cost the harness
+    reported, tool calls of its transcript — and the suite it never finished says NA and is
+    unmatched against the human, for neither side holds a done task there in common. The
+    person passed every task, the agent half of the two it finished: 3500 tokens, a cost of
+    0.75, three calls of a tool, 30 and 45 seconds of work, the person's 60, 75 and 90, so
+    the difference is +50.0 points on all and the ratio 75/135."""
+    page = rich_site.get(f"/eval/run/{AGENT}").text
+    at = page.index('<h2 id="scorecard">')
+    said = page[at : page.index("</main>", at)]
+    assert said.splitlines() == [
+        '<h2 id="scorecard">Scorecard</h2>',
+        "<table>",
+        '<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>',
+        '<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>',
+        '<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>',
+        '<th scope="col">Tool calls</th></tr></thead>',
+        "<tbody>",
+        '<tr><th scope="row">all</th><td>arm-a</td><td class="num">1 of 2 = 50.0%</td>'
+        '<td class="num">[0.0%, 100.0%]</td><td class="num">50.0%</td><td class="num">0</td>'
+        '<td class="num">37.50s</td><td class="num">3500</td><td class="num">0.7500</td>'
+        '<td class="num">3</td></tr>',
+        '<tr><th scope="row">all</th><td>human</td><td class="num">3 of 3 = 100.0%</td>'
+        '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+        '<td class="num">75.00s</td><td class="num">NA</td><td class="num">NA</td>'
+        '<td class="num">NA</td></tr>',
+        '<tr><th scope="row">15_min_1_h</th><td>arm-a</td><td class="num">0 of 1 = 0.0%</td>'
+        '<td class="num">[0.0%, 0.0%]</td><td class="num">0.0%</td><td class="num">0</td>'
+        '<td class="num">45.00s</td><td class="num">1400</td><td class="num">0.2500</td>'
+        '<td class="num">NA</td></tr>',
+        '<tr><th scope="row">15_min_1_h</th><td>human</td><td class="num">1 of 1 = 100.0%</td>'
+        '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+        '<td class="num">75.00s</td><td class="num">NA</td><td class="num">NA</td>'
+        '<td class="num">NA</td></tr>',
+        '<tr><th scope="row">1_h_4_h</th><td>arm-a</td><td class="num">0 of 0 = NA</td>'
+        '<td class="num">NA</td><td class="num">NA</td><td class="num">0</td>'
+        '<td class="num">NA</td><td class="num">NA</td><td class="num">NA</td>'
+        '<td class="num">NA</td></tr>',
+        '<tr><th scope="row">1_h_4_h</th><td>human</td><td class="num">1 of 1 = 100.0%</td>'
+        '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+        '<td class="num">90.00s</td><td class="num">NA</td><td class="num">NA</td>'
+        '<td class="num">NA</td></tr>',
+        '<tr><th scope="row">under_15_min</th><td>arm-a</td><td class="num">1 of 1 = 100.0%</td>'
+        '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+        '<td class="num">30.00s</td><td class="num">2100</td><td class="num">0.5000</td>'
+        '<td class="num">3</td></tr>',
+        '<tr><th scope="row">under_15_min</th><td>human</td><td class="num">1 of 1 = 100.0%</td>'
+        '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+        '<td class="num">60.00s</td><td class="num">NA</td><td class="num">NA</td>'
+        '<td class="num">NA</td></tr>',
+        "</tbody>",
+        "</table>",
+        '<tr><th scope="row">all</th><td>arm-a vs human</td><td class="num">+50.0 points</td>'
+        '<td class="num">[0.0%, 100.0%]</td><td class="num">tie</td>'
+        '<td class="num">time ratio 0.5556</td></tr>',
+        '<tr><th scope="row">15_min_1_h</th><td>arm-a vs human</td>'
+        '<td class="num">+100.0 points</td><td class="num">[100.0%, 100.0%]</td>'
+        '<td class="num">tie</td><td class="num">time ratio 0.6000</td></tr>',
+        '<tr><th scope="row">1_h_4_h</th><td>arm-a vs human</td><td class="num">NA</td>'
+        '<td class="num">NA</td><td class="num">unmatched</td>'
+        '<td class="num">time ratio NA</td></tr>',
+        '<tr><th scope="row">under_15_min</th><td>arm-a vs human</td>'
+        '<td class="num">+0.0 points</td><td class="num">[0.0%, 0.0%]</td>'
+        '<td class="num">tie</td><td class="num">time ratio 0.5000</td></tr>',
+        "",
+        "",
+    ]
+    baseline = _baseline_id(tmp_path)
+    theirs = rich_site.get(f"/eval/run/{baseline}").text
+    for tier, rate in (
+        ("15_min_1_h", "100.0%"),
+        ("1_h_4_h", "100.0%"),
+        ("under_15_min", "100.0%"),
+    ):
+        assert f'<tr><th scope="row">{tier}</th><td class="num">{rate}</td></tr>' in theirs
+
+
+def test_a_run_without_a_baseline_names_no_human(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where no baseline matches, the scorecard holds the arm's own cells and no Human
+    column and nothing paired against the human."""
+    for site_result in _serve(tmp_path, monkeypatch, record=False):
+        page = site_result.get(f"/eval/run/{AGENT}").text
+        at = page.index('<h2 id="scorecard">')
+        said = page[at : page.index("</main>", at)]
+        assert ">human<" not in said
+        assert "vs human" not in said
+        assert "unmatched" not in said
+
+
+def test_a_baseline_recorded_by_nobody_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A baseline whose recorder is not named says so on its own page."""
+    for site_result in _serve(tmp_path, monkeypatch, by=None):
+        baseline = _baseline_id(tmp_path)
+        page = site_result.get(f"/eval/run/{baseline}").text
+        assert "nobody recorded" in page
