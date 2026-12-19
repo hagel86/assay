@@ -588,7 +588,6 @@ def test_show_names_its_refusals_exactly(
     """A run that is none, and a run that is no baseline, are each one line on stderr."""
     cat_dir = _seed(tmp_path, clock=FakeClock(NOW))
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
-        entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
         agent = "an-agent-run"
         store = EvalStore(cat)
         store.create_run(
@@ -632,4 +631,4 @@ def test_show_says_nobody_where_no_recorder_was_named(
     )
 
     assert code == 0
-    assert f"by: nobody recorded\n" in out.getvalue()
+    assert "by: nobody recorded\n" in out.getvalue()

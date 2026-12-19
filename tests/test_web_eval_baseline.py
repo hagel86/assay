@@ -257,8 +257,6 @@ def _serve(
                 else {},
             )
         if measured:
-            from assay.eval.metrics import TOOL_CALL
-
             events = "\n".join(
                 json.dumps({"seq": seq, "kind": kind, "text": f"step {seq}"})
                 for seq, kind in enumerate(
@@ -468,7 +466,8 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
         '<table class="scorecard">',
         '<caption id="scorecard-caption">Scorecard</caption>',
         '<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>',
-        '<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>',
+        '<th scope="col">CI</th><th scope="col">Crash-adjusted</th>'
+        '<th scope="col">Regressions</th>',
         '<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>',
         '<th scope="col">Tool calls</th></tr></thead>',
         "<tbody>",

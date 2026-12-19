@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
@@ -16,7 +15,6 @@ from typing import Any
 import pytest
 import yaml
 from test_catalog_store import FakeClock
-from test_eval_run_outcomes import _nothing
 
 from assay import cli
 from assay.catalog import migrations
@@ -27,10 +25,8 @@ from assay.eval.config import parse_eval_config
 from assay.eval.report import build_report
 from assay.eval.report import render_json as render_report_json
 from assay.eval.report import render_text as render_report_text
-from assay.eval.run import RunOutcome
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
-from assay.testing.fake_sandbox import FakeBackend
 from assay.types import Outcome
 
 HASH = "sha256:" + "a" * 64

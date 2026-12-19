@@ -25,7 +25,6 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import pytest
-from assay.catalog.store import FileCatalog
 from test_catalog_store import FakeClock
 from test_edit_statement import CLEAN, LEAKY, NOW, TASK_ID
 from test_web_app import (
@@ -58,6 +57,7 @@ from test_web_eval_pages import (
     write_eval_config,
 )
 
+from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
 from assay.web.app import BODY_CAP, DONE, FORM, POLICY
 from assay.web.pages import STATUSES
