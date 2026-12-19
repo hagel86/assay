@@ -152,7 +152,7 @@ sources:
     visibility: public          # public | private | held_out
     tenant: platform
     default_branch: main
-    issue_tracker: {type: none} # none | github_issues (for now)
+    issue_tracker: {type: jira, host: demo.atlassian.net}   # none | github_issues | jira; a public project needs no auth
     environment:
       image: registry.example.net/assay/demo@sha256:0000000000000000000000000000000000000000000000000000000000000000
       test_cmd: [python, -m, pytest, tests, --json-report]
@@ -192,6 +192,8 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, an unpinned install by any supported package manager — pip, npm, Go, cargo, Maven, Gradle, .NET) refuse the source; some findings (a network fetch) are advisory warnings. |
 | `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
 | `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
+
+A source can track its pulls' tickets in Jira Cloud: `issue_tracker: {type: jira, host: demo.atlassian.net}` names the Cloud site by its bare host (no scheme, path, userinfo, query, fragment or port — the tracker reads `https://{host}/rest/api/3`), and its auth is `method: basic` from the two environment variables the block names (`username_env`, `token_env`), or nothing at all for a public project. `method: token` and `use_source_auth` are refused: the host's bearer token must not leave its host.
 
 ## CLI
 

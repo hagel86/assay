@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A source can track its pulls' tickets in Jira Cloud beside GitHub issues.
+  `issue_tracker: {type: jira, host: yourcompany.atlassian.net, ...}` reads one Cloud
+  site over REST v3 (`https://{host}/rest/api/3`); the auth is `method: basic` from
+  the two environment variables the block names — `username_env` and `token_env` —
+  whose values ride the requests' `Authorization` header alone and never a URL, an
+  error or a log, or nothing at all for a public project (`auth` absent or
+  `method: none`); `method: token` and `use_source_auth` are refused, the host's
+  bearer token must not leave its host. One `GET /myself` per source per run proves
+  the site and the credential before any candidate links; refused, the source aborts
+  with nothing written. The ticket is the issue endpoint's key, summary, description
+  (an Atlassian Document Format document, converted to plain text), status name,
+  created time and project key, and the development panel's pull requests; a panel
+  pull that is the candidate's pull in the candidate's repository makes the link
+  source `dev_panel`, and a panel that cannot be read decides nothing. The comments
+  are read page by page in created order, an author the site has lost reading as
+  `ghost`, and cut at the pull's first commit the way GitHub issues' hints are. A
+  ticket the site refuses — 403 or 404 — skips the pull as `no_linked_ticket` instead
+  of aborting the source, which is where jira differs from `github_issues`: a Jira 403
+  is one ticket's restriction, and a 401 aborts as everywhere. The linking step is the
+  shared one, falling back to the built-in Jira key pattern (`\b([A-Z][A-Z0-9]+-\d+)\b`)
+  when neither the tracker nor the source names patterns.
 - A sandbox backend can be asked what a command changed in a trial's work tree, and a copy of the
   tree can leave paths out. `SetupSandbox` (`assay.eval.sandbox.setup`) is `SandboxBackend` with
   two operations: `setup` runs a command in the trial's sandbox before the agent's and answers

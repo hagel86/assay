@@ -798,6 +798,12 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
             "the host source names no credential to reuse",
         )
 
+    # A jira tracker (E11) names its Cloud site by its bare host and authenticates
+    # basically, on its own: the rules live in one place of their own. A sibling whose
+    # own block was rejected is None here and is not judged again.
+    if values["issue_tracker"] is not None and values["issue_tracker"].type == "jira":
+        _jira_tracker_rules(data, values["issue_tracker"], _at(path, "issue_tracker"), r)
+
     # A tracker that reuses the source's credential must sit on the source's own host
     # (E1): ``use_source_auth`` hands the host's bearer token to the tracker's client,
     # and a tracker on another host would carry it to a machine the source's host rule
@@ -847,6 +853,49 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
         r.add(
             _at(path, "api_base_url"),
             f"expected an https:// URL on {expected} (the source's host)",
+        )
+
+
+def _names_a_site(text: str) -> bool:
+    """Whether ``text`` is a bare site name: no scheme, path, userinfo, query, fragment
+    or port, and no whitespace or control character — the API root is built by joining
+    endpoint paths onto it, so its shape is pinned here."""
+    return not any(character in text for character in "/:?@#") and all(
+        not character.isspace() and " " <= character <= "~" for character in text
+    )
+
+
+def _jira_tracker_rules(
+    data: dict[str, Any], tracker: IssueTrackerConfig, path: str, r: _Collector
+) -> None:
+    """The rules of a ``type: jira`` tracker (E11): the host names the Cloud site as a
+    bare name, and the tracker authenticates with its own basic credential or not at
+    all — the host's bearer token must not leave its host. Anonymous is allowed: a
+    public project's tickets need no credential."""
+    block = data.get("issue_tracker")
+    host = block.get("host") if isinstance(block, dict) else None
+    if isinstance(host, str) and host:
+        if not _names_a_site(host):
+            r.add(
+                _at(path, "host"),
+                "expected the site's bare host name,"
+                " and no scheme, path, userinfo, query, fragment or port",
+            )
+    else:
+        r.add(_at(path, "host"), "required for the jira tracker")
+    auth = tracker.auth
+    if auth is None:
+        return
+    if auth.method == "token":
+        r.add(
+            _at(path, "auth.method"),
+            "the jira tracker authenticates with method 'basic': username_env and token_env",
+        )
+    if auth.use_source_auth:
+        r.add(
+            _at(path, "auth.use_source_auth"),
+            "the jira tracker cannot reuse the host credential:"
+            " the host's bearer token must not leave its host",
         )
 
 
