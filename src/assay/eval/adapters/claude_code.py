@@ -72,7 +72,7 @@ class ClaudeCodeAdapter(CliAdapter):
             argv.append(_VERBOSE)
         return replace(invocation, argv=tuple(argv))
 
-    def refused_tools(self) -> str | None:
+    def refused_tools(self, tools: ToolsSpec = ToolsSpec()) -> str | None:
         """Claude Code takes MCP servers and hooks: this adapter has a way to give it both."""
         return None
 

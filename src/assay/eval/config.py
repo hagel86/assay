@@ -882,6 +882,14 @@ def _parse_hooks(v: _V, raw: object, path: str) -> tuple[Any, ...]:
     return tuple(out)
 
 
+def _parse_mcp_args(v: _V, raw: object, path: str) -> tuple[str, ...]:
+    """The words that name an MCP config file on a harness's command, with ``{mcp_config}``
+    where the file's path goes."""
+    if raw is None or raw == []:
+        return ()
+    raise NotImplementedError
+
+
 def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
     if raw is None:
         v.err("harnesses", "required")
@@ -889,7 +897,7 @@ def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
     m = v.mapping(raw, "harnesses")
     if m is None:
         return ()
-    allowed = frozenset({"adapter", "version", "bundle", "command", "stdin", "env", "usage"})
+    allowed = frozenset({"adapter", "version", "bundle", "command", "stdin", "env", "usage", "mcp_args"})
     out: list[HarnessSpec] = []
     for name, entry in sorted(m.items()):
         p = f"harnesses.{name}"
@@ -918,6 +926,7 @@ def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
                     ("none", "anthropic_json", "openai_json"),
                     "none",
                 ),
+                mcp_args=_parse_mcp_args(v, hm.get("mcp_args", []), f"{p}.mcp_args"),
             )
         )
     return tuple(out)

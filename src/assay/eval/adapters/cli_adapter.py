@@ -15,6 +15,7 @@ from assay.eval.adapters.base import (
     TrialContext,
     Usage,
 )
+from assay.eval.types import ToolsSpec
 
 
 def _render_template(text: str, values: dict[str, str], params: dict[str, str]) -> str:
@@ -102,6 +103,9 @@ class CliAdapter(HarnessAdapter):
             stdin=stdin,
             files={"prompt.txt": ctx.prompt.encode("utf-8"), **files},
         )
+
+    def refused_tools(self, tools: ToolsSpec = ToolsSpec()) -> str | None:
+        raise NotImplementedError
 
     def gives_arguments(self) -> bool:
         """The extra arguments are added to the command as they are written."""

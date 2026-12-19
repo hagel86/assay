@@ -78,11 +78,11 @@ class HarnessAdapter(ABC):
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
 
-    def refused_tools(self) -> str | None:
-        """Why this adapter cannot give an arm's MCP servers and hooks to its harness, or None
-        where it can. An adapter that knows no way to pass them says so here; an arm naming any
-        is refused before a trial runs, and again at its invocation."""
-        return f"the {self.kind} adapter has no way to give a harness MCP servers or hooks"
+    def refused_tools(self, tools: ToolsSpec = ToolsSpec()) -> str | None:
+        """Why this adapter cannot give *these* tools to its harness, or None where it can. An
+        adapter that knows no way to pass them says so here; an arm naming any is refused
+        before a trial runs, and again at its invocation."""
+        raise NotImplementedError
 
     def given_tools(
         self, tools: ToolsSpec, render: Callable[[str], str], input_dir: str
@@ -96,7 +96,7 @@ class HarnessAdapter(ABC):
         the adapter knows its harness takes them: here there is no way, and an arm naming any
         is refused, naming its harness. Nothing is silently left out."""
         if tools.named:
-            refused = self.refused_tools()
+            refused = self.refused_tools(tools)
             if refused is not None:
                 raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
         return (), {}

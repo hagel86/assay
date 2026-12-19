@@ -286,7 +286,8 @@ class _Noting(HarnessAdapter):
         super().__init__(HarnessSpec(name="noting", adapter="noting"))
         self.reported: list[ToolsSpec] = []
 
-    def refused_tools(self) -> str | None:
+    def refused_tools(self, tools: ToolsSpec = ToolsSpec()) -> str | None:
+        _ = tools
         return None
 
     def invocation(self, ctx: TrialContext) -> Invocation:
