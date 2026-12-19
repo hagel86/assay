@@ -613,9 +613,7 @@ class DockerBackend:
             # and what it said. Imported in the method, as `changes` is.
             from assay.eval.sandbox.setup import TreeNotBroughtBack
 
-            raise TreeNotBroughtBack(
-                f"the tree the command left cannot be read: {error}", result
-            ) from None
+            raise TreeNotBroughtBack(str(error), result) from None
         return result, roots(changed(before, after))
 
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
