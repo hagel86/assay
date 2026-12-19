@@ -168,6 +168,19 @@ def test_the_header_of_a_cohort_whose_command_nobody_recorded_says_so(tooled: Si
     assert "not charted: other cohort" in first
 
 
+def test_a_pair_that_differs_in_setup_alone_is_said_to(tmp_path: Path, tooled: Site) -> None:
+    page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}", f"{BLIND}:{ARM_A}")).text
+
+    # The pair's row names setup; where the task diff would stand, the page says the two ran
+    # under different setups, and not that they ran other tasks or prompts.
+    assert "<td>unmatched" in page and "Task diff" not in page
+    assert (
+        '<p class="flag">These arms ran under different setups, so they are not charted'
+        " together.</p>\n"
+    ) in page
+    assert "different tasks or prompts" not in page
+
+
 def test_arms_are_grouped_by_the_setup_their_runs_ran_too(tmp_path: Path, tooled: Site) -> None:
     with FileCatalog(tmp_path / CATALOG) as cat:
         store = EvalStore(cat)

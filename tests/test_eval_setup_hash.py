@@ -21,6 +21,7 @@ from test_eval_setup_run import _INSTALL, _TRIALS, _config, _fails, _passes, _ru
 from assay.catalog import migrations
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
+from assay.eval.compare import compare
 from assay.eval.store import EvalRun, EvalStore
 from assay.eval.tasks import EvalTask, select_tasks
 from assay.eval.types import SETUP_TIMEOUT, EvalConfig, SourceSetup, canonical_json
@@ -75,6 +76,50 @@ def test_the_hash_is_a_digest_of_each_command_with_its_time_by_source(tmp_path: 
     )
 
 
+def _with_another_source(cfg: EvalConfig, source: str = "other") -> None:
+    """Two more admitted tasks of the source ``source`` in the config's catalog, which the
+    selection lists before the ones it had."""
+    with FileCatalog(cfg.catalog_path()) as cat:
+        first = cat.get_record("github:org/repo:1")
+        assert first is not None
+        for number in (1, 2):
+            cat.upsert_record(
+                replace(
+                    first,
+                    task_id=f"github:org/{source}:{number}",
+                    content_hash=f"sha256:{100 + number:064x}",
+                    source=replace(first.source, source_id=source, repo=source),
+                )
+            )
+
+
+def test_the_hash_is_over_the_tasks_the_run_plans_and_no_other(tmp_path: Path) -> None:
+    # A limit that leaves no planned task of a source the config names a command for: no trial
+    # runs it, and the run records `none` — as a run of the same tasks under a config naming
+    # none does, so the two are ranked together.
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
+    _with_another_source(plain)
+    named = _config(plain, "src1")
+
+    with_setup = _run(named, trees, _passes(_TRIALS, setup=False), limit=2)
+    without = _run(plain, trees, _passes(_TRIALS, setup=False), limit=2)
+
+    # Two tasks, two arms and two epochs: eight trials in each run.
+    assert (with_setup.exit_code, with_setup.completed_trials) == (0, 8)
+    assert (without.exit_code, without.completed_trials) == (0, 8)
+    assert with_setup.run_id is not None and without.run_id is not None
+    with FileCatalog(plain.catalog_path()) as cat:
+        store = EvalStore(cat)
+        assert store.setup_records(with_setup.run_id) == ()
+        recorded = store.get_run(with_setup.run_id)
+        (pair,) = compare(
+            store, f"{with_setup.run_id}:arm-a", f"{without.run_id}:arm-a"
+        ).comparisons
+
+    assert recorded is not None and recorded.setup_hash == "none"
+    assert (pair.unmatched_reason, pair.n_tasks) == (None, 2)
+
+
 def test_the_hash_is_over_the_sources_the_run_s_tasks_are_from_and_no_other(
     tmp_path: Path,
 ) -> None:
@@ -115,13 +160,17 @@ def test_the_hash_moves_where_the_time_a_command_is_given_moves(tmp_path: Path) 
 
 
 def test_the_hash_is_the_same_however_the_sources_are_listed(tmp_path: Path) -> None:
+    # Two sources the run's tasks are from, each with a command: the hash does not depend on
+    # the order the config lists them in.
     plain, _ = _seed_env(tmp_path, n_tasks=2)
+    _with_another_source(plain)
     tasks = _tasks_of(plain)
+    assert sorted(one.source_id for one in tasks) == ["other", "other", "src1", "src1"]
     first = replace(
         plain,
         setup=(
             SourceSetup("src1", _INSTALL, SETUP_TIMEOUT),
-            SourceSetup("zeta/tool", ("make",), SETUP_TIMEOUT),
+            SourceSetup("other", ("make",), SETUP_TIMEOUT),
         ),
     )
     reversed_ = replace(plain, setup=tuple(reversed(first.setup)))
