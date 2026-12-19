@@ -320,6 +320,70 @@ def test_the_tracker_sits_on_the_api_base_of_the_host_it_shares_with_the_source(
     ]
 
 
+def test_a_default_host_tracker_is_built_over_the_provider_s_api_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A tracker that names no host sits on the source's own: github.com, whose API
+    # root is api.github.com, derived and not spelled anywhere in the config.
+    a_quiet_provider(monkeypatch)
+    backend = ScriptedBackend(pulls_page({}))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    rc = main(
+        [
+            "collect",
+            "--config",
+            str(
+                write_config(
+                    tmp_path,
+                    [source_entry("a", "acme/a", issue_tracker={"type": "github_issues"})],
+                )
+            ),
+        ]
+    )
+
+    assert rc == 0
+    assert backend.calls[0][1].startswith("https://api.github.com/repos/acme/a")
+
+
+def test_a_tracker_on_another_host_is_built_over_its_own_api_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An Enterprise tracker derives https://{host}/api/v3 and takes the source's
+    # api base to no host its config did not name.
+    a_quiet_provider(monkeypatch)
+    backend = ScriptedBackend(pulls_page({}))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setenv("ASSAY_GH_TOKEN", "host-token-value-never-printed")
+
+    rc = main(
+        [
+            "collect",
+            "--config",
+            str(
+                write_config(
+                    tmp_path,
+                    [
+                        source_entry(
+                            "a",
+                            "acme/a",
+                            auth={"method": "token", "token_env": "ASSAY_GH_TOKEN"},
+                            issue_tracker={
+                                "type": "github_issues",
+                                "host": "ghe.example.com",
+                                "auth": {"method": "token", "token_env": "ASSAY_GH_TOKEN"},
+                            },
+                        )
+                    ],
+                )
+            ),
+        ]
+    )
+
+    assert rc == 0
+    assert backend.calls[0][1].startswith("https://ghe.example.com/api/v3/repos/acme/a")
+
+
 def test_the_tracker_is_built_with_the_config_s_retry_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
