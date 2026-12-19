@@ -374,8 +374,8 @@ NO_SETUP = "none"
 
 # What a comparison reads of a run that recorded no hash where a trial of it kept a setup
 # command: one ran, and which is not known, so no run's setup is the same as its. Kept by no
-# run, and said as what it is: not recorded.
-UNRECORDED_SETUP = "not recorded"
+# run, and said as it stands in the reason a pair carries.
+UNRECORDED_SETUP = "an unrecorded setup command"
 
 
 def hash_of(config: EvalConfig, tasks: Sequence[EvalTask]) -> str:
