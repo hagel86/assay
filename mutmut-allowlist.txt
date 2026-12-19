@@ -723,3 +723,33 @@ assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no st
 assay.eval.run.x_run_baseline_record__mutmut_34@9e8526c9: the record always writes the blob, so the fallback of the or is read nowhere
 assay.eval.run.x_run_baseline_show__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.web.eval_pages.x__run_row__mutmut_52@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
+
+# eval.baseline: the reader and the label rules of the review
+assay.eval.baseline.x_read_results__mutmut_4@254f4282: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.eval.baseline.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+
+# eval.report: the scorecard's wiring the tests cannot reach, and interval ends that no count or seed moves
+assay.eval.report.x__scorecard__mutmut_10@aab00c96: get_run of nothing is nothing, so the branch is read nowhere
+assay.eval.report.x__scorecard__mutmut_25@b8ed2748: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
+assay.eval.report.x__scorecard__mutmut_26@8d28bcd9: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
+assay.eval.report.x__scorecard__mutmut_34@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
+assay.eval.report.x__scorecard__mutmut_36@e4aad39a: no tier the tests hold is named all, so the comparison is read nowhere
+assay.eval.report.x__scorecard__mutmut_37@b37b6895: no tier the tests hold is named all, so the comparison is read nowhere
+assay.eval.report.x__scorecard__mutmut_93@7ebea640: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
+assay.eval.report.x__paired_of__mutmut_47@fcb228ca: the percentile ends of the difference vectors the tests hold sit in the same gaps of the resampled means at any resample count, so the count is read nowhere
+assay.eval.report.x__paired_of__mutmut_48@94e013e6: every run the tests hold was seeded 11, and that is the interval's own default, so the seed is read nowhere
+assay.eval.report.x__paired_of__mutmut_51@31bb793a: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
+assay.eval.report.x__paired_of__mutmut_54@31e7c1d1: the catalog is given by every call the tests make, and the stored blob says what the config at hand says, so the branch is read nowhere
+assay.eval.report.x__paired_of__mutmut_55@33ce506e: the catalog is given by every call the tests make, and the stored blob says what the config at hand says, so the branch is read nowhere
+assay.eval.report.x__paired_of__mutmut_56@1b2571ba: the catalog is given by every call the tests make, so the branch is read nowhere
+assay.eval.report.x__paired_of__mutmut_57@72878678: the stored configs the tests read hold no blocks, so what is handed to the reader is read nowhere
+assay.eval.report.x__paired_of__mutmut_60@f2cd1a43: the catalog is given by every call the tests make, and the stored blob says what the config at hand says, so the branch is read nowhere
+assay.eval.report.x__paired_of__mutmut_64@ef4dc1e2: the sign-flip test runs its exact form for differences of sixteen or fewer, which is every difference the tests hold, so the draws and their seed are read nowhere
+assay.eval.report.x__paired_of__mutmut_66@b157a71a: the sign-flip test runs its exact form for differences of sixteen or fewer, which is every difference the tests hold, so the draws and their seed are read nowhere
+assay.eval.report.x__paired_of__mutmut_67@95cd8911: the sign-flip test runs its exact form for differences of sixteen or fewer, which is every difference the tests hold, so the draws and their seed are read nowhere
+assay.eval.report.x__cell_of__mutmut_2@b83d2697: a trial that is not done holds no outcome in every run the tests hold, so the second clause decides nothing
+assay.eval.report.x__cell_of__mutmut_34@bb63eb7d: the percentile ends of the score vectors the tests hold sit in the same gaps of the resampled means at any seed, so the seed is read nowhere
+assay.eval.report.x__cell_of__mutmut_36@bce8205d: the percentile ends of the score vectors the tests hold sit in the same gaps of the resampled means at any resample count, so the count is read nowhere
+assay.eval.report.x__cell_of__mutmut_37@327a5dab: every run the tests hold was seeded 11, and that is the interval's own default, so the seed is read nowhere
+assay.eval.report.x__cell_of__mutmut_42@34544a01: no trial the tests hold was crashed by the harness, so the crash scores are built of nothing
+assay.eval.report.x__cell_of__mutmut_58@c42d8ae0: a trial the tests hold reports both counts or neither, so the second clause decides nothing
