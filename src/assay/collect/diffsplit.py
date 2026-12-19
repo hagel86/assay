@@ -199,23 +199,24 @@ def _calls_test(content: str) -> bool:
 def _strings_after(line: str, inside: str | None) -> str | None:
     """The triple-quoted string ``line`` leaves open, given the one the lines before it
     held. Only the two three-quote markers count: a heuristic's state, not a parser's.
-    The line is consumed from the front as its markers are read."""
+    The scan carries its position, so a marker-dense line is read in one pass."""
+    position = 0
     while True:
         if inside is None:
-            double = line.find(_DOUBLE)
-            single = line.find(_SINGLE)
+            double = line.find(_DOUBLE, position)
+            single = line.find(_SINGLE, position)
             if double == -1 and single == -1:
                 return None
             if double == -1 or (single != -1 and single < double):
-                inside, line = _SINGLE, line[single + len(_SINGLE) :]
+                inside, position = _SINGLE, single + len(_SINGLE)
             else:
-                inside, line = _DOUBLE, line[double + len(_DOUBLE) :]
+                inside, position = _DOUBLE, double + len(_DOUBLE)
         else:
             marker = inside
-            closed = line.find(marker)
+            closed = line.find(marker, position)
             if closed == -1:
                 return inside
-            inside, line = None, line[closed + len(marker) :]
+            inside, position = None, closed + len(marker)
 
 
 def _line_holds_test(content: str, inside: str | None) -> bool:
