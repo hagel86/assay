@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -942,6 +942,101 @@ def test_a_page_saying_last_stops_even_when_its_total_is_far_above() -> None:
 
     assert resolved is not None
     assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
+
+
+@pytest.mark.parametrize(
+    ("breaks", "message"),
+    [
+        ({"summary": None}, "summary is a JSON NoneType, not a string"),
+        ({"summary": 5}, "summary is a JSON int, not a string"),
+        ({"status": 5}, "status is a JSON int, not a mapping"),
+        ({"project": 5}, "project is a JSON int, not a mapping"),
+    ],
+)
+def test_an_issue_field_of_the_wrong_shape_is_the_typed_error(
+    breaks: dict[str, Any], message: str
+) -> None:
+    # The endpoint promises a string, and mappings that carry the status's and the
+    # project's names: a host answering with a number or a null is the typed error
+    # naming the path and the field, not a crash further down the run.
+    issue = served("issue")
+    issue["fields"].update(breaks)
+    backend = ScriptedBackend(page(issue), raw(404, b"{}"), page(one_comment_page([])))
+
+    with pytest.raises(JiraDataError, match=rf"^/rest/api/3/issue/PAY-12: {message}$"):
+        resolved_of(backend)
+
+
+class FreshPagesNoEnd:
+    """A backend whose comment endpoint answers full pages of fresh comments with
+    ``isLast`` false for as long as anyone keeps asking. Past fifty requests it
+    refuses with its own sentinel: a bounded read is over before that."""
+
+    def __init__(self, total_of: Callable[[int], int] | None) -> None:
+        self._total_of = total_of
+        self.calls: list[str] = []
+
+    def request(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> Response:
+        nth = len(self.calls)
+        self.calls.append(url)
+        if nth == 0:
+            return page(served("issue"))
+        if nth == 1:
+            return page(served("dev_panel"))
+        if nth >= 50:
+            raise RuntimeError("sentinel: the comment walk never ended")
+        comment = {
+            "id": str(6000 + nth),
+            "author": {"displayName": f"Worker {nth}"},
+            "created": "2026-11-02T09:00:00.000+0000",
+            "updated": "2026-11-02T09:00:00.000+0000",
+            "body": {"type": "doc", "version": 1, "content": []},
+        }
+        filler: dict[str, Any] = {
+            "startAt": 0,
+            "maxResults": 100,
+            "isLast": False,
+            "comments": [comment],
+        }
+        if self._total_of is not None:
+            filler["total"] = self._total_of(nth)
+        return Response(200, {}, json.dumps(filler).encode("utf-8"))
+
+
+def _reading_forever(backend: Any) -> None:
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=time.time,
+        sleep=lambda seconds: None,
+        rng=lambda: 0.5,
+    )
+    reader = JiraCloud(
+        REPO, client, host=HOST, username=USER, token=TOKEN, source_host="github.com"
+    )
+
+    with pytest.raises(JiraDataError, match=r"^/rest/api/3/issue/PAY-12/comment:"):
+        reader.resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert len(backend.calls) < 50, len(backend.calls)
+
+
+def test_fresh_pages_without_a_total_end_before_the_sentinel() -> None:
+    # Pages that never say last and report no total: nothing bounds the count, so
+    # the reader bounds it itself, and the walk is over before the backend's
+    # fiftieth answer.
+    _reading_forever(FreshPagesNoEnd(total_of=None))
+
+
+def test_fresh_pages_under_a_rising_total_end_before_the_sentinel() -> None:
+    # A total that rises a page ahead of the walk lifts its count as fast as the
+    # walk walks: the reader's own bound is what ends this one.
+    _reading_forever(FreshPagesNoEnd(total_of=lambda nth: 200 + 100 * nth))
 
 
 def test_a_comment_page_of_another_shape_is_the_typed_error() -> None:
