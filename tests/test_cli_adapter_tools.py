@@ -17,8 +17,7 @@ from test_eval_adapters import _cli_spec, _ctx
 
 from assay.config.errors import ConfigError
 from assay.eval.adapters import CliAdapter, check_adapter_contract
-from assay.eval.adapters.base import AgentProcessResult
-from assay.eval.adapters.base import TrialContext
+from assay.eval.adapters.base import AgentProcessResult, TrialContext
 from assay.eval.config import parse_eval_config
 from assay.eval.types import HarnessSpec, Hook, McpServer, ToolsSpec
 

@@ -425,7 +425,12 @@ def test_a_harness_naming_words_its_adapter_does_not_read_is_refused() -> None:
             {"cc": CliAdapter(_spec(name="generic", mcp_args=tuple(_WORDS)))},
             config(
                 {"adapter": "cli", "command": list(_COMMAND), "mcp_args": _WORDS},
-                {"id": "quiet", "harness": "cc", "model": "m", "tools": {"mcp_servers": [_SERVER_YAML]}},
+                {
+                    "id": "quiet",
+                    "harness": "cc",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER_YAML]},
+                },
             ).arms,
         )
         is None
@@ -437,7 +442,12 @@ def test_a_harness_naming_words_its_adapter_does_not_read_is_refused() -> None:
             {"cc": ClaudeCodeAdapter(_spec())},
             config(
                 {"adapter": "claude_code", "command": list(_COMMAND)},
-                {"id": "quiet", "harness": "cc", "model": "m", "tools": {"mcp_servers": [_SERVER_YAML]}},
+                {
+                    "id": "quiet",
+                    "harness": "cc",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER_YAML]},
+                },
             ).arms,
         )
         is None
