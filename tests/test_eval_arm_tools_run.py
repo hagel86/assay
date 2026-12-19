@@ -34,7 +34,7 @@ from assay.eval.report import build_report
 from assay.eval.report import render_json as report_json
 from assay.eval.report import render_text as report_text
 from assay.eval.run import RunOutcome, run_eval
-from assay.eval.sandbox.base import ExecResult
+from assay.eval.sandbox.base import ExecResult, SandboxError
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, ToolsSpec, canonical_json
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
@@ -338,6 +338,40 @@ def test_a_run_with_an_arm_naming_arguments_where_no_adapter_gives_them_is_refus
     assert sandbox.calls == []
     with FileCatalog(plain.catalog_path()) as cat:
         assert EvalStore(cat).list_runs() == ()
+
+
+# --- what the run hands the trial ----------------------------------------------------------------
+
+
+def test_a_run_keeps_its_trials_directories_where_asked_to_for_a_tooled_arm(tmp_path: Path) -> None:
+    cfg, trees = _config(tmp_path, memory=_TOOLS)
+    trials = Path(cfg.workdir) / "trials"
+
+    out = _run(cfg, trees, _sandbox(_OF_AN_ARM), keep_workdirs=True)
+
+    assert (out.exit_code, out.completed_trials) == (0, _OF_AN_ARM) and out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(out.run_id)
+    assert sorted(place.name for place in trials.iterdir()) == sorted(row.trial_id for row in rows)
+
+
+def test_a_trial_of_a_tooled_arm_is_given_three_attempts_as_any_trial_is(tmp_path: Path) -> None:
+    # The agent's sandbox fails every time: three of the agent's sandboxes are made for a
+    # trial, and then the trial ends as an infra error.
+    lost = FakeExecStep(ExecResult(0, False, "", "", False, 0.1), raise_error=SandboxError("lost"))
+    cfg, trees = _config(tmp_path, memory=_TOOLS)
+    sandbox = FakeBackend(script=[lost] * (_OF_AN_ARM * 4))
+
+    out = _run(cfg, trees, sandbox)
+
+    assert (out.exit_code, out.status, out.completed_trials) == (2, "finished", _OF_AN_ARM)
+    assert [name for name, _ in sandbox.calls].count("create") == _OF_AN_ARM * 3
+    assert out.run_id is not None
+    with FileCatalog(cfg.catalog_path()) as cat:
+        ended = EvalStore(cat).trials(out.run_id)
+    assert [(row.outcome, row.error_code) for row in ended] == [
+        ("infra_error", "sandbox_infra")
+    ] * _OF_AN_ARM
 
 
 # --- what is recorded ---------------------------------------------------------------------------

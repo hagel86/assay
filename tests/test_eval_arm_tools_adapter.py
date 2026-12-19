@@ -310,3 +310,41 @@ def test_what_is_said_of_a_run_whose_adapter_cannot_give_an_arm_its_tools() -> N
     assert arm_tools.unsupported({"claude": generic}, config(ok, quiet).arms) == (
         "arm ok: " + _REFUSED.format(kind="cli") + " (harness claude)"
     )
+
+
+def test_an_arm_whose_harness_has_no_adapter_here_is_passed_over() -> None:
+    # A run makes an adapter for every harness the config names, so no arm of a run lacks
+    # one. Asked of fewer, an arm whose harness is not among them is passed over, and the
+    # arms after it are asked.
+    from assay.eval import tools as arm_tools
+
+    first, second = parse_eval_config(
+        {
+            "schema_version": 1,
+            "catalog": "file:///srv/assay/catalog",
+            "workdir": "/srv/assay/eval-work",
+            "budget": {"max_trials": 50, "max_wall_hours": 12},
+            "harnesses": {
+                "gone": {"adapter": "cli", "command": ["/gone"]},
+                "generic": {"adapter": "cli", "command": ["/bin/agent"]},
+            },
+            "arms": [
+                {
+                    "id": "first",
+                    "harness": "gone",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER_YAML]},
+                },
+                {
+                    "id": "second",
+                    "harness": "generic",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER_YAML]},
+                },
+            ],
+        }
+    ).arms
+
+    said = arm_tools.unsupported({"generic": CliAdapter(_spec(name="generic"))}, [first, second])
+
+    assert said == f"arm second: {_REFUSED.format(kind='cli')} (harness generic)"

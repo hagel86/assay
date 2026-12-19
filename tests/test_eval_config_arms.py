@@ -59,6 +59,17 @@ def test_no_arm_at_all_is_refused_as_a_non_empty_list() -> None:
             id="unknown-credential",
         ),
         pytest.param(
+            {"timeout": "soon"},
+            "arms[0].timeout: invalid duration (expected a whole number of s, m, h, d or w,"
+            " such as '15m' or '7d')",
+            id="timeout",
+        ),
+        pytest.param(
+            {"timeout": 5},
+            "arms[0].timeout: expected a duration string such as '30m'",
+            id="timeout-no-string",
+        ),
+        pytest.param(
             {"allowed_models": []},
             "arms[0].allowed_models: must not be empty",
             id="allowed-models-empty",

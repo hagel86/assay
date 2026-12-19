@@ -516,3 +516,41 @@ def test_an_address_with_a_user_s_name_or_a_query_holds_no_credential(url: str) 
     (server,) = _arm(_doc(tools={"mcp_servers": [{"name": "docs", "url": url}]})).tools.mcp_servers
 
     assert server.url == url
+
+
+# --- a server's environment and its headers -----------------------------------------------------
+
+
+@pytest.mark.parametrize("held", ["env", "headers"])
+def test_an_empty_value_of_a_server_s_environment_or_headers_is_read(held: str) -> None:
+    arm = _arm(_doc(tools={"mcp_servers": [{**_SERVER, held: {"EMPTY": ""}}]}))
+
+    assert getattr(arm.tools.mcp_servers[0], held) == (("EMPTY", ""),)
+
+
+@pytest.mark.parametrize("held", ["env", "headers"])
+def test_a_value_that_is_no_string_is_refused_and_the_names_after_it_are_read(held: str) -> None:
+    # Refused naming it, and the names after it are still read: each says what is wrong with it.
+    tools = {"mcp_servers": [{**_SERVER, held: {"A": 3, "B": "{nope}"}}]}
+
+    assert _refused(tools) == (
+        f"arms[0].tools.mcp_servers[0].{held}.A: expected a string",
+        f"arms[0].tools.mcp_servers[0].{held}.B: unknown placeholder '{{nope}}'",
+    )
+
+
+@pytest.mark.parametrize("held", ["env", "headers"])
+def test_an_empty_name_in_a_server_s_environment_or_headers_is_refused(held: str) -> None:
+    assert _refused({"mcp_servers": [{**_SERVER, held: {"": "x"}}]}) == (
+        f"arms[0].tools.mcp_servers[0].{held}.: expected a non-empty string",
+    )
+
+
+@pytest.mark.parametrize("held", ["env", "headers"])
+def test_a_credential_is_refused_and_the_names_after_it_are_read(held: str) -> None:
+    tools = {"mcp_servers": [{**_SERVER, held: {"A": _NOT_A_TOKEN, "B": "{nope}"}}]}
+
+    assert _refused(tools) == (
+        f"arms[0].tools.mcp_servers[0].{held}.A: value looks like a credential",
+        f"arms[0].tools.mcp_servers[0].{held}.B: unknown placeholder '{{nope}}'",
+    )
