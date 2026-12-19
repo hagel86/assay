@@ -315,6 +315,8 @@ assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals,
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
 assay eval supersede --config assay-eval.yaml RUN_ID --reason TEXT [--by RUN_ID]   # set a run aside
+assay eval baseline record --config assay-eval.yaml --file RESULTS.json --label TEXT [--by NAME]
+assay eval baseline show --config assay-eval.yaml RUN_ID
 ```
 
 A harness's `version` is optional. Left out, its adapter may read one off the harness's bundle
@@ -336,6 +338,31 @@ when the two runs selected the same tasks, used the same prompt template and ran
 setup. A pair whose runs differ is reported as unmatched, naming each field that differs with
 what each run holds, and no statistic is taken of it. An id that names no run or no arm, or is
 written some other way than `RUN:ARM`, is refused with the runs and the arms there are.
+
+A **human baseline** is a run of the store with one arm — the person's — so every report,
+comparison and page reads it with the code that exists: `assay eval baseline record --config
+FILE --file RESULTS.json --label TEXT [--by NAME]`. The results file is JSON of one shape —
+`{"results": [{"task_id": "...", "passed": true, "active_seconds": 3120}, ...]}` — one entry
+per task a person attempted: `passed` (the same grader passed the person's patch) is
+required and boolean, and `active_seconds`, the person's active time, is optional and a
+finite number of at least zero. An entry for a task the config does not select, a duplicate
+task, a missing or non-boolean `passed`, a bad time, a file that is not JSON of that shape
+and an empty file are refused at exit 1 with one line naming the first problem, and nothing
+is written. The baseline run is finished, on the `human` backend, with the config's own blob
+and hashes, so it pairs with the runs of the same cohort; a human arm pairs with an agent arm
+on the task-set hash alone — a person is given neither the prompt nor the setup, and the
+comparison says so. `assay eval compare` stands the newest baseline of the same task set in
+the comparison with the arms named, unless `--no-baseline` is given. `assay eval report` (and
+the run's page) prints a scorecard by suite — the whole task set and each tier — one cell per
+arm and one `Human` column where a baseline is named: the pass rate with its interval and n,
+the crash-adjusted rate, the regressions, the working time's median, the tokens and the cost
+the harness measured, and the tool calls; beside each arm's cell, its paired difference
+against the human on the tasks both hold with its call — better, worse, tie, insufficient —
+and the ratio of the arm's working time to the human's active time, NA where either is not
+measured. `--baseline RUN_ID` names the baseline; without it the newest baseline of the same
+task set is read; `--no-baseline` prints no Human column. A baseline's own page says its
+label, who recorded it, when, and how many tasks it holds; the trends leave the baselines
+out — a baseline is not a point in time of a harness — and say so.
 
 A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
 --config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces

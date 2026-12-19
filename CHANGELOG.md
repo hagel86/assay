@@ -166,6 +166,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own trials ended in an infra error and in a grader error, where any did: "night-2026-12-09:
   arm-a (m1) · 2026-12-10 21:00 UTC · running · 1 infra error". How an arm pairs with the one
   chosen is still said after that.
+- A human baseline is a run of the store with one arm — the person's — so every report,
+  comparison and page reads it with the code that exists: `assay eval baseline record --config
+  FILE --file RESULTS.json --label TEXT [--by NAME]` and `assay eval baseline show RUN_ID`.
+  The results file is JSON of one shape — `{"results": [{"task_id": "...", "passed": true,
+  "active_seconds": 3120}, ...]}` — one entry per task a person attempted: `passed` (the same
+  grader passed the person's patch) is required and boolean, and `active_seconds`, the
+  person's active time, is optional and a finite number of at least zero. An entry for a task
+  the config does not select, a duplicate task, a missing or non-boolean `passed`, a negative,
+  NaN or infinite time, a file that is not JSON of that shape and an empty file are refused at
+  exit 1 with one line naming the first problem, and nothing is written. The baseline run is
+  finished, on the `human` backend (`eval_runs.baseline_json` holds its label, who recorded it,
+  when and the counts; migration 0020 rebuilt `eval_runs` to admit the backend and keep the
+  CHECK), and carries the config's own blob and hashes, so it pairs with the runs of the same
+  cohort. A human arm pairs with an agent arm on the task-set hash alone — a person is given
+  neither the prompt nor the setup, and the comparison says so in its note; two human arms, or
+  a human arm against a run of another task set, are unmatched. `assay eval compare` stands the
+  newest baseline of the same task set in the comparison with the arms named, unless
+  `--no-baseline`. `assay eval report` prints a scorecard by suite — the whole task set and
+  each tier — one cell per arm and one `Human` column where a baseline is named: the pass rate
+  with its interval and n, the crash-adjusted pass rate, the regressions, the working time's
+  median, the tokens and the cost the harness measured, and the tool calls; beside each arm's
+  cell, its paired difference against the human on the tasks both hold with its interval and
+  call — better, worse, tie, insufficient, unmatched — and the ratio of the arm's working time
+  to the human's active time, NA where either is not measured; `--baseline RUN_ID` names the
+  baseline, the default is the newest of the same task set, `--no-baseline` prints no Human
+  column, and the JSON carries the same numbers. The review app badges a baseline in the list
+  of runs, holds the scorecard on the run's page, offers the newest matching baseline's arm in
+  the picker, says on the baseline's own page its label, who recorded it, when and the counts
+  with the per-tier rates, and leaves the baselines out of the trends — a baseline is not a
+  point in time of a harness — saying so and drawing them at `?baselines=1`.
 - A run records, when it is planned, the rule its per-trial token cap is counted by:
   `eval_runs.token_cap_rule`, the name of the rule — `cache_read_tenth`, where a token read from
   the provider's cache counts as a tenth of one. The cap has been counted by two rules — until
