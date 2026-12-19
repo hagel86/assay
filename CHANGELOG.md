@@ -65,10 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from, or `none` where no task of the run is from a source the config names a command for
   (migration 0017). `assay eval compare` ranks two arms together only where their runs' setup
   is the same: a pair whose runs differ is reported as unmatched, naming setup with what each
-  run holds, as it names a differing task-set or prompt hash. A run that recorded no setup
-  pairs with one that recorded none, since it too ran with no setup command, and with no
-  other. A resume keeps what the run stored, and a run recorded before the column existed
-  reads unrecorded, with none invented for it. `assay eval report` says the setup a run
+  run holds, as it names a differing task-set or prompt hash. A run recorded before the column
+  existed reads unrecorded, with none invented for it, and pairs with one that recorded `none`
+  only where no trial of it kept a setup command, since none ran one; where one did, a command
+  ran whose hash is not known, and it pairs with no run. A resume keeps what the run stored.
+  `assay eval report` says the setup a run
   recorded or that none is recorded, and for each arm how long its setup commands took
   together and over how many trials, and the paths they left out of the patch. Runs made
   before a setup command existed were run with the agent unable to run the repository's own
