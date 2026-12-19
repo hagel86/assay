@@ -627,6 +627,108 @@ def test_two_servers_named_with_a_credential_are_refused_without_naming_it() -> 
     )
 
 
+# Tokens in no known prefix's shape: forty lowercase hexadecimal characters, and capital
+# letters with digits. Written in parts, so that no line of the tests holds one whole.
+_HEX = "ab" * 20
+_CAPS = "NOTAREAL" + "7ABC1234DEFG"
+
+
+@pytest.mark.parametrize(
+    ("tools", "path"),
+    [
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{" + _HEX + "}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            id="a-server-s-headers",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "matcher": "{" + _CAPS + "}"}]},
+            "arms[0].tools.hooks[0].matcher",
+            id="a-hook-s-matcher",
+        ),
+    ],
+)
+def test_a_token_in_no_known_shape_where_a_placeholder_s_name_stands_is_not_echoed(
+    tools: Any, path: str
+) -> None:
+    # Not told from a name by any prefix: what is not a plain name is said as `str`.
+    assert _refused(tools) == (f"{path}: unknown placeholder str",)
+
+
+def test_two_servers_named_with_a_token_in_no_known_shape_are_refused_without_naming_it() -> None:
+    pasted = {"name": _HEX, "url": "https://mcp.example.com/mcp"}
+
+    assert _refused({"mcp_servers": [pasted, pasted]}) == (
+        "arms[0].tools.mcp_servers[1].name: two servers are named str",
+    )
+
+
+def test_a_plain_name_where_a_placeholder_s_name_stands_is_said_as_written() -> None:
+    # A plain name is said as written, in either case and with a digit or two, and a server's
+    # with a hyphen: it is what the one who wrote the config is to change.
+    assert _refused({"hooks": [{**_HOOK, "matcher": "{promptFile2}"}]}) == (
+        "arms[0].tools.hooks[0].matcher: unknown placeholder '{promptFile2}'",
+    )
+    pasted = {"name": "my-server-2", "url": "https://mcp.example.com/mcp"}
+
+    assert _refused({"mcp_servers": [pasted, pasted]}) == (
+        "arms[0].tools.mcp_servers[1].name: two servers are named my-server-2",
+    )
+
+
+@pytest.mark.parametrize(
+    ("doc", "line"),
+    [
+        pytest.param(
+            _doc(tools={"mcp_servers": [{**_SERVER, "env": {_GITHUB_SHAPED: _NOT_A_TOKEN}}]}),
+            "arms[0].tools.mcp_servers[0].env.str: value looks like a credential",
+            id="a-server-s-environment-s-key",
+        ),
+        pytest.param(
+            _minimal_doc(
+                harnesses={
+                    "fake_cli": {
+                        **_minimal_doc()["harnesses"]["fake_cli"],
+                        "env": {_GITHUB_SHAPED: _NOT_A_TOKEN},
+                    }
+                }
+            ),
+            "harnesses.fake_cli.env.str: value looks like a credential (use a reference)",
+            id="a-harness-s-environment-s-key",
+        ),
+        pytest.param(
+            {**_minimal_doc(), _GITHUB_SHAPED: 1}, "str: unknown key", id="an-unknown-key"
+        ),
+        pytest.param(
+            _minimal_doc(
+                credentials={_GITHUB_SHAPED: {"env_var": "TOKEN", "hosts": ["example.com"]}}
+            ),
+            "credentials.str.source_env: required for the docker backend",
+            id="a-credential-s-name",
+        ),
+    ],
+)
+def test_a_key_that_looks_like_a_credential_is_not_echoed_in_the_path_of_a_problem(
+    doc: dict[str, Any], line: str
+) -> None:
+    # A key is the user's to write, and a token may be pasted for one: the refusal names its
+    # place and says none of it.
+    with pytest.raises(ConfigError) as refused:
+        parse_eval_config(doc)
+
+    assert line in refused.value.problems
+    assert all(_GITHUB_SHAPED not in one for one in refused.value.problems)
+
+
+def test_a_format_spec_nested_past_what_the_stack_holds_is_refused() -> None:
+    # Refused as a placeholder in no form to fill, and not a failure of the loader.
+    deep = "{a:" * 1200 + "}" * 1200
+
+    assert _refused({"hooks": [{**_HOOK, "matcher": deep}]})[-1] == (
+        "arms[0].tools.hooks[0].matcher: invalid placeholder syntax"
+    )
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -646,7 +748,12 @@ def test_an_address_that_holds_a_credential_is_refused_as_a_word_holding_one_is(
 
 
 @pytest.mark.parametrize(
-    "url", ["https://user@mcp.example.com/mcp", "https://mcp.example.com/mcp?id=5&v=1"]
+    "url",
+    [
+        "https://user@mcp.example.com/mcp",
+        "https://mcp.example.com/mcp?id=5&v=1",
+        "https://mcp.example.com:8443/mcp",
+    ],
 )
 def test_an_address_with_a_user_s_name_or_a_query_holds_no_credential(url: str) -> None:
     (server,) = _arm(_doc(tools={"mcp_servers": [{"name": "docs", "url": url}]})).tools.mcp_servers
