@@ -603,24 +603,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `assay eval run --dry-run` refuses what the real run refuses before its first trial. It used
-  to answer `dry_run` at exit 0 for a config the run itself would refuse before any trial: an
-  arm that names an MCP server or a hook its harness's adapter has no way to give, or
-  arguments its adapter gives a command none, or a setup command its backend cannot run. The
-  dry run asks what would stop the run now, and answers it as the run answers it — `failed` at
-  exit 1, the run's own words, the counts a run of the same command would plan — and nothing
-  is made or recorded: no run, no trial, no sandbox, no tree. A dry run that passes them
-  answers `dry_run` at exit 0 with the planned count, as it did. An adapter of a name nothing
-  serves is said in a dry run too, as it is said to a run.
-- A directory an agent, a command or a run before left closed to its owner no longer holds an
-  attempt's directories hostage. Wherever an attempt's directories are taken away or copied
-  over — where the trial's work tree is made over what a killed run left, where the tree is
-  taken back from the sandbox, where the OpenShell backend lands a tree through its staging,
-  and at the end of the trial, with or without a setup command — what stands there is opened
-  again to its owner first. The opening is one function, `assay.eval.trees.open_again`, which
-  the setup path's own opener now calls; a directory of another user's, whose mode cannot be
-  set, is left as it is. A run interrupted while an agent had left a directory closed in its
-  work tree leaves nothing behind, and a resume of it no longer dies on the copy.
+- A dry run of `assay eval run` refuses what the real run refuses before its first trial, and an attempt's directories are opened again wherever one is taken away or copied over, so a directory an agent or a run left closed holds nothing hostage. The dry run used to answer `dry_run` at exit 0 for a config the run itself would refuse before any trial: an arm that names an MCP server or a hook its harness's adapter has no way to give, or arguments its adapter gives a command none, or a setup command its backend cannot run. It asks what would stop the run now, and answers it as the run answers it — `failed` at exit 1, the run's own words, the counts a run of the same command would plan — and nothing is made or recorded: no run, no trial, no sandbox, no tree. A dry run that passes them answers `dry_run` at exit 0 with the planned count, as it did, and says of a setup command no selected task is from what the run says of it. An adapter of a name nothing serves is said in a dry run too, as it is said to a run. And a directory left closed to its owner — by an agent, a command or a run before — no longer holds an attempt's directories: where the trial's work tree is made over what a killed run left, where the tree is taken back from the sandbox, where the OpenShell backend lands a tree through its staging, and at the end of the trial, with or without a setup command, what stands there is opened again to its owner first. The opening is one function, `assay.eval.trees.open_again`, which the setup path's own opener now calls; a plain file handed over is left alone, and a directory of another user's, whose mode cannot be set, is left as it is. A run interrupted while an agent had left a directory closed in its work tree leaves nothing behind, and a resume of it no longer dies on the copy.
 - A trial the run still held stayed `running` once an interrupt ended the run: one whose worker
   had given up to it while other trials ran beside it, one whose result was being recorded, one
   claimed before any worker had it. Each is put back now, and as well when something that is no
