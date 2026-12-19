@@ -252,3 +252,79 @@ def test_the_baseline_page_says_who_recorded_it_and_what_it_holds(
     assert LABEL in page
     assert BY in page
     assert "under_15_min" in page
+
+
+# The agent run's page, line by line, over the fixture's one task passed by both sides: the
+# arm worked 30.0s and the person 60.0s, so each cell is a hand-checked value — one of one,
+# the bootstrap's degenerate interval, the ratio 30/60 — and every word of the table stands
+# where it stands.
+_SCORECARD_LINES = (
+    '<h2 id="scorecard">Scorecard</h2>',
+    "<table>",
+    '<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>',
+    '<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>',
+    '<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>',
+    '<th scope="col">Tool calls</th></tr></thead>',
+    "<tbody>",
+    '<tr><th scope="row">all</th><td>arm-a</td><td class="num">1 of 1 = 100.0%</td>'
+    '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+    '<td class="num">30.00s</td><td class="num">NA</td><td class="num">NA</td>'
+    '<td class="num">NA</td></tr>',
+    '<tr><th scope="row">all</th><td>human</td><td class="num">1 of 1 = 100.0%</td>'
+    '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+    '<td class="num">60.00s</td><td class="num">NA</td><td class="num">NA</td>'
+    '<td class="num">NA</td></tr>',
+    '<tr><th scope="row">under_15_min</th><td>arm-a</td><td class="num">1 of 1 = 100.0%</td>'
+    '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+    '<td class="num">30.00s</td><td class="num">NA</td><td class="num">NA</td>'
+    '<td class="num">NA</td></tr>',
+    '<tr><th scope="row">under_15_min</th><td>human</td><td class="num">1 of 1 = 100.0%</td>'
+    '<td class="num">[100.0%, 100.0%]</td><td class="num">100.0%</td><td class="num">0</td>'
+    '<td class="num">60.00s</td><td class="num">NA</td><td class="num">NA</td>'
+    '<td class="num">NA</td></tr>',
+    "</tbody>",
+    "</table>",
+    '<tr><th scope="row">all</th><td>arm-a vs human</td><td class="num">+0.0 points</td>'
+    '<td class="num">[0.0%, 0.0%]</td><td class="num">tie</td>'
+    '<td class="num">time ratio 0.5000</td></tr>',
+    '<tr><th scope="row">under_15_min</th><td>arm-a vs human</td>'
+    '<td class="num">+0.0 points</td><td class="num">[0.0%, 0.0%]</td><td class="num">tie</td>'
+    '<td class="num">time ratio 0.5000</td></tr>',
+    "",
+    "",
+)
+
+# The baseline's own page: the line that says it is one, the facts of the record, and the
+# per-tier rate — the same words the piece spells.
+_BASELINE_BLOCK = (
+    '<p class="warning">This run is a human baseline.</p>',
+    "<dl>",
+    "<dt>Label</dt><dd>a person, under_15_min</dd>",
+    "<dt>Recorded by</dt><dd>hana</dd>",
+    "<dt>Recorded at</dt><dd>2026-12-10T09:00:00+00:00</dd>",
+    "<dt>Tasks</dt><dd>1</dd>",
+    "<dt>Passed</dt><dd>1</dd>",
+    "</dl>",
+    '<table><thead><tr><th scope="col">Tier</th><th scope="col">Pass@1</th></tr></thead>',
+    '<tr><th scope="row">under_15_min</th><td class="num">100.0%</td></tr>',
+    "</table>",
+)
+
+
+def test_the_run_page_holds_the_scorecard_line_by_line(baseline_site: Site) -> None:
+    page = baseline_site.get("/eval/run/" + AGENT).text
+    at = page.index('<h2 id="scorecard">')
+    said = page[at : page.index("</main>", at)]
+    assert said.splitlines() == list(_SCORECARD_LINES), said
+
+
+def test_the_baseline_page_holds_the_record_line_by_line(
+    baseline_site: Site, tmp_path: Path
+) -> None:
+    baseline = _baseline_id(tmp_path)
+
+    page = baseline_site.get(f"/eval/run/{baseline}").text
+
+    at = page.index('<p class="warning">This run is a human baseline.</p>')
+    said = page[at : page.index("</table>", at) + len("</table>")]
+    assert said.splitlines() == list(_BASELINE_BLOCK), said
