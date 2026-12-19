@@ -36,23 +36,38 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from assay.collect.image_cache import ImageCache, image_key
+from assay.collect.journal import RunJournal
+from assay.collect.locks import lock_digest
 from assay.collect.paths import is_test_path
+from assay.collect.validation import RunnerInstallError
 from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
-from assay.docker import ProcessRunner, build_image, subprocess_runner
+from assay.docker import (
+    ProcessRunner,
+    build_image,
+    image_present,
+    overlay_install,
+    subprocess_runner,
+)
 
 __all__ = [
     "DockerfileFinding",
+    "OverlayRejected",
     "Recipe",
     "build_recipe",
+    "context_digest",
+    "install_overlay",
     "lint_dockerfile",
     "linted_dockerfile",
     "staged_context",
+    "staged_recipe",
 ]
 
 # Rules as the findings name them: the base-image rule, the pip rule and the network
@@ -607,7 +622,165 @@ def build_recipe(
     could be known: the any-depth test-directory and test-file-pattern removal is what
     carries the isolation, and per-candidate excludes remain an open call.
     """
+    with staged_recipe(recipe, exclude=exclude, test_paths=test_paths) as (staged, _digest):
+        return build_image(staged / recipe.path.name, staged, tag, process=process, secrets=secrets)
+
+
+# --- the context digest, the overlay and the reuse (COLLECTOR 5.4, reuse before rebuild)
+
+
+class OverlayRejected(Exception):
+    """The install overlay failed for good (``environment.setup``): the cheap path and
+    the rebuild after it, or the one overlay a prebuilt image gets. ``detail`` is the
+    scrubbed tail of what the install printed, for the decision's detail."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def context_digest(tree: Path) -> str:
+    """The ``sha256:`` of a build context at ``tree``: every file, sorted by path, each
+    with its mode and its content digest, each field length-prefixed. A symlink is never
+    read: the staging copies none."""
+    files: list[tuple[str, str, str]] = []
+    for root, directories, names in os.walk(tree, followlinks=False):
+        here = Path(root)
+        directories[:] = sorted(name for name in directories if not (here / name).is_symlink())
+        for name in sorted(names):
+            path = here / name
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(tree).as_posix()
+            mode = stat.S_IMODE(path.stat().st_mode)
+            files.append((relative, f"{mode:o}", _content_ref(path)))
+    digest = hashlib.sha256()
+    for where, spelling, ref in sorted(files):
+        for piece in (where, spelling, ref):
+            data = piece.encode("utf-8")
+            digest.update(len(data).to_bytes(8, "big") + data)
+    return "sha256:" + digest.hexdigest()
+
+
+def _content_ref(path: Path) -> str:
+    """The ``sha256:`` of the file's bytes, read in bounded memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(_READ_BYTES):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()
+
+
+# How much of one file the digests hold at once: a context file can be any size, and
+# nothing here reads it whole.
+_READ_BYTES = 1024 * 1024
+
+
+@contextlib.contextmanager
+def staged_recipe(
+    recipe: Recipe, *, exclude: Sequence[str] = (), test_paths: Sequence[str] = ()
+) -> Iterator[tuple[Path, str]]:
+    """The staged context with the recipe written in, and its digest.
+
+    Yields ``(staged directory, digest)`` — the digest covers the recipe's text as the
+    lint read it, so whatever a ``COPY`` can name and the recipe itself are one key.
+    ``exclude`` removes further context-relative paths, as :func:`staged_context` does
+    (the run's own builds wire none; a caller that knows test files by name still can).
+    The staging is deleted on every exit, a raise included."""
     with staged_context(recipe.path.parent, exclude=exclude, test_paths=test_paths) as staged:
-        staged_recipe = staged / recipe.path.name
-        staged_recipe.write_text(recipe.text, encoding="utf-8")
-        return build_image(staged_recipe, staged, tag, process=process, secrets=secrets)
+        staged_recipe_path = staged / recipe.path.name
+        staged_recipe_path.write_text(recipe.text, encoding="utf-8")
+        yield staged, context_digest(staged)
+
+
+def install_overlay(
+    source: SourceConfig,
+    *,
+    image_digest: str,
+    dockerfile_ref: str,
+    tree: Path,
+    lock_tree: Path,
+    cache: ImageCache,
+    process: ProcessRunner,
+    secrets: Sequence[str] = (),
+    recipe: Recipe | None = None,
+    journal: RunJournal | None = None,
+) -> tuple[str, str]:
+    """The image digest one candidate's validation runs in, and the lock digest that
+    image was made for (``environment.setup``, COLLECTOR 5.4).
+
+    The lock digest of ``lock_tree`` — the tree at the candidate's own commit, whose
+    dependency set the install is for — keys the cache: a hit whose image the daemon
+    still holds is the candidate's digest, and nothing runs. A miss installs the source's
+    setup in a container of ``image_digest`` over ``tree``, the base checkout, commits
+    it, and stores it. A failure is the cheap path failing: a Dockerfile source's recipe
+    image is rebuilt (cache bypassed, the new digest stored) and the overlay is tried
+    once more; a second failure — or a first one on a source whose image is prebuilt,
+    which has no recipe — raises :class:`OverlayRejected`, the candidate's rejection."""
+    lock = lock_digest(lock_tree, extra=source.environment.lockfiles)
+    key = image_key(source.id, dockerfile_ref, lock)
+    cached = cache.get(key)
+    if cached is not None and image_present(cached.image, process=process):
+        if journal is not None:
+            journal.image_reused(source.id, cached.image)
+        return cached.image, lock
+    tag = f"assay-{source.id}"
+    try:
+        overlaid = overlay_install(
+            image_digest,
+            tree,
+            source.environment.setup,
+            tag,
+            timeout=source.environment.setup_timeout,
+            process=process,
+            secrets=secrets,
+        )
+    except RunnerInstallError as first:
+        if recipe is None:  # a prebuilt image has no recipe to rebuild: rejected at once
+            raise OverlayRejected(str(first)) from None
+        rebuilt, rebuilt_key = _rebuilt_recipe_image(
+            source, recipe, tag, process=process, secrets=secrets
+        )
+        if journal is not None:
+            journal.image_rebuilt(source.id, rebuilt)
+        cache.put(rebuilt_key, image=rebuilt, how="built")
+        try:
+            overlaid = overlay_install(
+                rebuilt,
+                tree,
+                source.environment.setup,
+                tag,
+                timeout=source.environment.setup_timeout,
+                process=process,
+                secrets=secrets,
+            )
+        except RunnerInstallError as second:
+            raise OverlayRejected(str(second)) from None
+    cache.put(
+        key, image=overlaid, how="overlaid", command=source.environment.setup, lock_digest=lock
+    )
+    if journal is not None:
+        journal.image_overlaid(source.id, overlaid, lock)
+    return overlaid, lock
+
+
+def _rebuilt_recipe_image(
+    source: SourceConfig,
+    recipe: Recipe,
+    tag: str,
+    *,
+    process: ProcessRunner,
+    secrets: Sequence[str] = (),
+) -> tuple[str, str]:
+    """The recipe's image built again — the cache bypassed for the build, the new digest
+    stored under the recipe's key — as ``(digest, key)``. The staging is the recipe's
+    own directory minus every test path, exactly as the first build staged it."""
+    with staged_recipe(recipe, test_paths=source.test_paths) as (staged, context):
+        digest = build_image(
+            staged / recipe.path.name,
+            staged,
+            tag,
+            process=process,
+            secrets=secrets,
+        )
+    return digest, image_key(source.id, recipe.content_ref, context)

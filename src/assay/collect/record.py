@@ -230,6 +230,7 @@ def assemble(
     dockerfile_ref: str | None = None,
     gold_binaries: Sequence[Fetched] = (),
     statement: PullStatement | None = None,
+    lock_digest: str = "",
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
@@ -243,6 +244,8 @@ def assemble(
     of the recipe's text when the environment was built from a Dockerfile, and None
     for a prebuilt image. ``gold_binaries`` is the gold side's binary content the pipeline
     fetched at the pull's head commit; its entries are stored as blobs beside the diff.
+    ``lock_digest`` is the dependency lock digest the image the candidate validated in was
+    overlaid for (COLLECTOR 5.4, reuse before rebuild); empty where no overlay ran.
     ``statement`` is what the pipeline made of a statement the pull's own text stands for
     under ``allow_pull_statement``: the rewrite and the rewriter when the source names one,
     and where the statement shows the fix (COLLECTOR section 7). None for every other
@@ -394,6 +397,8 @@ def assemble(
             test_cmd=source.environment.test_cmd,
             log_parser=source.environment.log_parser or "",
             report_path=source.environment.report_path,
+            setup=source.environment.setup,
+            lock_digest=lock_digest,
         ),
         problem_statement_ref=statement_ref,
         hints_ref=hints_ref,

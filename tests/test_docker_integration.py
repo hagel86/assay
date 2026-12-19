@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from assay.collect.environment import Recipe, build_recipe, lint_dockerfile
-from assay.docker import DockerTestRunner, resolve_image_digest
+from assay.docker import DockerTestRunner, overlay_install, resolve_image_digest
 
 IMAGE_TAG = "python:3.11-slim"
 TIMEOUT = timedelta(minutes=5)
@@ -159,3 +159,48 @@ def test_a_staged_context_builds_an_image_that_holds_no_test_file(tmp_path: Path
     assert code == 0, log
     assert "keep.txt" in log
     assert "test_x" not in log and "test_y" not in log, log
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not docker_ready(), reason="docker is not available")
+@pytest.mark.skipif(
+    os.environ.get(BASE_IMAGE_ENV) is None,
+    reason=f"{BASE_IMAGE_ENV} (a digest-pinned image with a shell) is not set",
+)
+def test_a_setup_container_is_committed_and_a_container_of_the_committed_digest_reads_its_file(
+    tmp_path: Path,
+) -> None:
+    """A staged recipe is built, a setup in a container of the built digest writes a file
+    outside the mounted tree, the container is committed, and a second container of the
+    committed digest — run by digest — reads it. The overlay container is gone after."""
+    before = subprocess.run(
+        ["docker", "ps", "-a", "-q"], capture_output=True, text=True, check=False
+    ).stdout
+    text = f"FROM {os.environ[BASE_IMAGE_ENV]}\nRUN true\n"
+    assert [f.rule for f in lint_dockerfile(text) if f.severity != "warning"] == [], text
+    recipe = Recipe(
+        path=tmp_path / "env" / "env.Dockerfile",
+        content_ref="sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        text=text,
+    )
+
+    built = build_recipe(recipe, "assay-overlay-integration")
+    assert built.startswith("sha256:")
+
+    committed = overlay_install(
+        built,
+        tmp_path,
+        ["sh", "-c", "printf from-setup > /made-by-setup.txt"],
+        "assay-overlay-committed",
+        timeout=TIMEOUT,
+    )
+
+    assert committed.startswith("sha256:") and committed != built
+    runner = DockerTestRunner()
+    code, log = runner.run(committed, tmp_path, ["cat", "/made-by-setup.txt"], TIMEOUT)
+    assert code == 0, log
+    assert "from-setup" in log
+    after = subprocess.run(
+        ["docker", "ps", "-a", "-q"], capture_output=True, text=True, check=False
+    ).stdout
+    assert after == before, "the overlay container outlived the call"

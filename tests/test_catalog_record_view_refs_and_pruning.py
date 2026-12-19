@@ -121,6 +121,8 @@ def test_the_show_view_names_every_field_under_its_own_key_with_its_own_value(
             "dockerfile_ref": "sha256:" + "d0c0" * 16,
             "test_cmd": ["python", "-m", "pytest", "tests"],
             "log_parser": "pytest_json",
+            "setup": [],
+            "lock_digest": "",
         },
         "gates": {
             "g1_oracle": True,
