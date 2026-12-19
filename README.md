@@ -314,6 +314,7 @@ assay eval status  --config assay-eval.yaml RUN_ID
 assay eval report  --config assay-eval.yaml RUN_ID      # pass@1 with intervals, wall time, tokens, cost
 assay eval compare --config assay-eval.yaml --a RUN_ID:cc-sonnet --b RUN_ID:cc-opus
 assay eval replay  --config assay-eval.yaml RUN_ID TASK_ID --arm cc-sonnet
+assay eval supersede --config assay-eval.yaml RUN_ID --reason TEXT [--by RUN_ID]   # set a run aside
 ```
 
 A harness's `version` is optional. Left out, its adapter may read one off the harness's bundle
@@ -335,6 +336,19 @@ when the two runs selected the same tasks, used the same prompt template and ran
 setup. A pair whose runs differ is reported as unmatched, naming each field that differs with
 what each run holds, and no statistic is taken of it. An id that names no run or no arm, or is
 written some other way than `RUN:ARM`, is refused with the runs and the arms there are.
+
+A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
+--config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces
+it where one is named, and why — and prints one line saying so (`--json` prints the mark's
+four keys). The reason is scrubbed of the config's resolved credential values. An unknown run,
+a run that is still running, a run named as its own replacement and an unknown replacement are
+refused at exit 1 with nothing written; a catalog that cannot be opened is exit 4; marking a
+run again replaces the mark, and moves neither the run's status nor its `finished_at`. The
+mark says the run's results are not to be read: compare refuses an arm of a marked run,
+naming the run that replaces it, unless `--include-superseded` is given, and the trends leave
+it out unless asked; `assay eval report` and `assay eval status` say the mark, the review app
+greys the run in its list under a `superseded` badge and says the line first on the run's own
+page, and `assay eval run --resume RUN` refuses a marked run before any trial.
 
 `assay eval report` gives an arm two intervals over its tasks. The Wilson one stands only where
 every task of it scores 0 or 1, since Wilson counts passes out of tasks that are each one yes or
