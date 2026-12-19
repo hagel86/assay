@@ -100,14 +100,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `claude_code` adapter gives Claude Code its servers in a config file written among the
   trial's inputs and named with `--mcp-config`, with `--strict-mcp-config` so that no server is
   loaded but the arm's, and its hooks in a settings file named with `--settings`. Those files
-  are written before any sandbox is made, so a server's command, environment, address and
-  headers, and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which
-  a sandbox gives after, nor a placeholder nothing fills; an argument may name them, being
-  filled as the command is, whatever format spec or conversion follows it. An address that
-  holds a credential — a password in its user information, or a user's name, a value of its
-  query or a word bare in it that looks like one, read as it is written and as its
-  percent-encoding decodes — is refused, and so is one in no form to read. An adapter that
-  knows no way to pass servers or hooks refuses them naming its harness, as the
+  are written before any sandbox is made, so a server's command, environment, address and headers,
+  and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which a sandbox
+  gives after, nor a placeholder nothing fills; an argument may name them, being filled as the
+  command is, whatever format spec or conversion follows it. A text in no form to read is refused
+  as a harness's command's is. An address that holds a credential — a password in its user
+  information, behind a colon written or percent-encoded, or a user's name, a value of its query or
+  a word bare in it that looks like one, its parts cut by `&` or by `;` and each read as its
+  percent-encoding decodes — is refused, and so is one in no form to read. A refusal prints no
+  credential: not one written where a placeholder's name stands, nor one a server is named by. An
+  adapter that knows no way to pass servers or hooks refuses them naming its harness, as the
   generic `cli` adapter does, and one that gives a command no extra arguments refuses them: a
   run with such an arm is refused before any trial. A server reached at an address is reached
   only where the sandbox can reach it: on the Docker backend a trial has no network, but the
