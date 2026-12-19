@@ -310,6 +310,7 @@ def test_the_json_of_an_arm_where_all_is_measured_key_by_key() -> None:
     assert json.loads(shown) == {
         "run_id": "run-1",
         "status": "finished",
+        "superseded": None,
         "task_set_hash": _TASKS,
         "prompt_hash": _PROMPT,
         "setup_hash": None,

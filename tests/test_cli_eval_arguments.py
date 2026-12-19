@@ -336,14 +336,22 @@ def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`eval compare` gives run_compare the `--a` arms then the `--b` ones, in order,
-    and an empty list when neither was given."""
+    and an empty list when neither was given; `--include-superseded` arrives as the
+    boolean it names."""
     cfg = _eval_config(tmp_path)
     seen: dict[str, object] = {}
 
-    def fake_run_compare(config: EvalConfig, arms: Sequence[str], *, as_json: bool = False) -> int:
+    def fake_run_compare(
+        config: EvalConfig,
+        arms: Sequence[str],
+        *,
+        as_json: bool = False,
+        include_superseded: bool = False,
+    ) -> int:
         _ = config
         seen["arms"] = list(arms)
         seen["as_json"] = as_json
+        seen["include_superseded"] = include_superseded
         return 0
 
     monkeypatch.setattr(eval_run, "run_compare", fake_run_compare)
@@ -358,12 +366,17 @@ def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
         "run-2:arm-b",
         "--b",
         "run-3:arm-c",
+        "--include-superseded",
     ]
     assert cli.main(argv) == 0
-    assert seen == {"arms": ["run-1:arm-a", "run-2:arm-b", "run-3:arm-c"], "as_json": False}, seen
+    assert seen == {
+        "arms": ["run-1:arm-a", "run-2:arm-b", "run-3:arm-c"],
+        "as_json": False,
+        "include_superseded": True,
+    }, seen
     seen.clear()
     assert cli.main(["eval", "compare", "--config", str(cfg)]) == 0
-    assert seen == {"arms": [], "as_json": False}, seen
+    assert seen == {"arms": [], "as_json": False, "include_superseded": False}, seen
 
 
 def test_eval_replay_hands_run_replay_the_trial_and_its_epoch(

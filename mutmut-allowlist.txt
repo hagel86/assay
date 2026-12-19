@@ -430,9 +430,10 @@ assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_4@c96719e3: a missing blob's Fi
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_7@369d68ff: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_8@0f95cad6: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_10@c7062425: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_12@62984a5a: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_14@38024092: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_15@497c7e56: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_12@8a007daf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_14@ea706b38: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_16@38024092: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_17@497c7e56: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_11@b6e51fd1: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_12@0e77718e: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_14@49d10151: SQLite reads a keyword or a table's name whatever its case
@@ -441,9 +442,10 @@ assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_18@dae956bd: SQLite reads a ke
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_7@599be41d: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_8@5494b4cf: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_10@22816f28: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁget_run__mutmut_12@e4144e96: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁget_run__mutmut_14@1dcec269: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁget_run__mutmut_15@b8911bb7: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_12@8dea6f12: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_14@2c300662: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_16@1dcec269: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_17@b8911bb7: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁset_run_status__mutmut_22@cf947058: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁset_run_status__mutmut_23@0ad8793d: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁadd_arm__mutmut_10@a465deb8: SQLite reads a keyword or a table's name whatever its case
@@ -515,12 +517,17 @@ assay.eval.store.xǁEvalStoreǁartifacts__mutmut_7@1fc64bb0: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_8@ee029118: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_10@34ceb080: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_11@128953dd: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_4@599be41d: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_5@5494b4cf: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@e4144e96: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_11@22c7383e: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_12@7eaa8d03: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_14@599be41d: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_21@2c300662: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_15@5494b4cf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_17@22816f28: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@5c677e2f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_8@2c833fdf: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_19@8dea6f12: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_23@70b59996: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_26@2bbb8fbe: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_24@86489af6: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_27@d84509e5: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_setup__mutmut_6@e5d3c622: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_setup__mutmut_7@4e108883: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_setup__mutmut_9@d72f8b65: SQLite reads a keyword or a table's name whatever its case
@@ -578,7 +585,8 @@ assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insens
 assay.web.eval_pages.x__trial_href__mutmut_5@7d85c7af: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_href__mutmut_10@f2abedde: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_href__mutmut_15@8be13296: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
-assay.web.eval_pages.x__run_row__mutmut_30@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__run_row__mutmut_50@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_extra.x_runs_row__mutmut_24@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__run_path__mutmut_5@2f8d43cc: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__statement__mutmut_15@c8ae4003: quote never escapes a letter, so a safe set of letters adds nothing to one holding the colon alone
 assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
@@ -606,7 +614,7 @@ assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_50@a4a7061f: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_79@b3bd71f4: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
-assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+assay.eval.run.x_run_compare__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
 # eval.types: two defaults written out
 assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
@@ -614,11 +622,11 @@ assay.eval.types.x_arm_fingerprint__mutmut_54@852f9d86: the key is the fingerpri
 assay.eval.types.x_arm_fingerprint__mutmut_55@3b4612f9: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 # eval.run: what a run answers on each way out
 assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
-assay.eval.run.x_run_eval__mutmut_475@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
-assay.eval.run.x_run_eval__mutmut_616@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_617@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_618@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_717@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
+assay.eval.run.x_run_eval__mutmut_496@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.run.x_run_eval__mutmut_637@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_638@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_639@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_738@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)

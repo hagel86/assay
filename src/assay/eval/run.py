@@ -383,6 +383,19 @@ def run_eval(
                     backend=config.sandbox.backend,
                     message=f"unknown run_id: {resume!r}",
                 )
+            if existing_run.superseded:
+                # A run that was set aside is not to be read, its results included: the resume
+                # ends here, before any trial, with the mark said in full.
+                return RunOutcome(
+                    exit_code=1,
+                    run_id=resume,
+                    status="failed",
+                    planned_trials=0,
+                    completed_trials=0,
+                    arms=arm_ids,
+                    backend=config.sandbox.backend,
+                    message=f"cannot resume a superseded run: {existing_run.supersede_line}",
+                )
             existing_trials = store.trials(resume)
             total_trials = len(existing_trials)
             completed_terminal = sum(
@@ -967,10 +980,20 @@ def run_status(
         except EvalStoreError as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
+    mark: dict[str, str | None] | None = None
+    if st.run.superseded:
+        at = st.run.superseded_at
+        assert at is not None
+        mark = {
+            "by": st.run.superseded_by,
+            "at": at.isoformat(),
+            "reason": st.run.supersede_reason or "",
+        }
     if as_json:
         payload = {
             "run_id": st.run.run_id,
             "status": st.run.status,
+            "superseded": mark,
             "by_status": dict(st.by_status),
             "by_outcome": dict(st.by_outcome),
             "total_wall_seconds": st.total_wall_seconds,
@@ -986,6 +1009,8 @@ def run_status(
         print(json.dumps(payload, indent=2), file=out)
     else:
         print(f"run_id: {st.run.run_id}  status: {st.run.status}", file=out)
+        if st.run.superseded:
+            print(st.run.supersede_line, file=out)
         for outcome_name, count in sorted(st.by_outcome.items()):
             print(f"  {outcome_name}: {count}", file=out)
         print(
@@ -1115,10 +1140,14 @@ def run_compare(
     arms: Sequence[str],
     *,
     as_json: bool = False,
+    include_superseded: bool = False,
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
     """Compare every pair of ``arms`` (``RUN_ID:ARM_ID``, two or more).
+
+    An arm of a run that was set aside as superseded is refused naming the run that replaces
+    it, unless ``include_superseded`` asks for it.
 
     Exit 1 when a pair is unmatched, so that nothing is ranked, and for an arm that
     cannot be read: too few arms given, a malformed or unknown one, or two that share
@@ -1137,13 +1166,65 @@ def run_compare(
         return 1
     with catalog_factory(config.catalog_path()) as cat:
         try:
-            result = compare(EvalStore(cat), *refs, catalog=cat, config=config)
+            result = compare(
+                EvalStore(cat),
+                *refs,
+                catalog=cat,
+                config=config,
+                include_superseded=include_superseded,
+            )
         except (EvalStoreError, EmptyComparisonError) as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
     rendered = render_compare_json(result) if as_json else render_compare_text(result)
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
+
+
+def run_supersede(
+    config: EvalConfig,
+    run_id: str,
+    *,
+    reason: str,
+    by: str | None = None,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """Mark a run set aside, for `assay eval supersede`.
+
+    Exit 0 and one line; `--json` prints the mark's four keys. A refusal of the store's is
+    one line at exit 1, and a catalog that cannot be opened raises the catalog error the
+    command's caller maps to exit 4. The reason is scrubbed of the config's resolved
+    credential values before it is stored, as a reviewer's free text is.
+    """
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            run = store.supersede(run_id, reason=scrub(reason, known_secrets(config)), by=by)
+        except EvalStoreError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+    at = run.superseded_at
+    reason_stored = run.supersede_reason
+    assert at is not None and reason_stored is not None
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "run_id": run.run_id,
+                    "superseded_at": at.isoformat(),
+                    "superseded_by": run.superseded_by,
+                    "supersede_reason": reason_stored,
+                },
+                indent=2,
+            ),
+            file=out,
+        )
+    else:
+        print(f"{run_id}: {run.supersede_line}", file=out)
+    return 0
 
 
 def known_secrets(config: EvalConfig, env: Mapping[str, str] = os.environ) -> tuple[str, ...]:

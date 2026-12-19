@@ -636,7 +636,7 @@ def _run_page(
 ) -> Response:
     """One run: what ``assay eval report --json`` prints, the same numbers laid out, and its
     trials with the statement each ran against — only an arm's or an outcome's where the query
-    asks."""
+    asks. A run that was set aside says so first of all."""
     run = store.get_run(run_id)
     if run is None:
         return pages.said(t, 404, "Not found", f"No eval run is stored for {run_id}.")
@@ -646,6 +646,12 @@ def _run_page(
         return pages.said(t, 404, "Not found", str(error))
     title = f"Run {run_id}"
     head = _head(t, title, ("Compare arms", "/eval/compare"))
+    if run.superseded:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside these functions is as it was.
+        from assay.web import eval_extra
+
+        head += eval_extra.run_note(t, run)
     stored = store.trials(run_id)
     # Each trial's log is read once: for its row, and for the report's sums
     costs = trial_costs(catalog, stored)
@@ -848,13 +854,20 @@ def _compare_page(
     if (again := _twice(arms)) is not None:
         return pages.said(t, 404, "Not found", f"a pair is two arms, got {again} twice")
     options = ""
+    # The arms of a run that was set aside are offered only where the query asks for them,
+    # as the command refuses them unless it is asked for them.
+    asked_superseded = _first(query, "superseded") == "1"
     # Imported here and not at the module's head: a line there has the mutation gate mutate
     # the whole of this file, and what it holds beside these functions is as it was.
     from assay.eval.setup import setup_known
 
     # Each run with its setup as a comparison reads it: an arm is offered with another only
     # where their runs' setup is the same, as `assay eval compare` ranks them.
-    runs = [replace(one, setup_hash=setup_known(store, one)) for one in store.list_runs()]
+    runs = [
+        replace(one, setup_hash=setup_known(store, one))
+        for one in store.list_runs()
+        if asked_superseded or not one.superseded
+    ]
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
     chosen = [run for run in runs if any(ref.rpartition(":")[0] == run.run_id for ref in arms)]
     against = chosen[0] if len(arms) == 1 and chosen else None
@@ -899,7 +912,9 @@ def _compare_page(
         note = f'<p class="note">{t("Compare needs two arms or more.")}</p>\n'
     if len(arms) >= 2:
         try:
-            compared = compare(store, *arms, catalog=catalog, config=config)
+            compared = compare(
+                store, *arms, catalog=catalog, config=config, include_superseded=asked_superseded
+            )
         # EmptyComparisonError is a ValueError too, so it is read before the other
         except EmptyComparisonError as error:
             compared, note = None, f'<p class="note">{t(str(error))}.</p>\n'
@@ -1819,10 +1834,21 @@ def _trends_page(
     values = _fixed_values(store, chosen[1], facet) if chosen is not None else ()
     held = _first(query, "fixed") or (values[0] if values else "")
     offered = values + ((held,) if held and held not in values else ())
+    # the runs of the cohort that were set aside are points only where the query asks for
+    # them, as the timeline holds no result of a run that is not to be read
+    asked_superseded = _first(query, "superseded") == "1"
     result = ""
     if asked is not None:
         result = _trends_of(
-            t, store, catalog, config, chosen, facet, held, _first(query, _UNRELIABLE_QUERY) == "1"
+            t,
+            store,
+            catalog,
+            config,
+            chosen,
+            facet,
+            held,
+            _first(query, _UNRELIABLE_QUERY) == "1",
+            asked_superseded,
         )
     return pages.page(
         t,
@@ -1907,18 +1933,20 @@ def _trends_of(
     facet: str,
     held: str,
     unreliable: bool,
+    superseded: bool = False,
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on
     the token-cap rule where the cohort's capped runs do not all hold one recorded rule; a note
-    on the points of unreliable arms, left out of the timeline unless ``unreliable`` says the
-    page was asked for them; the timeline — or the note that there are more series than it
-    draws — and the table of every point, under the timeline's title. Where there is no such
-    cohort, or no arm of it on the facet's other side, the section holds the words that there
-    are no points to plot."""
+    on the runs of the cohort that were set aside, left out of the timeline unless
+    ``superseded`` says the page was asked for them; a note on the points of unreliable arms,
+    left out of the timeline unless ``unreliable`` says the page was asked for them; the
+    timeline — or the note that there are more series than it draws — and the table of every
+    point, under the timeline's title. Where there is no such cohort, or no arm of it on the
+    facet's other side, the section holds the words that there are no points to plot."""
     if chosen is None:
         return _TIMELINE + _NO_POINTS
     runs = chosen[1]
-    found = trends(store, catalog, config, chosen[0], facet, held)
+    found = trends(store, catalog, config, chosen[0], facet, held, superseded)
     if not found.series:
         return _TIMELINE + _NO_POINTS
     drawn = [
@@ -1936,6 +1964,7 @@ def _trends_of(
     else:
         chart = charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
     left_out = [moment for one in found.series for moment in one.moments if _unsound(moment)]
+    set_aside = () if superseded else tuple(one for one in runs if one.superseded)
     groups = "".join(
         _TREND_GROUP.format(
             name=t(track.name),
@@ -1949,6 +1978,7 @@ def _trends_of(
     return (
         _TIMELINE
         + _cap_note(t, runs)
+        + _superseded_note(t, chosen[0], facet, held, len(set_aside), superseded)
         + _unreliable_note(t, chosen[0], facet, held, len(left_out), unreliable, stands)
         + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
         + chart
@@ -1984,6 +2014,33 @@ def _steps_of(moments: Sequence[Moment], facet: str, unreliable: bool) -> tuple[
         if step.rate is not None:
             across = False
     return tuple(steps)
+
+
+def _superseded_note(
+    t: Pen,
+    cohort: tuple[str, str],
+    facet: str,
+    held: str,
+    count: int,
+    asked: bool,
+) -> str:
+    """The note on the ``count`` runs of the cohort that were set aside: they are left out of
+    the timeline and of the table unless the page was asked for them, and where it was, nothing
+    is said — the points are drawn as any others. Nothing where none was set aside."""
+    if asked or not count:
+        return ""
+    one = count == 1
+    said = (
+        f"{count} superseded run{'' if one else 's'} of this cohort "
+        f"{'is' if one else 'are'} left out of the timeline."
+    )
+    href = urlencode(
+        {"cohort": _cohort_key(cohort), "facet": facet, "fixed": held, "superseded": "1"}
+    )
+    return (
+        f'<p class="note">{t(said)} '
+        f'<a href="/eval/trends?{t(href)}">Draw superseded runs</a>.</p>\n'
+    )
 
 
 def _unreliable_note(
@@ -2577,12 +2634,25 @@ def _counted(value: float) -> str:
 def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
     """One run of the runs table: when it was made, how it stands, each of its arms as a link
     to the comparison page with that arm chosen, how many trials it holds, and how far they
-    got."""
+    got. A run that was set aside is greyed, under its badge and its line."""
     arms = ", ".join(
         f'<a href="{t(_chosen(f"{run.run_id}:{arm.arm_id}"))}">{t(arm.arm_id)} ({t(arm.model)})</a>'
         for arm in store.arms(run.run_id)
     )
     status = store.run_status(run.run_id)
+    if run.superseded:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside these functions is as it was.
+        from assay.web import eval_extra
+
+        return eval_extra.runs_row(
+            t,
+            run,
+            created=_stamped(run.created_at),
+            arms=arms,
+            trials=t(str(sum(status.by_status.values()))),
+            progress=_progress(t, status),
+        )
     return _RUN_ROW.format(
         href=t(quote(run.run_id, safe="")),
         run=t(run.run_id),

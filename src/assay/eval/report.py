@@ -6,6 +6,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from assay.catalog.errors import CatalogError
@@ -153,6 +154,16 @@ class ArmReport:
 
 
 @dataclass(frozen=True)
+class SupersededRun:
+    """That the run was set aside: the run that replaces it (None where none is named), when
+    it was marked and why."""
+
+    by: str | None
+    at: datetime
+    reason: str
+
+
+@dataclass(frozen=True)
 class Report:
     run_id: str
     status: str
@@ -167,6 +178,9 @@ class Report:
     # The setup the run recorded when it was made, by hash, or "none". None for a run
     # recorded before runs recorded their setup.
     setup_hash: str | None = None
+    # That the run was set aside, or None where it was not: said at the top of the report,
+    # its results being not to be read.
+    superseded: SupersededRun | None = None
 
 
 @dataclass(frozen=True)
@@ -482,6 +496,11 @@ def build_report(
     run = store.get_run(run_id)
     if run is None:
         raise EvalStoreError(f"unknown eval run: {run_id!r}")
+    mark = None
+    if run.superseded:
+        at = run.superseded_at
+        assert at is not None
+        mark = SupersededRun(by=run.superseded_by, at=at, reason=run.supersede_reason or "")
     all_trials = store.trials(run_id)
     if not any(t.status == "done" for t in all_trials):
         raise EmptyReportError(f"run {run_id!r} has no results (0 finished trials)")
@@ -533,6 +552,7 @@ def build_report(
         unreliable=unreliable,
         arms=arm_reports,
         setup_hash=run.setup_hash,
+        superseded=mark,
     )
 
 
@@ -622,6 +642,13 @@ def _named_harness(arm: ArmReport) -> str:
 def render_text(report: Report) -> str:
     """Render a human-readable CLI report."""
     lines: list[str] = []
+    if report.superseded is not None:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside this function is as it was.
+        from assay.eval.store import superseded_line
+
+        mark = report.superseded
+        lines.append("BANNER: SUPERSEDED (" + superseded_line(mark.by, mark.at, mark.reason) + ")")
     if report.unreliable:
         lines.append(
             f"BANNER: UNRELIABLE (excluded share exceeds {report.max_excluded_share * 100:.1f}%)"
@@ -694,6 +721,15 @@ def render_json(report: Report) -> str:
     payload = {
         "run_id": report.run_id,
         "status": report.status,
+        "superseded": (
+            None
+            if report.superseded is None
+            else {
+                "by": report.superseded.by,
+                "at": report.superseded.at.isoformat(),
+                "reason": report.superseded.reason,
+            }
+        ),
         "task_set_hash": report.task_set_hash,
         "prompt_hash": report.prompt_hash,
         "setup_hash": report.setup_hash,
