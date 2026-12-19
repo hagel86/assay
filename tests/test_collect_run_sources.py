@@ -326,7 +326,7 @@ def test_a_default_host_tracker_is_built_over_the_provider_s_api_root(
     # A tracker that names no host sits on the source's own: github.com, whose API
     # root is api.github.com, derived and not spelled anywhere in the config.
     a_quiet_provider(monkeypatch)
-    backend = ScriptedBackend(pulls_page({}))
+    backend = ScriptedBackend(a_probe_answer())
     monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
 
     rc = main(
@@ -352,7 +352,7 @@ def test_a_tracker_on_another_host_is_built_over_its_own_api_root(
     # An Enterprise tracker derives https://{host}/api/v3 and takes the source's
     # api base to no host its config did not name.
     a_quiet_provider(monkeypatch)
-    backend = ScriptedBackend(pulls_page({}))
+    backend = ScriptedBackend(a_probe_answer())
     monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
     monkeypatch.setenv("ASSAY_GH_TOKEN", "host-token-value-never-printed")
 

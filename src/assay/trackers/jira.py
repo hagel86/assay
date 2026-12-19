@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, ClassVar, TypeVar
@@ -67,17 +66,15 @@ def _need(obj: dict[str, Any], key: str, path: str) -> Any:
     return obj[key]
 
 
-_ZONE = re.compile(r"([+-]\d{2})(\d{2})$")  # a Jira offset's ``+0000`` spelling
-
-
 def _stamp(value: Any, path: str, key: str) -> datetime:
     """A Jira stamp — ``2026-12-19T10:20:30.000+0000``, the same with a colon, or
-    ending ``Z`` — read as an aware datetime. Anything else is the typed error."""
+    ending ``Z`` — read as an aware datetime: ``fromisoformat`` reads every offset
+    spelling natively. Anything else is the typed error."""
     text = value if isinstance(value, str) else None
     if text is not None:
         if text.endswith("Z"):
             text = f"{text[:-1]}+00:00"
-        moment = _read_stamp(_ZONE.sub(r"\1:\2", text))
+        moment = _read_stamp(text)
         if moment is not None:
             return moment
     raise JiraDataError(f"{path}: {key} is {value!r}, not a timestamp")

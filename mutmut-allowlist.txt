@@ -245,7 +245,7 @@ assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _rou
 # put on the collector's plate (E11), each equivalent:
 assay.collect.registry.x__github__mutmut_5@13d4a093: a client built here carries one credential, so the name keys no second budget of its own limiters
 assay.collect.registry.x__github__mutmut_12@af07250b: a client built here carries one credential, so the name keys no second budget of its own limiters
-assay.collect.registry.x__github_issues__mutmut_3@f4a704d6: for a source that names no host the only api base the binding admits (api.github.com) is what api_root derives from github.com all the same
+assay.collect.registry.x__github_issues__mutmut_3@f4a704d6: a source that names no api base reads none, and one that names one is bound to api.github.com, which api_root derives from github.com all the same: the comparison answers the same whichever host default_host returns
 assay.collect.registry.x__github_issues__mutmut_10@13d4a093: a client built here carries one credential, so the name keys no second budget of its own limiters
 assay.collect.registry.x__github_issues__mutmut_17@af07250b: a client built here carries one credential, so the name keys no second budget of its own limiters
 assay.collect.registry.x__none_tracker__mutmut_1@b69275c7: the assignment names the arguments tracker none ignores; none is returned whatever they carry
@@ -266,7 +266,7 @@ assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_7@45a60e6a: quote's safe is
 assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_8@c7be7042: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives
 assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_9@5a61a4d9: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives
 assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_25@6fd6d49c: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives
-assay.trackers.jira.xǁJiraCloudǁ_comments__mutmut_10@61ea74ec: quote's safe is a set of characters, and X is one quote never escapes: the key is spelled the same either way
+assay.trackers.jira.xǁJiraCloudǁ_comments__mutmut_14@61ea74ec: quote's safe is a set of characters, and X is one quote never escapes: the key is spelled the same either way
 
 
 # cli
