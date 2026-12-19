@@ -180,6 +180,11 @@ def test_mcp_args_load_as_the_harness_names_them() -> None:
             id="another-placeholder",
         ),
         pytest.param(
+            ["--mcp-config", "{mcp_config}", "--token", "sk-ant-api03-CanarySecret99887766"],
+            "harnesses.agent.mcp_args[3]: value looks like a credential",
+            id="a-pasted-credential",
+        ),
+        pytest.param(
             ["--mcp-config", "{mcp_config}", ""],
             "harnesses.agent.mcp_args[2]: expected a non-empty string",
             id="an-empty-word",
