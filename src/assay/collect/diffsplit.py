@@ -129,6 +129,10 @@ def _block(file: PatchFile) -> str:
 # are written.
 _TEST_CALLS = ("test(", "describe(")
 
+# The two three-quote markers a block string opens and closes with.
+_DOUBLE = '"""'
+_SINGLE = "'''"
+
 # A test attribute, annotation, decorator or macro alone on its line. The bracketed Rust
 # attributes stand first: a line they open is no `#` comment.
 _TEST_ATTRIBUTES = (
@@ -193,24 +197,25 @@ def _calls_test(content: str) -> bool:
 
 
 def _strings_after(line: str, inside: str | None) -> str | None:
-    """The triple-quoted string the line leaves open, given the one the lines before it
-    held. Only the three-quote markers count: a heuristic's state, not a parser's."""
-    position = 0
+    """The triple-quoted string ``line`` leaves open, given the one the lines before it
+    held. Only the two three-quote markers count: a heuristic's state, not a parser's.
+    The line is consumed from the front as its markers are read."""
     while True:
         if inside is None:
-            double = line.find('"""', position)
-            single = line.find("'''", position)
+            double = line.find(_DOUBLE)
+            single = line.find(_SINGLE)
             if double == -1 and single == -1:
                 return None
             if double == -1 or (single != -1 and single < double):
-                inside, position = "'''", single + 3
+                inside, line = _SINGLE, line[single + len(_SINGLE) :]
             else:
-                inside, position = '"""', double + 3
+                inside, line = _DOUBLE, line[double + len(_DOUBLE) :]
         else:
-            closed = line.find(inside, position)
+            marker = inside
+            closed = line.find(marker)
             if closed == -1:
                 return inside
-            inside, position = None, closed + 3
+            inside, line = None, line[closed + len(marker) :]
 
 
 def _line_holds_test(content: str, inside: str | None) -> bool:
