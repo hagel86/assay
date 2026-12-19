@@ -18,8 +18,16 @@ from conftest import GitRepo
 
 import assay
 from assay import git
-from assay.catalog.records import AdmissionStatus, Decision, TaskRecord, TrackerInfo, Watermark
+from assay.catalog.records import (
+    AdmissionStatus,
+    Decision,
+    TaskRecord,
+    TrackerInfo,
+    VerificationTier,
+    Watermark,
+)
 from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
+from assay.collect.journal import RunJournal, read_events
 from assay.collect.pipeline import LEASE_TTL, CollectResult, collect_source, split_rejection_code
 from assay.collect.record import build_statement
 from assay.config.errors import ConfigError
@@ -34,6 +42,7 @@ from assay.config.schema import (
     SourceConfig,
 )
 from assay.git import GitError
+from assay.review import queue
 from assay.sources.base import Commit, MergeBase, PatchFile, PullRequest
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -392,6 +401,7 @@ def run_once(
     holder: str = "run-1",
     clone_credential_env: str | None = None,
     tracker: IssueTracker | None = None,
+    journal: RunJournal | None = None,
 ) -> CollectResult:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
@@ -405,6 +415,7 @@ def run_once(
         holder=holder,
         tracker=tracker,
         clone_credential_env=clone_credential_env,
+        journal=journal,
     )
 
 
@@ -517,6 +528,98 @@ def test_a_pruned_candidate_stays_a_record_routed_to_review_and_a_full_flake_rej
     assert record.admission_status is AdmissionStatus.PENDING_REVIEW
     rejection = decision_of(catalog, 2)
     assert (rejection.outcome, rejection.code, rejection.stage) == ("rejected", "flaky", "validate")
+
+
+# --- a gold patch that holds a test (COLLECTOR 5.3): the pull waits for review ----------------
+
+
+def doctest_source(number: int) -> dict[str, str]:
+    """A pull whose gold file adds a function with a doctest in its docstring."""
+    return {
+        f"tests/test_n{number}.py": "def test_it(): ...\n",
+        f"src/mod{number}.py": (
+            "def add(a, b):\n"
+            '    """Add two numbers.\n'
+            "\n"
+            "    >>> print(add(1, 2))\n"
+            '    """\n'
+            "    return a + b\n"
+        ),
+    }
+
+
+def auto_review(effective: EffectiveSourceConfig) -> EffectiveSourceConfig:
+    """Whatever passes the gates is admitted — unless the collector says it waits."""
+    return replace(effective, review=ReviewConfig(required=False, mode="auto"))
+
+
+def test_a_gold_file_that_adds_a_doctest_waits_and_a_clean_one_is_admitted(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, files=doctest_source(1))
+    history.land(2)
+    effective = auto_review(make_effective())
+
+    result = run_once(
+        history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path, effective=effective
+    )
+
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    flagged = record_of(catalog, 1)
+    clean = record_of(catalog, 2)
+    assert flagged.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert flagged.rejection_code is None
+    assert flagged.verification_tier is None  # a reviewer decides, never the collector
+    assert flagged.inline_tests == ("src/mod1.py",)
+    assert clean.admission_status is AdmissionStatus.ADMITTED
+    assert clean.verification_tier is VerificationTier.AUTO
+    assert clean.inline_tests == ()
+
+
+def test_a_gold_file_that_adds_a_doctest_journals_the_review_outcome(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, files=doctest_source(1))
+    history.land(2)
+    effective = auto_review(make_effective())
+    journal = RunJournal(tmp_path / "catalog", "run-review")
+    try:
+        result = run_once(
+            history,
+            catalog,
+            FakeTestRunner([*good(1), *good(2)]),
+            tmp_path,
+            effective=effective,
+            journal=journal,
+        )
+    finally:
+        journal.close()
+
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    finished = [
+        event for event in read_events(journal.path) if event["kind"] == "candidate_finished"
+    ]
+    assert [(event["task_id"], event["outcome"]) for event in finished] == [
+        ("github:acme/payments-core:1", "review"),
+        ("github:acme/payments-core:2", "admitted"),
+    ], finished
+
+
+def test_a_flagged_candidate_in_the_default_human_mode_is_pending_at_severity_1(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    history.land(1, files=doctest_source(1))
+    history.land(2)
+
+    result = run_once(history, catalog, FakeTestRunner([*good(1), *good(2)]), tmp_path)
+
+    assert result.records == ("github:acme/payments-core:1", "github:acme/payments-core:2")
+    flagged = record_of(catalog, 1)
+    clean = record_of(catalog, 2)
+    assert flagged.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert clean.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert queue.item_severity(flagged) == 1
+    assert queue.item_severity(clean) == 0
 
 
 def test_decisions_and_the_watermark_carry_the_build_and_config_stamp(

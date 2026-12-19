@@ -29,6 +29,9 @@ class Split:
     # The gold side's binary files (E5): no text block of their own, fetched at head_sha
     # instead of rejecting the pull.
     gold_binaries: tuple[PatchFile, ...] = ()
+    # The gold-side paths whose added lines hold a test or a doctest (COLLECTOR 5.3), each
+    # once, in the order of the gold patch: the flag that sends the pull to review.
+    ambiguous: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

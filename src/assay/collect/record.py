@@ -219,6 +219,7 @@ def difficulty_size(gold_patch: str, f2p_count: int) -> Size:
 def assemble(
     catalog: FileCatalog,
     *,
+    inline_tests: Sequence[str] = (),
     effective: EffectiveSourceConfig,
     pull: PullRequest,
     base_commit: str,

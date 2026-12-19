@@ -325,6 +325,7 @@ class TaskRecord:
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
     retire_reason: str | None = None  # why it was retired (G16); None until it is; E9
     retired_at: datetime | None = None  # the aware instant of the retire; E9
+    inline_tests: tuple[str, ...] = ()  # gold paths whose added lines hold a test; sorted; 5.3
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
