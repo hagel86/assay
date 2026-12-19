@@ -9,6 +9,7 @@ network."""
 from __future__ import annotations
 
 import io
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from assay.config.errors import ConfigError
 from assay.eval.config import config_hash_without_budget, parse_eval_config
 from assay.eval.run import run_cli_eval
 from assay.eval.store import EvalArm, EvalStore
-from assay.eval.types import ArmSpec, SourceSetup, canonical_json
+from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
 from assay.testing.fake_sandbox import FakeBackend
 
 _SERVER = {"name": "memory", "command": ["node", "{bundle_dir}/memory/index.js"]}
@@ -171,3 +172,100 @@ def test_an_adapter_of_no_name_is_said_in_a_dry_run_too(tmp_path: Path) -> None:
         run_cli_eval(cfg, dry_run=True, stream=io.StringIO())
 
     assert "unknown adapter" in str(said.value)
+
+
+def test_a_dry_run_asks_only_about_the_arms_its_command_would_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Where the command plans an arm of its own, the adapters are built as a run of those
+    # arms builds them: an arm whose harness no planned arm serves is not asked of, and its
+    # harness's way with its tools refuses nothing.
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    harness = replace(plain.harnesses[0], command=("/bin/agent", "--model", "{model}"))
+    other = HarnessSpec(name="other", adapter="cli", command=("/bin/other", "--model", "{model}"))
+    lost = parse_eval_config(
+        {
+            "schema_version": 1,
+            "catalog": "file:///srv/assay/catalog",
+            "workdir": "/srv/assay/eval-work",
+            "budget": {"max_trials": 50, "max_wall_hours": 12},
+            "harnesses": {"other": {"adapter": "cli", "command": ["/bin/other"]}},
+            "arms": [
+                {
+                    "id": "lost",
+                    "harness": "other",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER]},
+                }
+            ],
+        }
+    ).arms[0]
+    cfg = replace(plain, harnesses=(harness, other), arms=(lost,))
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, arms=["lost"], dry_run=True, stream=said)
+    assert code == 1
+    assert "arm lost:" in capsys.readouterr().err
+
+    kept = _arm({"args": ["--quick"]}, arm_id="kept")
+    cfg = replace(plain, harnesses=(harness, other), arms=(kept, lost))
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, arms=["kept"], dry_run=True, stream=said)
+    assert code == 0
+    assert "status: dry_run" in said.getvalue()
+    _holds_no_run(cfg)
+
+
+def test_a_dry_run_asks_the_backend_of_its_setup_where_one_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Where the config names no setup command, the backend is asked of nothing: a backend
+    # with no way to run one refuses no run that names none.
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    monkeypatch.setattr(run_module, "backend_for", lambda name, config: FakeBackend())
+
+    said = io.StringIO()
+    code = run_cli_eval(plain, dry_run=True, stream=said)
+
+    assert code == 0
+    assert "status: dry_run" in said.getvalue()
+    _holds_no_run(plain)
+
+
+def test_a_refused_dry_run_answers_with_the_counts_of_the_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    with FileCatalog(plain.catalog_path()) as cat:
+        held = cat.list_records()[0]
+        cat.upsert_record(replace(held, visibility="held_out"))
+    arm_one = _arm({"mcp_servers": [_SERVER]}, arm_id="one")
+    arm_two = _arm({"mcp_servers": [_SERVER]}, arm_id="two")
+    cfg = replace(plain, arms=(arm_one, arm_two))
+
+    # The held-out task is not planned: one task, two epochs, two arms.
+    said = io.StringIO()
+    assert run_cli_eval(cfg, dry_run=True, stream=said) == 1
+    assert "planned: 4  completed: 0" in said.getvalue()
+
+    said = io.StringIO()
+    assert run_cli_eval(cfg, include_held_out=True, dry_run=True, stream=said) == 1
+    assert "planned: 8  completed: 0" in said.getvalue()
+
+    said = io.StringIO()
+    assert run_cli_eval(cfg, epochs=1, dry_run=True, stream=said) == 1
+    assert "planned: 2  completed: 0" in said.getvalue()
+
+    said = io.StringIO()
+    assert run_cli_eval(cfg, include_held_out=True, limit=1, dry_run=True, stream=said) == 1
+    assert "planned: 4  completed: 0" in said.getvalue()
+
+    out = io.StringIO()
+    assert run_cli_eval(cfg, arms=["one"], dry_run=True, as_json=True, stream=out) == 1
+    said_json = json.loads(out.getvalue())
+    assert said_json["arms"] == ["one"]
+    assert said_json["planned_trials"] == 2
+    assert said_json["status"] == "failed"
+    assert said_json["run_id"] is None
+    _holds_no_run(cfg)
