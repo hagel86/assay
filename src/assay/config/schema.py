@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, TypeAlias
@@ -99,6 +99,13 @@ class EnvironmentConfig:
     test_timeout: timedelta = timedelta(minutes=15)
     report_path: str | None = None
     cache_volumes: tuple[str, ...] = ()
+    # The install overlay and its reading (COLLECTOR 5.4, reuse before rebuild). Each is
+    # left out of a config's digest (compare=False), so a config that names none of them
+    # hashes as it did before they existed: what a record was built under is pinned on
+    # the record's own environment, not on the config's digest.
+    setup: tuple[str, ...] = field(default=(), compare=False)
+    setup_timeout: timedelta = field(default=timedelta(minutes=10), compare=False)
+    lockfiles: tuple[str, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)

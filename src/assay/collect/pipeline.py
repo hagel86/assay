@@ -56,6 +56,7 @@ from assay.catalog.store import FileCatalog, LeaseStatus, Stamp
 from assay.collect.binary_gold import Fetched, Refused, fetch_gold_binaries, materialize
 from assay.collect.clone_cache import clone_up_to_date, is_a_path
 from assay.collect.diffsplit import Rejected, Split, split_diff
+from assay.collect.environment import OverlayRejected, Recipe, install_overlay
 from assay.collect.gate import (
     TicketLinker,
     diff_code,
@@ -63,6 +64,7 @@ from assay.collect.gate import (
     require_linker,
     with_caches,
 )
+from assay.collect.image_cache import ImageCache
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble, build_statement
@@ -79,6 +81,7 @@ from assay.collect.validation import Rejected as ValidationRejected
 from assay.collect.validation import TestRunner, Trees, describe, run_tests, validate
 from assay.collect.window import window_since
 from assay.config.loader import EffectiveSourceConfig, config_hash
+from assay.docker import ProcessRunner, subprocess_runner
 from assay.git import GitError
 from assay.sources.base import PatchFile, PullRequest, SourceProvider
 from assay.trackers.base import Candidate, IssueTracker, Resolved
@@ -276,6 +279,9 @@ def _take_pull(
     secrets: Sequence[str] = (),
     log_budget: int | None = None,
     make_cache: Callable[[], Path],
+    image_cache: ImageCache | None = None,
+    docker_process: ProcessRunner = subprocess_runner,
+    recipe: Recipe | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -289,6 +295,10 @@ def _take_pull(
     once, on the first ask, and carries the commit messages the closing references scan.
     ``dockerfile_ref`` is the recipe content digest a record stores beside the image
     digest when the environment was built from a Dockerfile (None for a prebuilt one).
+    ``image_cache`` and ``docker_process`` run the source's ``environment.setup`` overlay
+    (COLLECTOR 5.4): the candidate validates in the cached or committed digest the
+    overlay answers, and ``recipe`` is the source's recipe, for the rebuild a failed
+    overlay triggers.
     ``journal``, when given, records the candidate's start and its decisions. A refusal
     by the validation stores the refusal in one line and every test run made before it,
     its output scrubbed of ``secrets``, under ``log_budget`` bytes of logs in all.
@@ -511,9 +521,29 @@ def _take_pull(
             if threshold is not None and len(statement.leaks) > threshold:
                 decide("rejected", "statement_leak", "statement")
                 return None, decisions
+        run_digest = image_digest
+        lock = ""
+        if source.environment.setup and image_cache is not None:
+            try:
+                run_digest, lock = install_overlay(
+                    source,
+                    image_digest=image_digest,
+                    dockerfile_ref=(
+                        dockerfile_ref if dockerfile_ref is not None else image_digest
+                    ),
+                    tree=trees.base,
+                    cache=image_cache,
+                    process=docker_process,
+                    secrets=secrets,
+                    recipe=recipe,
+                    journal=journal,
+                )
+            except OverlayRejected as rejected:
+                decide("rejected", "env_install", "validate", rejected.detail)
+                return None, decisions
         validation = validate(
             runner,
-            image_digest=image_digest,
+            image_digest=run_digest,
             trees=trees,
             test_cmd=source.environment.test_cmd,
             timeout=source.environment.test_timeout,
@@ -541,11 +571,12 @@ def _take_pull(
         first_commit_at=first_commit_at,
         split=split,
         validation=validation,
-        image_digest=image_digest,
+        image_digest=run_digest,
         resolved=resolved,
         dockerfile_ref=dockerfile_ref,
         gold_binaries=fetched,
         statement=statement,
+        lock_digest=lock,
     )
     if isinstance(assembled, Decision):
         if journal is not None:
@@ -584,6 +615,9 @@ def collect_source(
     containers: int | None = None,
     candidates: int = 1,
     clone_cache: Path | None = None,
+    image_cache: ImageCache | None = None,
+    docker_process: ProcessRunner = subprocess_runner,
+    recipe: Recipe | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -610,7 +644,11 @@ def collect_source(
     and it stays when the run ends, dated by every run that reaches the source, until no
     run has for ``retention.clone_cache``. A source reached by a path on this machine keeps
     nothing, nor does a run given ``None``: the clone is made in ``workdir`` and goes with
-    it.
+    it. ``image_cache`` and ``docker_process`` run the source's ``environment.setup``
+    overlay per candidate (COLLECTOR 5.4); ``recipe`` is the source's recipe, for the
+    rebuild a failed overlay triggers. A source that names no setup — or a caller that
+    hands no cache — runs every candidate in the image the run handed in, as it always
+    did.
     """
     import threading
 
@@ -665,6 +703,9 @@ def collect_source(
             secrets=secrets,
             log_budget=log_budget,
             make_cache=make_the_cache,
+            image_cache=image_cache,
+            docker_process=docker_process,
+            recipe=recipe,
         )
 
     cache_lock = threading.Lock()

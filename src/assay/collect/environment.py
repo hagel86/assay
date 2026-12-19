@@ -41,6 +41,8 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from assay.collect.image_cache import ImageCache
+from assay.collect.journal import RunJournal
 from assay.collect.paths import is_test_path
 from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
@@ -48,11 +50,15 @@ from assay.docker import ProcessRunner, build_image, subprocess_runner
 
 __all__ = [
     "DockerfileFinding",
+    "OverlayRejected",
     "Recipe",
     "build_recipe",
+    "context_digest",
+    "install_overlay",
     "lint_dockerfile",
     "linted_dockerfile",
     "staged_context",
+    "staged_recipe",
 ]
 
 # Rules as the findings name them: the base-image rule, the pip rule and the network
@@ -611,3 +617,59 @@ def build_recipe(
         staged_recipe = staged / recipe.path.name
         staged_recipe.write_text(recipe.text, encoding="utf-8")
         return build_image(staged_recipe, staged, tag, process=process, secrets=secrets)
+
+
+# --- the context digest, the overlay and the reuse (COLLECTOR 5.4, reuse before rebuild)
+
+
+class OverlayRejected(Exception):
+    """The install overlay failed for good (``environment.setup``): the cheap path and
+    the rebuild after it, or the one overlay a prebuilt image gets. ``detail`` is the
+    scrubbed tail of what the install printed, for the decision's detail."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def context_digest(tree: Path) -> str:
+    """The ``sha256:`` of a build context at ``tree``: every file, sorted by path, each
+    with its mode and its content digest, each field length-prefixed. A symlink is never
+    read: the staging copies none."""
+    raise NotImplementedError("context_digest")
+
+
+def staged_recipe(
+    recipe: Recipe, *, test_paths: Sequence[str] = ()
+) -> Iterator[tuple[Path, str]]:
+    """The staged context with the recipe written in, and its digest.
+
+    Yields ``(staged directory, digest)`` — the digest covers the recipe's text as the
+    lint read it, so whatever a ``COPY`` can name and the recipe itself are one key. The
+    staging is deleted on every exit, a raise included."""
+    raise NotImplementedError("staged_recipe")
+
+
+def install_overlay(
+    source: SourceConfig,
+    *,
+    image_digest: str,
+    dockerfile_ref: str,
+    tree: Path,
+    cache: ImageCache,
+    process: ProcessRunner,
+    secrets: Sequence[str] = (),
+    recipe: Recipe | None = None,
+    journal: RunJournal | None = None,
+) -> tuple[str, str]:
+    """The image digest one candidate's validation runs in, and the lock digest that
+    image was made for (``environment.setup``, COLLECTOR 5.4).
+
+    The lock digest of ``tree`` keys the cache: a hit whose image the daemon still holds
+    is the candidate's digest, and nothing runs. A miss installs the source's setup in a
+    container of ``image_digest`` over the tree, commits it, and stores it. A failure is
+    the cheap path failing: a Dockerfile source's recipe image is rebuilt (cache
+    bypassed, the new digest stored) and the overlay is tried once more; a second
+    failure — or a first one on a source whose image is prebuilt, which has no recipe —
+    raises :class:`OverlayRejected`, the candidate's rejection."""
+    raise NotImplementedError("install_overlay")

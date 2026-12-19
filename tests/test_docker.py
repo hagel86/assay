@@ -25,7 +25,7 @@ from assay.collect.validation import (
     Validated,
     validate,
 )
-from assay.docker import DockerTestRunner, resolve_image_digest, subprocess_runner
+from assay.docker import DockerTestRunner, image_present, overlay_install, resolve_image_digest, subprocess_runner
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
@@ -33,6 +33,8 @@ DIGEST = "sha256:" + "5c9d" * 16
 OTHER = "sha256:" + "ee07" * 16
 IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
 TREE = Path("/trees/candidate")
+OVERLAY = ("pip", "install", "-e", ".")
+TAG = "assay-payments-core-setup"
 
 
 def raised(call: Callable[[], object], kind: type[BaseException]) -> BaseException:
@@ -578,3 +580,198 @@ def test_a_call_over_its_time_box_kills_its_whole_process_group(tmp_path: Path) 
     thread.join(10)
     assert not thread.is_alive(), "the call never came back"
     assert isinstance(outcome[0], subprocess.TimeoutExpired), outcome
+
+
+# --- the install overlay (COLLECTOR 5.4, reuse before rebuild) ----------------------
+
+
+def overlay(
+    fake: FakeProcess,
+    image: str = DIGEST,
+    tree: Path = TREE,
+    command: Sequence[str] = OVERLAY,
+    tag: str = TAG,
+    timeout: timedelta = TIMEOUT,
+) -> str:
+    return overlay_install(image, tree, command, tag, timeout=timeout, process=fake)
+
+
+def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_written() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),  # create
+            (0, "", ""),  # start -a
+            (0, "", ""),  # commit
+            (0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), ""),  # inspect
+            (0, "", ""),  # rm
+        ]
+    )
+
+    digest = overlay(fake)
+
+    assert digest == OTHER
+    assert len(fake.calls) == 5, f"expected create, start, commit, inspect, rm, got {fake.calls}"
+    create, start, commit, inspect, remove = fake.calls
+    name = create.argv[create.argv.index("--name") + 1]
+    assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
+    assert list(create.argv) == [
+        "docker",
+        "create",
+        "--name",
+        name,
+        "-v",
+        f"{TREE}:/work",
+        "-w",
+        "/work",
+        DIGEST,  # by digest, never a tag
+        "pip",
+        "install",
+        "-e",
+        ".",
+    ]
+    assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    assert list(start.argv) == ["docker", "start", "-a", name]
+    assert list(commit.argv) == ["docker", "commit", name, TAG]
+    assert list(inspect.argv) == ["docker", "image", "inspect", TAG]
+    assert list(remove.argv) == ["docker", "rm", "-f", name]
+
+
+def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
+    fake = FakeProcess(
+        [(0, "", ""), (0, "", ""), (0, "", ""),
+         (0, inspect_stdout("python", OTHER), ""), (0, "", "")]
+    )
+
+    overlay(fake, timeout=timedelta(minutes=10))
+
+    create, start, commit, inspect, remove = fake.calls
+    assert create.timeout == 60.0
+    assert start.timeout == 600.0  # the caller's box, in seconds
+    assert commit.timeout == 1800.0
+    assert inspect.timeout == 60.0
+    assert remove.timeout == 10.0
+
+
+@pytest.mark.parametrize(
+    ("script", "where"),
+    [
+        (
+            [(0, "", ""), (1, "Collecting requests", "ERROR: pip install died"), (1, "", "gone")],
+            "start exits non-zero",
+        ),
+        (
+            [(0, "", ""), subprocess.TimeoutExpired("docker start", 600.0), (1, "", "gone")],
+            "start runs past its box",
+        ),
+        ([(0, "", ""), OSError("the docker CLI is missing"), (1, "", "gone")], "start cannot run"),
+        (
+            [(0, "", ""), (0, "", ""), (1, "", "cannot commit"), (1, "", "gone")],
+            "commit exits non-zero",
+        ),
+        (
+            [(0, "", ""), (0, "", ""), (0, "", ""), (0, "[]", ""), (1, "", "gone")],
+            "the inspect answers no readable Id",
+        ),
+    ],
+    ids=["start-exit-1", "start-timeout", "start-no-cli", "commit-exit-1", "inspect-no-id"],
+)
+def test_a_failed_overlay_removes_the_container_and_raises_the_install_error(
+    script: list[object], where: str
+) -> None:
+    # The tail the error carries is what the failing call printed; the removal alone
+    # follows it, and nothing else runs.
+    answers = [cast("tuple[int, str, str] | Exception", item) for item in script]
+    fake = FakeProcess(answers)
+
+    error = raised(lambda: overlay(fake), RunnerInstallError)
+
+    assert len(fake.calls) == len(script), f"{where}: {fake.calls}"
+    assert fake.calls[-1].argv[:3] == ("docker", "rm", "-f"), f"{where}: {fake.calls[-1].argv}"
+    assert error is not None
+
+
+def test_the_overlay_s_log_tail_is_scrubbed_of_secrets() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (1, "Collecting ghp_side-effect-free-token", ""),
+            (1, "", "no such container"),
+        ]
+    )
+
+    error = raised(lambda: overlay(fake), RunnerInstallError)
+
+    assert "ghp_side-effect-free-token" not in str(error)
+    assert "***" in str(error)
+
+
+def test_an_exception_between_the_overlay_s_calls_still_removes_the_container() -> None:
+    error = RuntimeError("the commit exploded")
+    fake = FakeProcess(
+        [(0, "", ""), (0, "", ""), cast("tuple[int, str, str] | Exception", error), (0, "", "")]
+    )
+
+    raised(lambda: overlay(fake), RuntimeError)
+
+    assert len(fake.calls) == 4, f"expected create, start, commit, rm, got {fake.calls}"
+    assert fake.calls[-1].argv[:2] == ("docker", "rm")
+
+
+def test_a_container_that_started_and_exited_zero_is_committed_under_the_tag() -> None:
+    # Success: the digest is the Id the inspect read back, pushed through the pin check.
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (0, "", ""),
+            (0, inspect_stdout("registry.invalid/acme/payments-core", "not-a-digest", OTHER), ""),
+            (0, "", ""),
+        ]
+    )
+
+    assert overlay(fake) == OTHER
+
+
+def test_an_overlay_image_not_pinned_by_digest_is_refused_before_any_process() -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: overlay(fake, image="registry.invalid/acme:3.2"), ValueError)
+    raised(lambda: overlay(fake, tree=Path("relative/tree")), ValueError)
+
+    assert fake.calls == []
+
+
+# --- is the image still there? ------------------------------------------------------
+
+
+def test_image_present_is_one_inspect_of_the_digest() -> None:
+    fake = FakeProcess([(0, inspect_stdout("python", DIGEST), "")])
+
+    assert image_present(DIGEST, process=fake) is True
+    assert len(fake.calls) == 1
+    assert fake.calls[0].argv == ("docker", "image", "inspect", DIGEST)
+    assert fake.calls[0].timeout == 60.0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(1, "", "No such image"), (0, "[]", "")],
+    ids=["exit-1", "no-readable-record"],
+)
+def test_an_image_the_daemon_does_not_hold_is_absent(
+    answer: tuple[int, str, str],
+) -> None:
+    fake = FakeProcess([answer])
+
+    assert image_present(DIGEST, process=fake) is False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("the docker CLI is missing"), subprocess.TimeoutExpired("docker image inspect", 60.0)],
+    ids=["no-cli", "timeout"],
+)
+def test_an_inspect_that_cannot_run_reads_as_absent(failure: BaseException) -> None:
+    fake = FakeProcess([cast("tuple[int, str, str] | Exception", failure)])
+
+    assert image_present(DIGEST, process=fake) is False

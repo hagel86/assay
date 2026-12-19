@@ -382,6 +382,7 @@ def _prepare(
     )
     require_linker(source, None, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
+    check_globs(source.environment.lockfiles)
     image = source.environment.image
     digest: str | None = None
     recipe: Recipe | None = None

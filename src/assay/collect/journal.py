@@ -187,6 +187,22 @@ class RunJournal:
         """The run's last line: finished (exit 0 or 2) or aborted (exit 3)."""
         self._emit("run_end", state=state)
 
+    def image_reused(self, source: str, digest: str) -> None:
+        """A cached image served a source or a candidate: built or overlaid before."""
+        raise NotImplementedError("image_reused")
+
+    def image_built(self, source: str, digest: str) -> None:
+        """A recipe's image was built this run."""
+        raise NotImplementedError("image_built")
+
+    def image_overlaid(self, source: str, digest: str, lock: str) -> None:
+        """A candidate's dependencies were installed in a container and committed."""
+        raise NotImplementedError("image_overlaid")
+
+    def image_rebuilt(self, source: str, digest: str) -> None:
+        """A recipe's image was built again after a failed install overlay."""
+        raise NotImplementedError("image_rebuilt")
+
 
 def _scrubbed(value: object, secrets: Sequence[str]) -> object:
     """The event with every string it holds, at any depth and under every key,

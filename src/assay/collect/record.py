@@ -230,6 +230,7 @@ def assemble(
     dockerfile_ref: str | None = None,
     gold_binaries: Sequence[Fetched] = (),
     statement: PullStatement | None = None,
+    lock_digest: str = "",
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
@@ -247,6 +248,8 @@ def assemble(
     under ``allow_pull_statement``: the rewrite and the rewriter when the source names one,
     and where the statement shows the fix (COLLECTOR section 7). None for every other
     statement. Such a record is never auto-admitted: it waits for review.
+    ``lock_digest`` is the dependency lock digest the image the candidate validated in was
+    overlaid for (COLLECTOR 5.4, reuse before rebuild); empty where no overlay ran.
     """
     if not pull.is_merged or pull.merged_at is None or pull.merge_commit_sha is None:
         raise ValueError("cannot assemble a task from a pull that is not merged")
@@ -394,6 +397,8 @@ def assemble(
             test_cmd=source.environment.test_cmd,
             log_parser=source.environment.log_parser or "",
             report_path=source.environment.report_path,
+            setup=source.environment.setup,
+            lock_digest=lock_digest,
         ),
         problem_statement_ref=statement_ref,
         hints_ref=hints_ref,

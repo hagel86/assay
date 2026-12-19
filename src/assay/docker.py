@@ -87,6 +87,8 @@ __all__ = [
     "StreamingRunner",
     "build_image",
     "docker_child_env",
+    "image_present",
+    "overlay_install",
     "pinned_ref",
     "resolve_image_digest",
     "streaming_runner",
@@ -739,3 +741,39 @@ def _log_tail(text: str) -> str:
     characters of those."""
     lines = text.strip("\n").split("\n")[-_LOG_TAIL_LINES:]
     return "\n".join(lines)[-_LOG_TAIL_CHARACTERS:]
+
+
+# --- the install overlay's own calls (COLLECTOR 5.4, reuse before rebuild) ----------
+
+
+def overlay_install(
+    image_digest: str,
+    tree: Path,
+    command: Sequence[str],
+    tag: str,
+    *,
+    timeout: timedelta,
+    process: ProcessRunner = subprocess_runner,
+    secrets: Sequence[str] = (),
+) -> str:
+    """Install ``command`` in a container of ``image_digest`` over the tree at ``tree``
+    and answer the digest of the image the committed container made.
+
+    One ``docker create`` of the image *by digest* — the tree mounted at ``/work``, the
+    command words as written, the scrubbed child environment, no credential, the network
+    the image's build had (an install step needs it) — then one ``docker start -a`` under
+    ``timeout``. A container that exits 0 is committed under ``tag`` and the tag's
+    ``Id`` is pinned through the check every image is pinned by: that digest is what the
+    candidate's validation runs in and its record pins. The container is removed on every
+    exit, a raise included; no failure of the removal replaces the error that got us
+    here. A non-zero exit, a time box overrun, a container that cannot start, and a
+    commit or an inspect that fails raise :class:`RunnerInstallError` — the cheap path
+    failing — whose message carries the tail of what was printed, the last 40 lines and
+    at most the last 4096 characters, scrubbed of ``secrets``."""
+    raise NotImplementedError("overlay_install")
+
+
+def image_present(digest: str, *, process: ProcessRunner = subprocess_runner) -> bool:
+    """Whether the daemon holds the image ``digest``: one ``docker image inspect`` of
+    the digest — a pruned image reads as absent, as does an inspect that cannot run."""
+    raise NotImplementedError("image_present")
