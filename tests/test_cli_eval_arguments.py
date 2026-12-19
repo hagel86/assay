@@ -65,6 +65,25 @@ _COMMAND_HELP_ROWS: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...] = (
     (("eval", "replay", "--help"), "--epoch", ("N",)),
     (("eval", "replay", "--help"), "--config", ("FILE", "assay-eval.yaml", "path")),
     (("eval", "replay", "--help"), "--json", ()),
+    (
+        ("eval", "--help"),
+        "supersede",
+        ("set", "a", "run", "aside", "as", "replaced", "or", "broken,", "saying", "why"),
+    ),
+    (("eval", "supersede", "--help"), "RUN_ID", ()),
+    (("eval", "supersede", "--help"), "--config", ("FILE", "assay-eval.yaml", "path")),
+    (
+        ("eval", "supersede", "--help"),
+        "--reason",
+        ("TEXT", "why", "the", "run", "is", "set", "aside"),
+    ),
+    (("eval", "supersede", "--help"), "--by", ("RUN_ID", "the", "run", "that", "replaces", "it")),
+    (("eval", "supersede", "--help"), "--json", ()),
+    (
+        ("eval", "compare", "--help"),
+        "--include-superseded",
+        ("also", "take", "arms", "of", "runs", "marked", "superseded,", "which", "are"),
+    ),
 )
 
 # Each command's argv up to the config file it must not go without.

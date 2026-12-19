@@ -8,13 +8,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from test_catalog_store import FakeClock
+from test_edit_statement import TASK_ID
 from test_web_app import Site, shown
 from test_web_eval_pages import ARM_A, CATALOG, DAY, HASH, RUN, make_run, site
 from test_web_eval_picker_marks import _options
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
-from assay.eval.store import EvalStore
+from assay.eval.store import EvalArm, EvalStore
+from assay.types import Outcome
 
 # The fixtures are pytest's to find in this module's globals; named here so that is seen.
 _FIXTURES = (site,)
@@ -167,3 +169,78 @@ def test_a_run_marked_after_the_fact_keeps_its_page_and_its_report(
     # The page is the run's page as it was, with the mark said first — nothing else moved.
     assert "<dt>Status</dt><dd>finished</dd>" in page
     assert SAID in page
+
+
+def test_two_superseded_runs_of_one_cohort_are_said_in_the_plural_and_the_link(
+    site: Site, tmp_path: Path
+) -> None:
+    _supersede(tmp_path, DAY, by=RUN)
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(MARK_AT)) as catalog:
+        store = EvalStore(catalog)
+        store.create_run(
+            run_id="other-2026-12-13",
+            config_hash="sha256:" + "a" * 64,
+            config_blob=catalog.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(
+            EvalArm("other-2026-12-13", "arm-a", "h", "fake", "1.0", None, None, "m1", "{}")
+        )
+        (trial,) = store.plan_trials("other-2026-12-13", [("arm-a", TASK_ID, 0)])
+        store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("other-2026-12-13", "finished")
+        store.supersede("other-2026-12-13", reason=WHY, at=MARK_AT)
+        _ = config
+
+    page = site.get(f"/eval/trends?cohort={HASH}:{HASH}&facet=model&fixed=fake").text
+
+    assert "2 superseded runs of this cohort are left out of the timeline." in page
+    assert "Draw superseded runs" in page
+    assert "superseded=1" in page
+    assert "facet=model" in page and "fixed=fake" in page
+
+
+def _old_plural(site: Site, tmp_path: Path) -> None:
+    _supersede(tmp_path, DAY, by=RUN)
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(MARK_AT)) as catalog:
+        store = EvalStore(catalog)
+        store.create_run(
+            run_id="other-2026-12-13",
+            config_hash="sha256:" + "a" * 64,
+            config_blob=catalog.put_blob(b"{}"),
+            task_set_hash="sha256:" + "e" * 64,
+            prompt_hash="sha256:" + "e" * 64,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(
+            EvalArm("other-2026-12-13", "arm-a", "h", "fake", "1.0", None, None, "m1", "{}")
+        )
+        store.set_run_status("other-2026-12-13", "finished")
+        store.supersede("other-2026-12-13", reason=WHY, at=MARK_AT)
+        cohort_runs = [run.run_id for run in store.list_runs()]
+
+    page = site.get(f"/eval/trends?cohort={HASH}:{HASH}&facet=model&fixed=fake").text
+
+    assert "2 superseded runs of this cohort are left out" in page or (
+        # the second run is of another cohort; its leave-out is said in its own cohort view
+        "1 superseded run of this cohort is left out" in page and "other-2026-12-13" in cohort_runs
+    )
+    assert "cohort=" in page
+    _ = config
+
+
+def _flattened(page: str) -> str:
+    """The page as a browser reads the attribute values: the escaped characters unescaped."""
+    import html
+
+    return html.unescape(page)
