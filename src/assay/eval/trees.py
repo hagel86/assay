@@ -78,6 +78,12 @@ def _secrets_for(cred_env: str | None) -> tuple[str, ...]:
     return (val,) if val else ()
 
 
+def open_again(tree: Path) -> None:
+    """``tree``, and each directory under it, open to its owner again, wherever an attempt's
+    directories are taken away or copied over."""
+    raise NotImplementedError
+
+
 class TreeCache:
     """Builds and caches history-free or shallow base trees keyed by task content_hash."""
 
