@@ -92,13 +92,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   headers; one of an arm's servers is one or the other, and no two are named alike — and a
   hook by the event it runs at, the tool it matches and its command. Nothing in the core of
   assay names one harness's flag or one MCP product: `HarnessAdapter.given_tools` is what an
-  invocation is given for an arm's tools, and a harness's adapter translates. Every adapter
-  gives the extra arguments to its command as they are written. The `claude_code` adapter gives
-  Claude Code its servers in a config file written among the trial's inputs and named with
-  `--mcp-config`, with `--strict-mcp-config` so that no server is loaded but the arm's, and its
-  hooks in a settings file named with `--settings`. An adapter that knows no way to pass
-  servers or hooks refuses them naming its harness, as the generic `cli` adapter does, and a
-  run with such an arm is refused before any trial. An arm's tools are in its fingerprint, so
+  invocation is given for an arm's tools, and a harness's adapter translates. The `cli`
+  adapter, and each built on it, gives the extra arguments to its command as they are written.
+  The `claude_code` adapter gives Claude Code its servers in a config file written among the
+  trial's inputs and named with `--mcp-config`, with `--strict-mcp-config` so that no server is
+  loaded but the arm's, and its hooks in a settings file named with `--settings`. Those files
+  are written before any sandbox is made, so a server's command, environment, address and
+  headers, and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which
+  a sandbox gives after, nor a placeholder nothing fills; an argument may name them, being
+  filled as the command is. An address that holds a credential — a password in its user
+  information, or a user's name or a value of its query that looks like one — is refused. An
+  adapter that knows no way to pass servers or hooks refuses them naming its harness, as the
+  generic `cli` adapter does, and one that gives a command no extra arguments refuses them: a
+  run with such an arm is refused before any trial. A server reached at an address is reached
+  only where the sandbox can reach it: on the Docker backend a trial has no network, but the
+  gateway in front of its credential's hosts where it has one, so a server at another address
+  is not reached. An arm's tools are in its fingerprint, so
   that two arms which differ in them are two configurations and do not read as one, and are
   kept with the run when it is made (`eval_arm_tools`, migration 0018): `assay eval report`
   says for each arm the names of its servers and how many hooks and arguments it named, says

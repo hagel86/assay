@@ -373,7 +373,12 @@ harness and model can differ in these alone. A server is run by a command of its
 (`command`, `env`) or reached at an address (`url`, `headers`). The config describes them as
 any harness takes them; the harness's adapter translates them — `claude_code` passes the
 servers with `--mcp-config` and the hooks with `--settings` — and an adapter with no way to
-pass them refuses the arm before the run starts. `assay eval report` says what each arm named.
+pass them, or to give the arguments, refuses the arm before the run starts. A server's and a
+hook's texts are written before the sandbox is made, so they name neither `{credential}` nor
+`{base_url}`; an argument may. A server reached at an address is reached only where the
+sandbox can reach it — on Docker, nowhere but through the gateway in front of the
+credential's hosts.
+`assay eval report` says what each arm named.
 
 Trials run `max_parallel` at once. A number written in the config is that number, any integer
 of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
