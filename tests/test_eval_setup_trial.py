@@ -679,9 +679,10 @@ def test_a_command_that_leaves_its_tree_closed_has_the_trial_s_directory_taken_a
     tmp_path: Path,
 ) -> None:
     # The copy the command left is opened again as the trial is said to have failed: a
-    # directory it made unreadable, one it made unwritable, and the root itself. So the
-    # trial's directory is taken away as any other's is. A link the command left to a directory
-    # outside the copy is not followed: that directory is as the command left it.
+    # directory it made unreadable, one it made unwritable, the root itself, and a second
+    # branch of the tree it closed the same way — each is opened, whichever is read first. So
+    # the trial's directory is taken away as any other's is. A link the command left to a
+    # directory outside the copy is not followed: that directory is as the command left it.
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "kept.txt").write_text("kept\n", encoding="utf-8")
@@ -693,6 +694,9 @@ def test_a_command_that_leaves_its_tree_closed_has_the_trial_s_directory_taken_a
         (work / "deps" / "run.js").write_text("run\n", encoding="utf-8")
         os.chmod(work / "deps" / "pkg" / "bin", 0o000)
         os.chmod(work / "deps", 0o555)
+        (work / "gen" / "sub").mkdir(parents=True)
+        (work / "gen" / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
+        os.chmod(work / "gen" / "sub", 0o000)
         (work / "elsewhere").symlink_to(outside, target_is_directory=True)
         os.chmod(work, 0o000)
 
