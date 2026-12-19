@@ -256,6 +256,24 @@ assay.trackers.linking.x__closing_keys__mutmut_35@1833cf2e: the cross form alway
 assay.trackers.linking.x__closing_keys__mutmut_39@2e6e36e6: lstrip reads its argument as a set of characters, and XX0XX strips the same leading zeroes from the digit string the match always carries
 assay.trackers.linking.x__closing_keys__mutmut_41@8ecce093: the cross form always matches a number, so cross is never empty and the conditional's falsy branch is unreachable
 assay.trackers.linking.x__closing_keys__mutmut_42@fd0eac06: a key repeated is one entry more in a list whose first entry alone is served
+
+
+# collect.registry._jira, collect.run._tracker_username, config.schema's jira rules:
+# survivors the jira tracker's own gate named (E11), each equivalent:
+assay.collect.registry.x__jira__mutmut_1@91120828: the source's host is carried unread - the panel's links are matched against the candidate's own repository - and a source that names none would read no default either
+assay.collect.registry.x__jira__mutmut_2@2ec648e8: the source's host is carried unread, so an and that reads it only when the host is already spelled changes nothing the adapter sees
+assay.collect.registry.x__jira__mutmut_3@f4a704d6: the source's host is carried unread: whichever default the provider's name yields, the adapter reads none of it
+assay.collect.registry.x__jira__mutmut_7@13d4a093: a client built here carries one credential, so the name keys no second budget of its own limiters
+assay.collect.registry.x__jira__mutmut_13@dd395294: the client the jira tracker is built with holds no token by contract; the argument omitted carries None and the header the adapter builds is Basic either way
+assay.collect.registry.x__jira__mutmut_14@af07250b: a client built here carries one credential, so the name keys no second budget of its own limiters
+assay.collect.registry.x__jira__mutmut_18@eb705b18: the repository is carried unread - the panel's links are matched against the candidate's own repository - so None names nothing the adapter reads
+assay.collect.registry.x__jira__mutmut_25@aac438c1: the source's host is carried unread; None arrives where a string stood and nothing reads it
+assay.collect.run.x__tracker_username__mutmut_7@e8df5da6: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.collect.run.x__tracker_username__mutmut_9@bcf82eb6: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
+assay.config.schema.x__names_a_site__mutmut_5@adfbe6a7: the forbidden set reads its argument as a set of characters, and XX repeats what the string already carries
+assay.config.schema.x__names_a_site__mutmut_10@8fa75ee8: a space is refused by isspace before the bound is reached: the bound at the space itself is shadowed
+assay.config.schema.x__jira_tracker_rules__mutmut_7@1ca4a2ac: the rules run only for a block the parser built, and a block the parser built is a mapping: the not-a-mapping branch is unreachable
+
 assay.trackers.jira.x__stamp__mutmut_6@11f10dbb: a trailing Z is spelled the way datetime.fromisoformat reads by itself on 3.11 and up: the normalization before it changes nothing
 assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_3@40806cf7: link() takes no project keys as no filter, so None is as empty as the empty tuple
 assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_6@8093f067: link() takes no project keys as no filter: with none given the argument itself is never read
@@ -691,19 +709,3 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeho
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
-
-# collect.registry._jira, collect.run._tracker_username, config.schema's jira rules:
-# survivors the jira tracker's own gate named (E11), each equivalent:
-assay.collect.registry.x__jira__mutmut_1@91120828: the source's host is carried unread - the panel's links are matched against the candidate's own repository - and a source that names none would read no default either
-assay.collect.registry.x__jira__mutmut_2@2ec648e8: the source's host is carried unread, so an and that reads it only when the host is already spelled changes nothing the adapter sees
-assay.collect.registry.x__jira__mutmut_3@f4a704d6: the source's host is carried unread: whichever default the provider's name yields, the adapter reads none of it
-assay.collect.registry.x__jira__mutmut_7@13d4a093: a client built here carries one credential, so the name keys no second budget of its own limiters
-assay.collect.registry.x__jira__mutmut_13@dd395294: the client the jira tracker is built with holds no token by contract; the argument omitted carries None and the header the adapter builds is Basic either way
-assay.collect.registry.x__jira__mutmut_14@af07250b: a client built here carries one credential, so the name keys no second budget of its own limiters
-assay.collect.registry.x__jira__mutmut_18@eb705b18: the repository is carried unread - the panel's links are matched against the candidate's own repository - so None names nothing the adapter reads
-assay.collect.registry.x__jira__mutmut_25@aac438c1: the source's host is carried unread; None arrives where a string stood and nothing reads it
-assay.collect.run.x__tracker_username__mutmut_7@e8df5da6: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
-assay.collect.run.x__tracker_username__mutmut_9@bcf82eb6: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
-assay.config.schema.x__names_a_site__mutmut_5@adfbe6a7: the forbidden set reads its argument as a set of characters, and XX repeats what the string already carries
-assay.config.schema.x__names_a_site__mutmut_10@8fa75ee8: a space is refused by isspace before the bound is reached: the bound at the space itself is shadowed
-assay.config.schema.x__jira_tracker_rules__mutmut_7@1ca4a2ac: the rules run only for a block the parser built, and a block the parser built is a mapping: the not-a-mapping branch is unreachable
