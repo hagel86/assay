@@ -170,6 +170,36 @@ def test_a_pair_unmatched_for_its_setup_alone_is_not_said_to_have_run_other_task
 
 
 @pytest.mark.parametrize(
+    "reason",
+    [
+        pytest.param(
+            "setup hashes differ: an unrecorded setup command in one,"
+            " an unrecorded setup command in two",
+            id="neither-recorded",
+        ),
+        pytest.param(
+            "setup hashes differ: an unrecorded setup command in one, sha256:b in two",
+            id="one-unrecorded",
+        ),
+        pytest.param(
+            "setup hashes differ: none in one, an unrecorded setup command in two",
+            id="unrecorded-against-none",
+        ),
+    ],
+)
+def test_where_a_run_s_setup_command_is_not_recorded_the_two_are_not_said_to_differ(
+    reason: str,
+) -> None:
+    # Whether the two ran under one setup is not known where a run of them ran a command
+    # whose hash it did not record: said so, and not that they ran under different setups.
+    assert _lines(_pair(unmatched_reason=reason, verdict=UNMATCHED, better=None)) == [
+        _HEAD,
+        f"  verdict: unmatched ({reason})",
+        "  The two arms are not known to have run under the same setup, so they are not ranked.",
+    ]
+
+
+@pytest.mark.parametrize(
     "missing",
     [
         pytest.param(one, id=one)
