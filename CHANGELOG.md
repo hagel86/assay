@@ -60,7 +60,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `setup` block stands in a config's canonical form only where it names a command, so a config
   that names none keeps its hash, and a run made without a setup command is resumed under the
   config it was made with.
-
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
