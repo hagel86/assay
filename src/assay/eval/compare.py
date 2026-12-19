@@ -417,13 +417,13 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
 def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
     """Why two runs' arms cannot be ranked against each other, if they cannot: each field the
     rule needs equal and is not, with what each run holds, the first arm's run first."""
+    if pair_matched(a, b):
+        return None
     if is_human(a) and is_human(b):
         return "two human arms are not ranked against each other"
     if is_human(a) or is_human(b):
-        # The human is given neither the prompt nor the setup, so the two are matched on
-        # the task set alone, and nothing else is read across.
-        if a.task_set_hash == b.task_set_hash:
-            return None
+        # Pairing having failed, the law says the task sets differ: the human is given
+        # neither the prompt nor the setup, so the two are matched on the task set alone.
         return (
             f"task-set hashes differ: {a.task_set_hash} in {a.run_id},"
             f" {b.task_set_hash} in {b.run_id}"

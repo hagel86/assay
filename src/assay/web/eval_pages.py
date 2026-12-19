@@ -1005,9 +1005,11 @@ def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
 
 
 def _pairs(a: EvalRun, b: EvalRun) -> bool:
-    """Whether an arm of ``a``'s run can be compared with an arm of ``b``'s: the rule of
-    ``assay eval compare``, the same task set, the same prompt template and the same setup."""
-    return not any(_differences(a, b))
+    """Whether an arm of ``a``'s run can be compared with an arm of ``b``'s: the pairing
+    law of ``assay eval compare``, the human matched on the task set alone."""
+    from assay.eval.compare import pair_matched
+
+    return pair_matched(a, b)
 
 
 def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
