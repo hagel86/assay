@@ -323,6 +323,30 @@ def test_a_changed_lock_file_installs_again_under_another_key(
 # --- the cheap path failing ----------------------------------------------------------
 
 
+def test_a_mirror_placeholder_in_the_setup_does_not_defeat_the_hit(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The overlay's hit compares the words the install ran with: the ``{mirror}`` a
+    mirror fills into the setup is stored filled, so the second candidate's words
+    match the entry the first made and the overlay runs once for the two."""
+    history.land(1)
+    history.land(2)
+    fake = overlay_fake([OK], committed=[COMMITTED])
+    runner = FakeTestRunner(good(1) + good(2))
+
+    _result, _images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
+        setup=("pip", "install", "--index-url", "{mirror}"),
+        mirror="https://mirror.example.invalid/",
+    )
+
+    assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
+
+
 def test_a_failing_overlay_on_a_recipe_source_rebuilds_and_tries_once_more(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
@@ -733,7 +757,9 @@ def test_two_candidates_with_one_lock_digest_freeze_once(
 
 
 @pytest.mark.parametrize(
-    "how", ["empty", "failing", "over-cap"], ids=["empty", "failing", "over-cap"]
+    "how",
+    ["empty", "failing", "timeout", "over-cap"],
+    ids=["empty", "failing", "timeout", "over-cap"],
 )
 def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
     tmp_path: Path,
@@ -747,6 +773,9 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
         fake = freeze_fake(COMMITTED, frozen="")
     elif how == "failing":
         fake = freeze_fake(COMMITTED, fail=True)
+    elif how == "timeout":
+        fake = freeze_fake(COMMITTED, frozen="partial")
+        fake._start[1] = (124, "partial", "")
     else:
         fake = freeze_fake(COMMITTED, frozen="x" * (5 * 1024 * 1024 + 1))
     runner = FakeTestRunner(good(1))
@@ -767,6 +796,8 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
             "empty": f"assay: source {SOURCE_ID}: the freeze printed nothing;"
             " the environment is recorded without a frozen lock",
             "failing": f"assay: source {SOURCE_ID}: the freeze ended with exit 1;"
+            " the environment is recorded without a frozen lock",
+            "timeout": f"assay: source {SOURCE_ID}: the freeze ended with exit 124;"
             " the environment is recorded without a frozen lock",
             "over-cap": f"assay: source {SOURCE_ID}: the freeze printed more than"
             f" {5 * 1024 * 1024} bytes; the environment is recorded without a frozen lock",
@@ -1025,6 +1056,29 @@ def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
     assert decision.code == "env_install"
     assert "ghp_overlay-tail-secret" not in decision.detail
     assert "***" in decision.detail
+
+
+def test_the_overlay_keys_on_the_mirror(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The overlaid image's key names the mirror the install stood under: a candidate
+    whose run names another prefix installs into an image of its own, and the two
+    records pin images their own prefixes made."""
+    history.land(1)
+    history.land(2)
+    fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2])
+    runner = FakeTestRunner(good(1) + good(2))
+
+    _first, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, mirror="https://one.example.invalid/"
+    )
+    _second, images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, mirror="https://two.example.invalid/"
+    )
+
+    assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
+    assert record_of(catalog, 1).environment.image_digest == COMMITTED
+    assert record_of(catalog, 2).environment.image_digest == COMMITTED2
 
 
 def test_the_entry_of_a_dockerfile_source_keys_on_the_recipe_ref(

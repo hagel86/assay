@@ -163,6 +163,8 @@ def test_a_freeze_of_no_word_is_refused() -> None:
         ("https://Mirror.Example9.invalid/", "looks like a credential"),
         ("https://mir\nror.example.invalid/", "control character"),
         ("https://mirror.example.invalid/\x7f/", "del character"),
+        ("https://ho\u00a0st.example.invalid/", "no-break space"),
+        ("https://ho\u0085st.example.invalid/", "next line"),
     ],
     ids=[
         "scheme",
@@ -175,6 +177,8 @@ def test_a_freeze_of_no_word_is_refused() -> None:
         "credential",
         "control",
         "del",
+        "nbsp",
+        "nel",
     ],
 )
 def test_a_mirror_prefix_that_is_not_one_is_refused(prefix: str, why: str) -> None:
