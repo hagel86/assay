@@ -74,6 +74,11 @@ class HarnessAdapter(ABC):
 
     kind: ClassVar[str]
 
+    # Whether this adapter reads a harness's ``mcp_args``, the words that name the servers'
+    # file on the command: what a harness that names them is to be refused for where it does
+    # not, before any trial.
+    reads_mcp_args: ClassVar[bool] = False
+
     def __init__(self, spec: HarnessSpec) -> None:
         self.spec = spec
 
