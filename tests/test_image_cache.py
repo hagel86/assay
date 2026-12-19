@@ -209,6 +209,8 @@ def test_a_key_with_no_entry_is_absent(tmp_path: Path) -> None:
     [
         b'{"image": "sha256:',  # a torn write: the rename never came
         b"not json at all",
+        b"[" * 100000,  # a deeply nested document: json's own reader gives up
+        b"-" * 100000,  # a long line that is not JSON at all
         b'{"image": "no digest here", "created_at": "x", "how": "built", "command": [],'
         b' "lock_digest": ""}',
         b'{"created_at": "x", "how": "built", "command": [], "lock_digest": ""}',
@@ -229,6 +231,8 @@ def test_a_key_with_no_entry_is_absent(tmp_path: Path) -> None:
     ids=[
         "torn",
         "not-json",
+        "deep",
+        "long-line",
         "no-digest-shape",
         "no-image",
         "unknown-how",
