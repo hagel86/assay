@@ -170,6 +170,7 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
     old.execute("ALTER TABLE eval_runs DROP COLUMN setup_hash")
     old.execute("DROP TABLE statement_edits")
     old.execute("DROP TABLE eval_trial_setup")
+    old.execute("DROP TABLE eval_arm_tools")
     old.execute("PRAGMA user_version = 10")
     old.close()
     with FileCatalog(tmp_path) as cat:
@@ -178,7 +179,7 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
         (row,) = store.trials("run-1")
         assert (row.outcome, row.egress_denied) == ("passed", 2)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 17
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 18
     check.close()
 
 

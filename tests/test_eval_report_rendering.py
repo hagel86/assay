@@ -198,6 +198,7 @@ def test_the_text_of_an_arm_where_all_is_measured_line_by_line() -> None:
         "  crash_adjusted: 50.0%  excluded_rate: 11.1%  mean_wall: 1234.50s",
         "  wall: 11110.50s total  per trial 1234.50s  per passing trial 1000.25s",
         "  setup: not recorded",
+        "  tools: not recorded",
         "  tokens: 9000 total  per trial 1000.0  per passing trial 900.0  (measured)  "
         "token_cap: 100000 enforced",
         "  cost: 0.5000 USD total  per trial 0.0556  per passing trial 0.0800  "
@@ -220,6 +221,7 @@ def test_the_text_of_an_arm_with_nothing_measured_says_so_line_by_line() -> None
         "  crash_adjusted: NA  excluded_rate: 0.0%  mean_wall: NA",
         "  wall: NA total  per trial NA  per passing trial NA",
         "  setup: not recorded",
+        "  tools: not recorded",
         "  tokens: unmeasured  token_cap: none",
         "  cost: unmeasured  (no harness-reported cost in any trial's log)",
         "  outcomes:",
@@ -360,6 +362,7 @@ def test_the_json_of_an_arm_where_all_is_measured_key_by_key() -> None:
                 "setup_trials": 0,
                 "setup_mean_seconds": None,
                 "setup_held": [],
+                "tools": None,
                 "egress_denied": 3,
                 "egress_denials": [
                     {
@@ -428,6 +431,7 @@ def test_the_json_of_an_arm_holds_null_for_each_number_it_has_not() -> None:
         "setup_trials": 0,
         "setup_mean_seconds": None,
         "setup_held": [],
+        "tools": None,
         "egress_denied": 0,
         "egress_denials": [],
         "tiers": [],
@@ -767,6 +771,7 @@ def test_an_arm_report_can_be_read_off_the_json_of_a_run_as_it_is_stored(tmp_pat
         "setup_trials": 0,
         "setup_mean_seconds": None,
         "setup_held": [],
+        "tools": None,
         "egress_denied": 0,
         "egress_denials": [],
         "dropped_tasks": [],

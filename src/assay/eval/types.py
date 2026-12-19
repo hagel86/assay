@@ -171,6 +171,44 @@ class HarnessSpec:
 
 
 @dataclass(frozen=True)
+class McpServer:
+    """An MCP server an arm's harness is given: run by a command of its own, with an
+    environment, or reached at an address, with headers. As any harness takes one."""
+
+    name: str
+    command: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
+    url: str = ""
+    headers: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Hook:
+    """A hook: a command the harness runs when ``event`` comes, for the tools ``matcher``
+    names where it names any. As any harness takes one."""
+
+    event: str
+    command: tuple[str, ...]
+    matcher: str = ""
+
+
+@dataclass(frozen=True)
+class ToolsSpec:
+    """What an arm gives its harness beyond the harness's own command: MCP servers, hooks,
+    and arguments added to the command as they are written."""
+
+    mcp_servers: tuple[McpServer, ...] = ()
+    hooks: tuple[Hook, ...] = ()
+    args: tuple[str, ...] = ()
+
+    @property
+    def named(self) -> bool:
+        """Whether an MCP server or a hook is named: what an adapter has to have a way to
+        give the harness. Arguments alone are every command's to give."""
+        return bool(self.mcp_servers or self.hooks)
+
+
+@dataclass(frozen=True)
 class ArmSpec:
     id: str
     harness: str
@@ -180,6 +218,9 @@ class ArmSpec:
     params: tuple[tuple[str, str], ...] = ()
     timeout: timedelta | None = None
     declared_confound: str | None = None
+    # The MCP servers, the hooks and the extra arguments the arm gives its harness. In the
+    # canonical form and in the arm's fingerprint only where any is named.
+    tools: ToolsSpec = field(default_factory=ToolsSpec, metadata={"where_set": True})
 
 
 @dataclass(frozen=True)
@@ -286,7 +327,7 @@ def arm_fingerprint(config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | No
     harness = config.harness_by_name(arm.harness)
     cred = config.credential_by_name(arm.credential) if arm.credential is not None else None
     effective_timeout = arm.timeout if arm.timeout is not None else config.sandbox.default_timeout
-    payload = {
+    payload: dict[str, Any] = {
         "harness": harness,
         "bundle_digest": bundle_digest,
         "model": arm.model,
@@ -304,6 +345,10 @@ def arm_fingerprint(config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | No
         "timeout": effective_timeout,
         "backend": config.sandbox.backend,
     }
+    if arm.tools.args or arm.tools.named:
+        # Two arms which share a harness and a model and differ in their tools are two
+        # configurations, and are not to read as one.
+        payload["tools"] = arm.tools
     return _sha256_json(payload)
 
 

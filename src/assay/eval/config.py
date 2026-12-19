@@ -137,6 +137,21 @@ def _is_int(v: object) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _a_name(text: str) -> bool:
+    """Whether ``text`` is a plain name, as a placeholder's or a server's is written, and
+    no credential: nothing a known prefix or a mixed case marks; a letter or an underscore,
+    then letters, digits, `_` and `-` in words of at most twenty-four characters joined by
+    dots; and never four digits together. A name is said as written in a message only where
+    it is one: a token pasted where a name belongs is not told from a name by its prefix
+    alone."""
+    return (
+        not looks_like_credential(text)
+        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,23}(\.[A-Za-z_][A-Za-z0-9_-]{0,23})*", text)
+        is not None
+        and re.search(r"\d{4,}", text) is None
+    )
+
+
 def _is_num(v: object) -> TypeGuard[int | float]:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -148,7 +163,10 @@ class _V:
         self.probs: list[str] = []
 
     def err(self, path: str, msg: str) -> None:
-        self.probs.append(f"{path}: {msg}" if path else msg)
+        # A key is the user's to write, and a token may be pasted for one: in the path of a
+        # problem it is said as `str`, and its place is still named.
+        shown = ".".join("str" if looks_like_credential(one) else one for one in path.split("."))
+        self.probs.append(f"{shown}: {msg}" if path else msg)
 
     def mapping(
         self, v: object, path: str, allowed: frozenset[str] | None = None
@@ -216,6 +234,25 @@ class _V:
             self.err(path, "must not be empty")
         return tuple(out)
 
+    def tool_map(self, raw: object, path: str) -> tuple[tuple[str, str], ...]:
+        """A map of a server's strings — its environment, or the headers it is reached with —
+        each name and each value as :meth:`tool` reads one. A value that looks like a credential
+        is refused, as :meth:`str_map` refuses one."""
+        m = self.mapping(raw, path)
+        if m is None:
+            return ()
+        out: list[tuple[str, str]] = []
+        for key, value in sorted(m.items()):
+            named = self.tool(key, f"{path}.{key}")
+            said = self.tool(value, f"{path}.{key}", allow_empty=True)
+            if named is None or said is None:
+                continue
+            if looks_like_credential(said):
+                self.err(f"{path}.{key}", "value looks like a credential")
+                continue
+            out.append((named, said))
+        return tuple(out)
+
     def str_map(
         self, v: object, path: str, *, check_placeholders: bool = False
     ) -> tuple[tuple[str, str], ...]:
@@ -235,6 +272,21 @@ class _V:
             out.append((k, s))
         return tuple(out)
 
+    def words(self, raw: object, path: str, *, to_a_file: bool = False) -> tuple[str, ...]:
+        """A list of words, run as they are written: no credential in it, and no placeholder that
+        nothing fills. With ``to_a_file``, for the command of a server or of a hook, which is
+        written among the trial's inputs before any sandbox is made: it names none of what a
+        sandbox gives after (:meth:`_sandbox_gives`). Empty where none is written or none is
+        left."""
+        words = self.str_list(raw, path)
+        for at, word in enumerate(words):
+            self.placeholders(word, f"{path}[{at}]")
+            if looks_like_credential(word):
+                self.err(f"{path}[{at}]", "value looks like a credential")
+            if to_a_file:
+                self._sandbox_gives(word, f"{path}[{at}]")
+        return words
+
     def placeholders(
         self,
         text: str,
@@ -251,21 +303,55 @@ class _V:
         """
         try:
             self._read_placeholders(text, path, known, parameters)
-        except ValueError:
+        except (ValueError, RecursionError):
             self.err(path, "invalid placeholder syntax")
             return
+
+    def _sandbox_gives(self, text: str, path: str) -> None:
+        """Refuse in ``text`` a placeholder a sandbox gives, the gateway's address and the
+        session's placeholder: written among the trial's inputs before any sandbox is made, it
+        would stand empty there. Read as the harness's command is filled: a format spec or a
+        conversion after the placeholder changes nothing, and a spec of its own may hold
+        placeholders. A text in no form to read is refused as an invalid placeholder syntax
+        by :meth:`placeholders` before this reads it, and nothing more is read of it. A spec
+        is read in its turn and not inside the one before it: the call stack is no measure of
+        how far a text may be nested.
+        """
+        waiting = [text]
+        while waiting:
+            try:
+                read = list(string.Formatter().parse(waiting.pop()))
+            except ValueError:
+                return
+            for _, field, spec, _ in read:
+                if field in ("credential", "base_url"):
+                    self.err(
+                        path,
+                        f"names {{{field}}}, which a sandbox gives after the trial's inputs"
+                        " are written",
+                    )
+                if spec:
+                    waiting.append(spec)
 
     def _read_placeholders(
         self, text: str, path: str, known: frozenset[str], parameters: bool
     ) -> None:
-        # Each item is the literal text, the field, its format spec and its conversion.
-        for _, field, spec, _ in string.Formatter().parse(text):
-            if field is not None and not (
-                field in known or (parameters and _PARAM_FIELD.fullmatch(field))
-            ):
-                self.err(path, f"unknown placeholder {shown('{' + field + '}')}")
-            if spec:
-                self._read_placeholders(spec, path, known, parameters)
+        # Each item is the literal text, the field, its format spec and its conversion. A
+        # spec is a text of its own, read in its turn and not inside the one before it: the
+        # call stack is no measure of how far a text may be nested.
+        waiting = [text]
+        while waiting:
+            for _, field, spec, _ in string.Formatter().parse(waiting.pop()):
+                if field is not None and not (
+                    field in known or (parameters and _PARAM_FIELD.fullmatch(field))
+                ):
+                    # The name is said as written only where it is a plain one: a token
+                    # pasted where a name belongs is not told from a name by its prefix
+                    # alone.
+                    said = repr("{" + field + "}") if _a_name(field) else "str"
+                    self.err(path, f"unknown placeholder {said}")
+                if spec:
+                    waiting.append(spec)
 
     def ref_name(self, v: object, path: str, pattern: re.Pattern[str], label: str) -> str | None:
         s = self.text(v, path)
@@ -275,6 +361,17 @@ class _V:
             self.err(path, f"expected a {label} name, not a value")
             return None
         return s
+
+    def tool(self, text: object, path: str, *, allow_empty: bool = False) -> str | None:
+        """A text of a server's or of a hook's, written among the trial's inputs before any
+        sandbox is made: a string, naming no placeholder that nothing fills and none that a
+        sandbox gives after (:meth:`_sandbox_gives`). Said and kept where it names one, for the
+        rest of the block is read."""
+        said = self.text(text, path, allow_empty=allow_empty)
+        if said is not None:
+            self.placeholders(said, path)
+            self._sandbox_gives(said, path)
+        return said
 
 
 def parse_eval_config(data: object) -> EvalConfig:
@@ -670,6 +767,18 @@ def _parse_stats(v: _V, raw: object) -> StatsSpec:
     )
 
 
+def _is_an_address(url: str) -> bool:
+    """Whether ``url`` is an address in a form to read. One that is not, as with a bracket
+    that is never closed, is refused before anything is read of it."""
+    from urllib.parse import urlsplit
+
+    try:
+        urlsplit(url)
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_replay(v: _V, raw: object) -> ReplaySpec:
     if raw is None:
         return ReplaySpec()
@@ -679,6 +788,28 @@ def _parse_replay(v: _V, raw: object) -> ReplaySpec:
     return ReplaySpec(
         store=v.choice(m.get("store", "all"), "replay.store", ("all", "failures", "none"), "all"),
         max_mb=v.int_min(m.get("max_mb", 20), "replay.max_mb", 1, 20),
+    )
+
+
+def _in_the_address(url: str) -> bool:
+    """Whether ``url`` holds a credential in it: a password in its user information, or a user's
+    name, a value of its query or a word bare in it that looks like one, each read as its
+    percent-encoding decodes; a query is cut by `;` as by `&`, and a colon in a user's name
+    holds a password behind it. An address is kept with the run and written into the sandbox
+    as it is, and is refused where a word holding one is."""
+    from urllib.parse import parse_qsl, unquote, urlsplit
+
+    held = urlsplit(url)
+    # The query's parts as a server that cuts them at a semicolon reads them, as at an
+    # ampersand.
+    bare = [word for part in held.query.split("&") for word in part.split(";")]
+    values = [value for word in bare for _, value in parse_qsl(word)]
+    return (
+        held.password is not None
+        or (held.username is not None and ":" in unquote(held.username))
+        or any(
+            looks_like_credential(unquote(said)) for said in (held.username, *values, *bare) if said
+        )
     )
 
 
@@ -719,6 +850,33 @@ def _parse_setup(v: _V, raw: object) -> tuple[Any, ...]:
                 source_id=source_id,
                 command=command,
                 timeout=v.dur(said.get("timeout", "10m"), f"{path}.timeout", SETUP_TIMEOUT),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_hooks(v: _V, raw: object, path: str) -> tuple[Any, ...]:
+    """The hooks of an arm's tools: each a command run when its event comes, for the tool its
+    matcher names where it names any."""
+    from assay.eval.types import Hook
+
+    if not isinstance(raw, list):
+        v.err(path, "expected a list")
+        return ()
+    out: list[Any] = []
+    for at, item in enumerate(raw):
+        where = f"{path}[{at}]"
+        hm = v.mapping(item, where, frozenset({"event", "matcher", "command"}))
+        if hm is None:
+            continue
+        command = v.words(hm.get("command", []), f"{where}.command", to_a_file=True)
+        if not command:
+            v.err(f"{where}.command", "must not be empty")
+        out.append(
+            Hook(
+                event=v.text(hm.get("event"), f"{where}.event") or "",
+                command=command,
+                matcher=v.tool(hm.get("matcher", ""), f"{where}.matcher", allow_empty=True) or "",
             )
         )
     return tuple(out)
@@ -765,6 +923,55 @@ def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
     return tuple(out)
 
 
+def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
+    """The MCP servers of an arm's tools: each run by a command of its own or reached at a
+    url, and never both; no two of one name, for the harness tells them apart by it."""
+    from assay.eval.types import McpServer
+
+    if not isinstance(raw, list):
+        v.err(path, "expected a list")
+        return ()
+    out: list[Any] = []
+    named: set[str] = set()
+    for at, item in enumerate(raw):
+        where = f"{path}[{at}]"
+        sm = v.mapping(item, where, frozenset({"name", "command", "env", "url", "headers"}))
+        if sm is None:
+            continue
+        name = v.text(sm.get("name"), f"{where}.name") or ""
+        if name in named:
+            # The name is said as written only where it is a plain one.
+            said = name if _a_name(name) else "str"
+            v.err(f"{where}.name", f"two servers are named {said}")
+        named.add(name)
+        command = v.words(sm.get("command", []), f"{where}.command", to_a_file=True)
+        url = v.tool(sm.get("url", ""), f"{where}.url", allow_empty=True) or ""
+        if url and not _is_an_address(url):
+            # Nothing is read of an address in no form to read: not its scheme, nor a credential.
+            v.err(f"{where}.url", "expected an address")
+            url = ""
+        if url and not url.startswith(("http://", "https://")):
+            v.err(f"{where}.url", "expected an http:// or https:// URL")
+        if _in_the_address(url):
+            v.err(f"{where}.url", "looks like it holds a credential")
+        if command and url:
+            v.err(where, "a server is run by a command or reached at a url, not both")
+        elif not command and not url:
+            v.err(
+                where, "a server is run by a command or reached at a url, and this one is neither"
+            )
+        out.append(
+            McpServer(
+                name=name,
+                command=command,
+                env=v.tool_map(sm.get("env", {}), f"{where}.env"),
+                url=url,
+                headers=v.tool_map(sm.get("headers", {}), f"{where}.headers"),
+            )
+        )
+    return tuple(out)
+
+
 def _parse_arms(
     v: _V, raw: object, harness_names: set[str], cred_names: set[str]
 ) -> tuple[ArmSpec, ...]:
@@ -781,6 +988,7 @@ def _parse_arms(
             "params",
             "timeout",
             "declared_confound",
+            "tools",
         }
     )
     seen: set[str] = set()
@@ -833,6 +1041,24 @@ def _parse_arms(
                 params=v.str_map(am.get("params", {}), f"{p}.params"),
                 timeout=timeout,
                 declared_confound=confound,
+                tools=_parse_tools(v, am.get("tools"), f"{p}.tools"),
             )
         )
     return tuple(out)
+
+
+def _parse_tools(v: _V, raw: object, path: str) -> Any:
+    """An arm's tools: its MCP servers, its hooks and the arguments added to its command. The
+    types are imported here and not at the module's head, as `_parse_setup`'s are."""
+    from assay.eval.types import ToolsSpec
+
+    if raw is None:
+        return ToolsSpec()
+    m = v.mapping(raw, path, frozenset({"mcp_servers", "hooks", "args"}))
+    if m is None:
+        return ToolsSpec()
+    return ToolsSpec(
+        mcp_servers=_parse_servers(v, m.get("mcp_servers", []), f"{path}.mcp_servers"),
+        hooks=_parse_hooks(v, m.get("hooks", []), f"{path}.hooks"),
+        args=v.words(m.get("args", []), f"{path}.args"),
+    )

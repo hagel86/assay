@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -28,6 +28,7 @@ from assay.eval.adapters.base import (
     Usage,
 )
 from assay.eval.adapters.cli_adapter import CliAdapter
+from assay.eval.types import ToolsSpec
 from assay.types import EventKind
 
 # The characters of one tool's input or output that a transcript keeps. The rest is left out and
@@ -70,6 +71,62 @@ class ClaudeCodeAdapter(CliAdapter):
         if _VERBOSE not in argv:
             argv.append(_VERBOSE)
         return replace(invocation, argv=tuple(argv))
+
+    def refused_tools(self) -> str | None:
+        """Claude Code takes MCP servers and hooks: this adapter has a way to give it both."""
+        return None
+
+    def given_tools(
+        self, tools: ToolsSpec, render: Callable[[str], str], input_dir: str
+    ) -> tuple[tuple[str, ...], Mapping[str, bytes]]:
+        """The servers and the hooks as Claude Code takes them: the servers in a config file
+        the command names with ``--mcp-config``, and ``--strict-mcp-config`` with it so that
+        Claude Code loads these alone and none it would otherwise read; the hooks in a
+        settings file the command names with ``--settings``. Each file is written among the
+        trial's inputs, and made only where the arm names a server or a hook."""
+        from shlex import join
+
+        def line(words: Sequence[str]) -> str:
+            # A hook runs as one command line, in a shell: its words are quoted as the shell
+            # reads them.
+            return join([render(word) for word in words])
+
+        argv = (
+            ["--mcp-config", f"{input_dir}/assay-mcp.json", "--strict-mcp-config"]
+            if tools.mcp_servers
+            else []
+        )
+        files: dict[str, bytes] = {}
+        if tools.mcp_servers:
+            servers: dict[str, dict[str, Any]] = {}
+            for server in tools.mcp_servers:
+                if server.url:
+                    reached: dict[str, Any] = {"type": "http", "url": render(server.url)}
+                    if server.headers:
+                        reached["headers"] = {render(k): render(v) for k, v in server.headers}
+                    servers[server.name] = reached
+                else:
+                    run: dict[str, Any] = {
+                        "command": render(server.command[0]),
+                        "args": [render(word) for word in server.command[1:]],
+                    }
+                    if server.env:
+                        run["env"] = {render(k): render(v) for k, v in server.env}
+                    servers[server.name] = run
+            files["assay-mcp.json"] = json.dumps({"mcpServers": servers}).encode("utf-8")
+        if tools.hooks:
+            # Each event's hooks in the order the arm names them; a hook's command is one line.
+            events: dict[str, list[dict[str, Any]]] = {}
+            for hook in tools.hooks:
+                one: dict[str, Any] = {
+                    "hooks": [{"type": "command", "command": line(hook.command)}]
+                }
+                if hook.matcher:
+                    one = {"matcher": render(hook.matcher), **one}
+                events.setdefault(hook.event, []).append(one)
+            files["assay-settings.json"] = json.dumps({"hooks": events}).encode("utf-8")
+            argv += ["--settings", f"{input_dir}/assay-settings.json"]
+        return tuple(argv), files
 
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
         _ = ctx

@@ -394,5 +394,5 @@ def test_the_readme_example_is_a_config_that_loads() -> None:
         path = Path(tmp) / "assay-eval.yaml"
         path.write_text(example, encoding="utf-8")
         config = load_eval_config(path)
-    assert [arm.id for arm in config.arms] == ["cc-sonnet", "cc-opus"]
+    assert [arm.id for arm in config.arms] == ["cc-sonnet", "cc-opus", "cc-sonnet-memory"]
     assert config.budget.max_tokens == 20_000_000

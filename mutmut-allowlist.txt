@@ -530,6 +530,13 @@ assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_14@f3b89449: SQLite reads a
 assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_15@f7831a75: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_17@1fc94523: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_18@f3f3ef4b: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_12@813215b5: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_25@b0386602: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_26@d376559f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_11@67da5083: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_12@39936a43: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_13@21c7c28c: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_28@d72f8b65: SQLite reads a keyword or a table's name whatever its case
 
 # eval.gateway: a header's name is case-insensitive as http.server reads it, and a request
 # that sends no Authorization is refused whatever text stands in for it
@@ -596,18 +603,22 @@ assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁreport__mutmut_1@9a525c22: ctx is bound to a name nothing reads, as the CLI adapter's report binds it; what it is bound to cannot be told
 assay.eval.adapters.claude_code.x__objects__mutmut_3@779d1eca: whole is read only by whether it is a dict, and "" is as little one as None
 assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only by whether it is a dict once a line failed to parse, and "" is as little one as None
+assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_50@a4a7061f: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
+assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_79@b3bd71f4: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
 assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
 # eval.types: two defaults written out
 assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
+assay.eval.types.x_arm_fingerprint__mutmut_54@852f9d86: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
+assay.eval.types.x_arm_fingerprint__mutmut_55@3b4612f9: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 # eval.run: what a run answers on each way out
 assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
-assay.eval.run.x_run_eval__mutmut_465@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
-assay.eval.run.x_run_eval__mutmut_601@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_602@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_603@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_702@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
+assay.eval.run.x_run_eval__mutmut_475@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.run.x_run_eval__mutmut_616@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_617@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_618@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_717@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
@@ -626,8 +637,28 @@ assay.eval.config.x_parse_eval_config__mutmut_87@a4636aeb: read only where the v
 assay.eval.config.x_parse_eval_config__mutmut_92@1150d0bc: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x_parse_eval_config__mutmut_107@9c520f9f: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_setup__mutmut_83@cf6eb866: read only where the time was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_arms__mutmut_134@1c682e05: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_arms__mutmut_140@5fbaf30c: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_arms__mutmut_147@1cd8dcdb: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_arms__mutmut_54@b073a45a: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_arms__mutmut_79@3436f972: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_arms__mutmut_96@5cd921b5: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_hooks__mutmut_63@96930870: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_servers__mutmut_41@3482b73c: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.xǁ_Vǁerr__mutmut_13@f4dbddcd: the root's path is read by no problem: a document that is no mapping there is refused in words of its own before any problem is read
 
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x__open_again__mutmut_12@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
+
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_80@aeb3dd7a: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
+
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_11@606c2539: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_13@b3d87b46: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeholder of 'XXXX' exempts only the word 'XXXX', which looks as little like a credential as anything
+
+assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is

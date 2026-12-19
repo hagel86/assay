@@ -277,6 +277,16 @@ harnesses:
 arms:
   - {id: cc-sonnet, harness: claude_code, model: sonnet-x, credential: claude-subscription}
   - {id: cc-opus,   harness: claude_code, model: opus-y,   credential: claude-subscription}
+  - id: cc-sonnet-memory        # the same harness and model, with a server and a hook
+    harness: claude_code
+    model: sonnet-x
+    credential: claude-subscription
+    tools:
+      mcp_servers:
+        - {name: memory, command: [node, "{bundle_dir}/memory/index.js"], env: {MEMORY_DIR: "{workdir}/.memory"}}
+      hooks:
+        - {event: PreToolUse, matcher: Write, command: [python3, "{bundle_dir}/hooks/log.py"]}
+      args: [--disallowedTools, WebFetch]   # added to the command as written
 credentials:
   claude-subscription:
     env_var: CLAUDE_CODE_OAUTH_TOKEN   # the name the agent reads. It holds a placeholder.
@@ -356,6 +366,19 @@ as `setup_failed`, saying that the command ran and its tree could not be brought
 source with no command runs its trials as it always did
 ([docs/SPEC.md](docs/SPEC.md), section 4.10). A run records a hash of the setup its
 trials ran, and `assay eval compare` does not rank arms of two runs whose setup differs.
+
+**An arm's own MCP servers and hooks.** `tools` under an arm names the MCP servers its harness
+is given, the hooks it runs, and arguments added to its command, so two arms with the same
+harness and model can differ in these alone. A server is run by a command of its own
+(`command`, `env`) or reached at an address (`url`, `headers`). The config describes them as
+any harness takes them; the harness's adapter translates them — `claude_code` passes the
+servers with `--mcp-config` and the hooks with `--settings` — and an adapter with no way to
+pass them, or to give the arguments, refuses the arm before the run starts. A server's and a
+hook's texts are written before the sandbox is made, so they name neither `{credential}` nor
+`{base_url}`; an argument may. A server reached at an address is reached only where the
+sandbox can reach it — on Docker, nowhere but through the gateway in front of the
+credential's hosts.
+`assay eval report` says what each arm named.
 
 Trials run `max_parallel` at once. A number written in the config is that number, any integer
 of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
