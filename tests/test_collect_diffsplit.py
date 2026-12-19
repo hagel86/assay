@@ -403,10 +403,12 @@ MARKERS = [
     # a test declared by name: an identifier that is test_..., testX... (a capital after
     # test) or TestX... (a capital after Test), followed by `(`
     ("def test_x():", True),
+    ("test_x();", True),
     ("    def test_x():", True),
     ("func TestX(t *testing.T) {", True),
     ("void testLogin() {", True),
     ("fun testLogin() {", True),
+    ("if (a) { test_x(b); f(c) }", True),
     # a bare call of test( or describe( at the start of a statement: the line's first
     # word, or the first word after `;`, `{` or `}`
     ("test('adds', () => {", True),
@@ -442,7 +444,9 @@ MARKERS = [
     ("contest = load('contest/a.py')", False),
     ("self.test()", False),
     ("self.test_x()", False),
+    (".test_x()", False),
     ("xtest('a')", False),
+    ("Xtest('a')", False),
     ("it('runs', () => {})", False),
     ("if it():", False),
     ("assert x == y", False),
