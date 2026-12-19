@@ -224,7 +224,7 @@ With `--eval-config FILE` the app also serves the eval runs of that config's cat
 - **Eval runs** (`/eval/`) is headed "Runs" and lists every run with when it was made (UTC), its status, its arms as links into a comparison, how many trials it holds and how far they got; it leads on to comparing arms, to the trends of a cohort and to planning a run.
 - **A run** (`/eval/run/{id}`) holds what `assay eval report --json` prints, with the same numbers laid out: a chart of each arm's pass rate with its table, and the trials — each shown with the statement it ran against and flagged when the statement was edited since — filtered by arm and by outcome, at most two hundred rows with a link to the rest. Where the token cap cut off some of an arm's trials, its tokens and its cost say how many and that the totals are lower bounds. The report's own JSON stands at the end, folded away.
 - **A trial** (`/eval/run/{id}/trial/{arm}/{task}/{epoch}`) shows its facts and flags, the statement it ran against, its patch, its grade log, its agent log and its transcript.
-- **Compare arms** (`/eval/compare`) compares any arms, of one run or of two, over the tasks and prompt they share: each arm's pass rate and interval, each pair's verdict, and for a chosen pair the tasks they disagree on; then the time, the tokens, the cost and the tool calls of each arm per trial, and cost against pass rate. An arm that cannot be measured says why, nothing a run did not keep is read as zero, and an arm whose trials the token cap cut off is marked with how many. The comparison's own JSON stands at the end, folded away.
+- **Compare arms** (`/eval/compare`) compares any arms, of one run or of two, over the tasks and prompt they share: each arm's pass rate and interval, each pair's verdict, and for a chosen pair the tasks they disagree on; then the time, the tokens, the cost and the tool calls of each arm per trial, and cost against pass rate. An arm that cannot be measured says why — and so does a Wilson interval that is not defined —, nothing a run did not keep is read as zero, and an arm whose trials the token cap cut off is marked with how many. The comparison's own JSON stands at the end, folded away.
 - **Trends** (`/eval/trends`) follows one cohort run after run, by model or by harness: a point for each run's pass rate with its interval, hollow where the run is not finished or its result is unreliable, marked where the token cap cut off some of its arm's trials, and a series cut where the harness version, the run's budget or its epochs changed. A series is drawn in the colour of its key — its model, or its harness as the page is read — with the shape that goes with it.
 - **Plan a run** (`/eval/plan`) says what the loaded config would run — its tasks, epochs, trials, budget caps and arms — and the smallest gap of pass rate that many tasks could tell, with the command that would run it.
 
@@ -315,6 +315,12 @@ when the two runs selected the same tasks and used the same prompt template. A p
 runs differ is reported as unmatched, naming each field that differs with what each run
 holds, and no statistic is taken of it. An id that names no run or no arm, or is written some
 other way than `RUN:ARM`, is refused with the runs and the arms there are.
+
+`assay eval report` gives an arm two intervals over its tasks. The Wilson one stands only where
+every task of it scores 0 or 1, since Wilson counts passes out of tasks that are each one yes or
+one no; a task that scores between — one whose epochs split — an arm with no finished trial and
+an arm with no valid trial have none. The report prints no Wilson interval for such an arm, and
+the compare page's table says not defined in the cell and, under the table, which of these it is.
 
 Each trial runs in a container of its own. An arm with no credential gets no network at
 all. An arm with one reaches its model API through a gateway that holds the real token and

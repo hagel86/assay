@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import OTHER
@@ -21,13 +23,16 @@ from assay.eval.config import load_eval_config
 from assay.eval.metrics import (
     Called,
     Counted,
+    Side,
     Timed,
     called,
+    split_tasks,
     timed,
     tokens,
     tool_calls,
     unmeasured_by,
 )
+from assay.eval.stats import task_scores
 from assay.eval.store import EvalArm, EvalStore, EvalTrial
 from assay.eval.types import EvalConfig, canonical_json
 from assay.types import Outcome
@@ -476,3 +481,66 @@ def test_the_adapter_is_read_off_the_config_a_run_stores_as_it_stores_it(
     assert unmeasured_by(said, arm, off_hand) is None  # still the emitting one, by its own name
     scripted = EvalArm(RUN, "a", "h", "scripted", "1.0", None, None, "m", "{}")
     assert unmeasured_by(said, scripted, off_hand) == "the cli adapter emits no events"
+
+
+# --- a task that scores between 0 and 1 ---------------------------------------------------------
+
+
+def _of(trial: str, task: str, epoch: int, outcome: str | None, status: str = "done") -> EvalTrial:
+    """A trial of arm ``a``: its id, its task, its epoch, how it ended and its status."""
+    return EvalTrial(trial, "r", "a", task, epoch, status, outcome)
+
+
+def test_split_tasks_give_each_task_that_scores_between_0_and_1_as_its_report_scores_it() -> None:
+    """The tasks of an arm's trials whose score is neither 0 nor 1 — some of their valid trials
+    passed and some failed — each with its passes over its valid trials, as a report scores a
+    task: a finished trial that is not excluded is a valid one. A task every valid trial of
+    which passed or failed alike is not among them, nor one with no valid trial."""
+    trials = [
+        _of("t1", "x", 0, "passed"),
+        _of("t2", "x", 1, "passed"),
+        _of("t3", "x", 2, "failed_tests"),  # two of three
+        _of("t4", "y", 0, "passed"),
+        _of("t5", "y", 1, "passed"),  # every one
+        _of("t6", "z", 0, "failed_tests"),  # none
+        _of("t7", "w", 0, "infra_error"),
+        _of("t8", "w", 1, "grader_error"),  # no valid trial
+        _of("t9", "v", 0, "passed"),
+        _of("t10", "v", 1, None, status="running"),  # one valid trial, passed
+    ]
+
+    assert split_tasks(trials) == {"x": Side(2, 3)}
+    assert split_tasks([]) == {}
+
+
+@settings(max_examples=200)
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from("xyz"),
+            st.integers(0, 2),
+            st.sampled_from([None, *(one.value for one in Outcome)]),
+            st.sampled_from(["done", "running", "pending"]),
+        ),
+        max_size=14,
+    )
+)
+def test_wilson_is_defined_exactly_where_no_task_is_split(
+    trials: list[tuple[str, int, str | None, str]],
+) -> None:
+    """A law apart from the code, between what a page reads and what a report goes by: a
+    report gives an arm a Wilson interval where every task of it scores 0 or 1, and the tasks
+    ``split_tasks`` gives are exactly those that score between — so wherever the report has no
+    interval for an arm with a task, there is a task here to name. Kills the mutants of
+    ``split_tasks`` that take a trial the report leaves out, an excluded or an unfinished one,
+    and that which leaves out a task the report's own rule splits."""
+    stored = [
+        _of(f"t{number}", task, epoch, outcome, status)
+        for number, (task, epoch, outcome, status) in enumerate(trials)
+    ]
+
+    scores = task_scores(stored)
+
+    assert bool(split_tasks(stored)) == any(one not in (0.0, 1.0) for one in scores.values())
+    for task, side in split_tasks(stored).items():
+        assert scores[task] == side.score

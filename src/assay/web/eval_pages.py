@@ -37,6 +37,7 @@ from assay.eval.metrics import (
     cohorts,
     cut_off,
     cut_off_mark,
+    split_tasks,
     task_flips,
     timed,
     tokens,
@@ -242,7 +243,7 @@ _RATES += """<th scope="col">{paired}</th><th scope="col">Mark</th></tr></thead>
 </tbody>
 </table>
 </div>
-"""
+{note}"""
 _CHART_ROW = (
     '<tr><th scope="row">{arm}</th><td>{model}</td><td>{harness}</td>'
     '<td class="num">{own}</td><td class="num">{ci}</td><td class="num">{wilson}</td>'
@@ -358,6 +359,10 @@ _NOT_CHARTED = (
 )
 _NOT_OF_PAIR = "not of the pair"
 _NO_FINISHED = "no finished trials"
+# under the table of arms, where an arm charted has no Wilson interval: the rule it goes by and
+# why, for each arm that has none
+_WILSON_RULE = "Wilson CI counts passes out of tasks that are each one yes or one no"
+_WILSON_NOTE = '<p class="note">{said}</p>\n'
 _LOWER_BOUNDS = "; totals are lower bounds"  # said with how many of an arm's trials the cap cut off
 _OTHER_COHORT = "not charted: other cohort"
 # --- trends --------------------------------------------------------------------------------------
@@ -1023,7 +1028,47 @@ def _pass_rates(
             f" in both {pair[0]} and {pair[1]}"
         ),
         rows=rows,
+        note=_wilson_note(t, store, said, charted),
     )
+
+
+def _wilson_note(
+    t: Pen,
+    store: EvalStore,
+    said: Mapping[tuple[str, str], ArmReport],
+    charted: Sequence[Member],
+) -> str:
+    """The note under the table of arms, where an arm charted has no Wilson interval: the rule
+    such an interval goes by, and for each arm that has none why it has none. Nothing where
+    every arm charted has one."""
+    why: list[str] = []
+    for member in charted:
+        if (one := said.get(_key(member))) is not None and one.wilson_ci is not None:
+            continue
+        trials = store.trials(member.run.run_id, arm_id=member.arm.arm_id)
+        why.append(f"{member.ref}: {_wilson_why(one, split_tasks(trials))}")
+    if not why:
+        return ""
+    told = f"{_WILSON_RULE}, so it is not defined for {'; '.join(why)}."
+    return _WILSON_NOTE.format(said=t(told))
+
+
+def _wilson_why(one: ArmReport | None, split: Mapping[str, Side]) -> str:
+    """Why an arm charted has no Wilson interval: no trial of it finished — its run finished
+    none, or its own did not while its run's report stands over its other arms —, it has no
+    valid trial, or one of its tasks scores between 0 and 1 — the first of them as task ids
+    are sorted, by its passes over its valid trials. Where none can be found, though the
+    report gives it no interval, that is said of none in particular: a guard, for none of the
+    store's writes can bring that about, and a read-only page must not answer 500 on it."""
+    if one is None or one.finished_trials == 0:
+        return "no finished trial"
+    if one.pass_at_1 is None:
+        return "no valid trial"
+    first = min(split.items(), default=None)
+    # None of the store's writes can leave this so; a read-only page does not answer 500
+    if first is None:
+        return "a task of it scores between 0 and 1"
+    return f"one of its tasks scores {first[1].passed} of {first[1].valid}"
 
 
 def _arm_named(member: Member, charted: Sequence[Member]) -> str:
