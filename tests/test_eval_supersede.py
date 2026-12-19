@@ -305,6 +305,17 @@ def test_a_reason_holding_a_tab_is_refused(tmp_path: Path) -> None:
     assert after is not None and after.superseded is False
 
 
+def test_a_reason_holding_the_delete_character_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="one line"):
+        store.supersede("run-1", reason="first\x7fsecond")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
 def test_a_by_pasted_credential_is_not_echoed(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, "run-1", "run-2")
     store = _open(cat_dir)
