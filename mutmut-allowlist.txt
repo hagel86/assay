@@ -627,5 +627,5 @@ assay.eval.config.x_parse_eval_config__mutmut_92@1150d0bc: read only where the v
 assay.eval.config.x_parse_eval_config__mutmut_107@9c520f9f: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_setup__mutmut_83@cf6eb866: read only where the time was refused, and a refusal raises before the config is made
 
-assay.eval.setup.x_execute_trial__mutmut_68@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
-assay.eval.setup.x_execute_trial__mutmut_84@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
