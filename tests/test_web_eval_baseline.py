@@ -515,12 +515,15 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
     ]
     baseline = _baseline_id(tmp_path)
     theirs = rich_site.get(f"/eval/run/{baseline}").text
-    for tier, rate in (
-        ("15_min_1_h", "100.0%"),
-        ("1_h_4_h", "100.0%"),
-        ("under_15_min", "100.0%"),
-    ):
-        assert f'<tr><th scope="row">{tier}</th><td class="num">{rate}</td></tr>' in theirs
+    at = theirs.index('<table><thead><tr><th scope="col">Tier</th>')
+    said = theirs[at : theirs.index("</table>", at) + len("</table>")]
+    assert said == (
+        '<table><thead><tr><th scope="col">Tier</th><th scope="col">Pass@1</th></tr></thead>\n'
+        '<tr><th scope="row">15_min_1_h</th><td class="num">100.0%</td></tr>\n'
+        '<tr><th scope="row">1_h_4_h</th><td class="num">100.0%</td></tr>\n'
+        '<tr><th scope="row">under_15_min</th><td class="num">100.0%</td></tr>\n'
+        "</table>"
+    )
 
 
 def test_a_run_without_a_baseline_names_no_human(
@@ -544,4 +547,4 @@ def test_a_baseline_recorded_by_nobody_says_so(
     for site_result in _serve(tmp_path, monkeypatch, by=None):
         baseline = _baseline_id(tmp_path)
         page = site_result.get(f"/eval/run/{baseline}").text
-        assert "nobody recorded" in page
+        assert "<dt>Recorded by</dt><dd>nobody recorded</dd>" in page
