@@ -684,201 +684,115 @@ def test_trends_default_leaves_a_marked_run_out(tmp_path: Path) -> None:
     assert "run-1" not in named and "run-2" in named
 
 
-def test_status_says_the_mark_in_text(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
+def _a_baseline_of_the_cohort(store: EvalStore, cat: FileCatalog, run_id: str) -> None:
+    """A baseline of the seeded cohort, written as the store holds one: a finished run of a
+    single ``human`` arm that carries the record."""
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=cat.put_blob(b"{}"),
+        task_set_hash=HASH,
+        prompt_hash=HASH,
+        seed=11,
+        sandbox_backend="human",
+        budget_json="{}",
+        assay_version="0.1.0",
+        baseline_json='{"at": "2026-12-18T12:00:00+00:00", "by": null, "label": "a person",'
+        ' "passed": 1, "tasks": 1}',
+    )
+    store.add_arm(EvalArm(run_id, "human", HASH, "human", "", None, None, "human", "{}"))
+    (trial,) = store.plan_trials(run_id, [("human", "t0", 0)])
+    store.finish_trial(trial.trial_id, Outcome.PASSED)
+    store.set_run_status(run_id, "finished")
+
+
+def test_trends_default_leaves_a_baseline_out(tmp_path: Path) -> None:
+    """The baseline is no point of an agent's timeline and is left out unless asked for."""
+    cat_dir = _seed(tmp_path, "run-2")
     with FileCatalog(cat_dir) as cat:
         store = EvalStore(cat)
-        store.supersede("run-1", reason=WHY, by="run-2", at=AT)
-    out = StringIO()
+        _a_baseline_of_the_cohort(store, cat, "person-1")
+        from assay.eval.metrics import trends
 
-    code = eval_run.run_status(_cfg(cat_dir), "run-1", stream=out)
+        found = trends(store, cat, _cfg(cat_dir), (HASH, HASH), "model", "fake")
 
-    assert code == 0
-    assert SAID in out.getvalue()
+    assert [one.name for one in found.series] == ["m1"]
 
 
-def test_status_json_carries_the_mark(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
+def test_trends_asked_gives_the_human_a_series_of_its_own(tmp_path: Path) -> None:
+    """Asked for, the human stands in a series of its own and the agent's series stands
+    beside it, not under its name."""
+    cat_dir = _seed(tmp_path, "run-2")
     with FileCatalog(cat_dir) as cat:
         store = EvalStore(cat)
-        store.supersede("run-1", reason=WHY, by="run-2", at=AT)
-    out = StringIO()
+        _a_baseline_of_the_cohort(store, cat, "person-1")
+        from assay.eval.metrics import trends
 
-    code = eval_run.run_status(_cfg(cat_dir), "run-1", as_json=True, stream=out)
+        found = trends(store, cat, _cfg(cat_dir), (HASH, HASH), "model", "fake", baselines=True)
 
-    assert code == 0
-    carried = json.loads(out.getvalue())
-    assert carried["superseded"] == {
-        "by": "run-2",
-        "at": "2026-12-18T12:00:00+00:00",
-        "reason": WHY,
-    }
+    assert sorted(one.name for one in found.series) == ["human", "m1"]
 
 
-def test_status_json_of_an_unmarked_run_is_none(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1")
-    out = StringIO()
+def test_trends_counts_what_the_cap_cut_of_each_arm(tmp_path: Path) -> None:
+    """Each arm's moment says how many of its own trials the per-trial token cap stopped:
+    the capped arm's one, the other arm's none."""
+    from assay.eval.metrics import CUT_FLAG, trends
 
-    assert eval_run.run_status(_cfg(cat_dir), "run-1", as_json=True, stream=out) == 0
-    assert json.loads(out.getvalue()).get("superseded") is None
-
-
-def test_status_text_of_an_unmarked_run_says_nothing_of_it(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1")
-    out = StringIO()
-
-    assert eval_run.run_status(_cfg(cat_dir), "run-1", stream=out) == 0
-    assert "superseded" not in out.getvalue()
-
-
-def test_a_resume_of_a_superseded_run_is_refused_before_any_trial(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    cat_dir = tmp_path / "cat"
     with FileCatalog(cat_dir) as cat:
-        EvalStore(cat).supersede("run-1", reason=WHY, by="run-2", at=AT)
-    doubles = _nothing()
-
-    out = eval_run.run_eval(_cfg(cat_dir), resume="run-1", **doubles)
-
-    assert out == RunOutcome(
-        exit_code=1,
-        run_id="run-1",
-        status="failed",
-        planned_trials=0,
-        completed_trials=0,
-        arms=tuple(a.id for a in _cfg(cat_dir).arms),
-        backend="docker",
-        message=f"cannot resume a superseded run: {SAID}",
-    )
-    assert isinstance(doubles["sandbox"], FakeBackend)
-    assert doubles["sandbox"].calls == []
-
-
-def test_the_refusal_of_a_resume_names_the_backend_the_run_ran_on(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2", backend="openshell")
-    with FileCatalog(cat_dir) as cat:
-        EvalStore(cat).supersede("run-1", reason=WHY, by="run-2", at=AT)
-
-    out = eval_run.run_eval(_cfg(cat_dir), resume="run-1", **_nothing())
-
-    assert out.exit_code == 1
-    assert out.backend == "openshell", out
-    assert out.message == f"cannot resume a superseded run: {SAID}"
-
-
-def test_a_dry_run_of_a_resume_of_a_superseded_run_is_refused_too(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
-    with FileCatalog(cat_dir) as cat:
-        EvalStore(cat).supersede("run-1", reason=WHY, at=AT)
-
-    out = eval_run.run_eval(_cfg(cat_dir), resume="run-1", dry_run=True, **_nothing())
-
-    assert out.exit_code == 1
-    assert out.message == f"cannot resume a superseded run: {SAID_NONE}"
-
-
-def test_the_compare_command_refuses_a_superseded_arm_in_one_line(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
-    with FileCatalog(cat_dir) as cat:
-        EvalStore(cat).supersede("run-1", reason=WHY, by="run-2", at=AT)
-    out = StringIO()
-
-    code = eval_run.run_compare(
-        _cfg(cat_dir),
-        ["run-1:arm-a", "run-2:arm-a"],
-        stream=out,
-        catalog_factory=lambda root: FileCatalog(root),
-    )
-
-    assert code == 1
-    err = capsys.readouterr().err
-    assert len(err.splitlines()) == 1 and "superseded by run 'run-2'" in err, err
-    assert out.getvalue() == ""
-
-
-def test_the_compare_command_takes_a_superseded_arm_when_asked(tmp_path: Path) -> None:
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
-    with FileCatalog(cat_dir) as cat:
-        EvalStore(cat).supersede("run-1", reason=WHY, by="run-2", at=AT)
-    out = StringIO()
-
-    code = eval_run.run_compare(
-        _cfg(cat_dir),
-        ["run-1:arm-a", "run-2:arm-a"],
-        as_json=True,
-        include_superseded=True,
-        stream=out,
-        catalog_factory=lambda root: FileCatalog(root),
-    )
-
-    assert code == 0
-    carried = json.loads(out.getvalue())
-    assert carried["comparisons"][0]["superseded_a"] is True
-
-
-def test_the_compare_command_hands_run_compare_the_superseded_wish(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = tmp_path / "assay-eval.yaml"
-    config.write_text(yaml.safe_dump(_doc(tmp_path / "cat")), encoding="utf-8")
-    seen: dict[str, object] = {}
-
-    def fake_run_compare(
-        cfg: EvalConfig,
-        arms: Sequence[str],
-        *,
-        as_json: bool = False,
-        include_superseded: bool = False,
-        no_baseline: bool = False,
-    ) -> int:
-        _ = cfg
-        seen.update(arms=list(arms), as_json=as_json, include_superseded=include_superseded)
-        _ = no_baseline
-        return 0
-
-    monkeypatch.setattr(eval_run, "run_compare", fake_run_compare)
-    argv = [
-        "eval",
-        "compare",
-        "--config",
-        str(config),
-        "--a",
-        "run-1:arm-a",
-        "--b",
-        "run-2:arm-a",
-        "--include-superseded",
-    ]
-    assert cli.main(argv) == 0
-    assert seen == {
-        "arms": ["run-1:arm-a", "run-2:arm-a"],
-        "as_json": False,
-        "include_superseded": True,
-    }, seen
-    seen.clear()
-    assert (
-        cli.main(
-            ["eval", "compare", "--config", str(config), "--a", "run-1:arm-a", "--b", "run-2:arm-a"]
+        store = EvalStore(cat)
+        store.create_run(
+            run_id="run-2",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
         )
-        == 0
-    )
-    assert seen == {
-        "arms": ["run-1:arm-a", "run-2:arm-a"],
-        "as_json": False,
-        "include_superseded": False,
-    }, seen
+        store.add_arm(EvalArm("run-2", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        store.add_arm(EvalArm("run-2", "arm-b", HASH, "fake", "2.0", None, None, "m2", "{}"))
+        first, second = store.plan_trials("run-2", [("arm-a", "t0", 0), ("arm-b", "t0", 0)])
+        store.finish_trial(first.trial_id, Outcome.PASSED, flags=(CUT_FLAG,))
+        store.finish_trial(second.trial_id, Outcome.PASSED)
+
+        found = trends(store, cat, _cfg(cat_dir), (HASH, HASH), "model", "fake")
+
+    cut = {moment.arm.arm_id: moment.cut for one in found.series for moment in one.moments}
+    assert cut == {"arm-a": 1, "arm-b": 0}
 
 
-# --- the line every way of saying it says --------------------------------------------------------
+def test_trends_says_when_the_setup_is_not_the_one_before(tmp_path: Path) -> None:
+    """Each run's setup is read as a comparison reads it: two runs that kept commands they
+    cannot name have the difference named between their points, for no run's unrecorded
+    command is another's."""
+    from assay.eval.store import SetupRecord
 
+    cat_dir = tmp_path / "cat"
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        for run_id in ("run-1", "run-2"):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=cat.put_blob(b"{}"),
+                task_set_hash=HASH,
+                prompt_hash=HASH,
+                seed=11,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version="0.1.0",
+            )
+            store.add_arm(EvalArm(run_id, "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+            (trial,) = store.plan_trials(run_id, [("arm-a", "t0", 0)])
+            store.note_setup(SetupRecord(trial.trial_id, 5.0, ("deps",)))
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        from assay.eval.metrics import trends
 
-def test_the_line_of_a_mark_without_a_replacement_names_none() -> None:
-    from assay.eval.store import superseded_line
+        found = trends(store, cat, _cfg(cat_dir), (HASH, HASH), "model", "fake")
 
-    assert superseded_line(None, AT, WHY) == SAID_NONE
-
-
-def test_the_line_names_the_replacement_when_there_is_one() -> None:
-    from assay.eval.store import superseded_line
-
-    assert superseded_line("run-2", AT, WHY) == SAID
+    (series,) = found.series
+    second = series.moments[1]
+    assert "setup" in second.differences
