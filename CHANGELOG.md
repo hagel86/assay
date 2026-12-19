@@ -148,8 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces it where one is named, and why, one column each (`eval_runs.superseded_at`,
   `superseded_by`, `supersede_reason`, migration 0019) — and prints one line saying so;
   `--json` prints the mark's four keys. The reason is scrubbed of the config's resolved
-  credential values, as a reviewer's free text is. An unknown run, a run that is still running,
-  a run named as its own replacement and an unknown replacement are each refused at exit 1 with
+  credential values, as a reviewer's free text is, and is refused unless it is one line of at
+  most 500 characters that can be stored. An unknown run, a run that is still running, a run
+  named as its own replacement and an unknown replacement are each refused at exit 1 with
   nothing written, and a catalog that cannot be opened is exit 4. Marking a run again replaces
   the mark, and moves neither the run's status nor its `finished_at`: a finished run stays
   finished, and the mark says its results are not to be read. `assay eval compare` refuses an
