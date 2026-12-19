@@ -26,6 +26,7 @@ from assay.eval.config import config_hash_without_budget, parse_eval_config
 from assay.eval.run import RunOutcome, run_cli_eval, run_eval
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
+from assay.eval.trees import SourceTarget, TreeCache
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
 from assay.testing.fake_sandbox import FakeBackend
 
@@ -46,6 +47,10 @@ def _arm(tools: dict[str, Any] | None, arm_id: str = "one") -> ArmSpec:
         }
     ).arms
     return arm
+
+
+def plain_trees(root: Path) -> TreeCache:
+    return TreeCache(root, provider_for=lambda source: SourceTarget(str(root)))
 
 
 def _holds_no_run(cfg: Any) -> None:
@@ -501,3 +506,56 @@ def test_a_dry_run_says_of_a_setup_command_no_task_runs(
     assert said.status == "dry_run"
     assert said.exit_code == 0
     assert "no selected task is from it" in capsys.readouterr().err
+
+
+def test_a_dry_run_answers_the_budget_refusal_before_the_tools_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=4)
+    cfg = replace(
+        plain,
+        budget=replace(plain.budget, max_trials=1),
+        arms=(_arm({"mcp_servers": [_SERVER]}),),
+    )
+
+    said = run_eval(
+        cfg,
+        dry_run=True,
+        sandbox=FakeBackend(),
+        trees=plain_trees(tmp_path / "trees"),
+        grader=_graded(0),
+    )
+
+    assert said.status == "failed"
+    assert "exceeds budget.max_trials" in said.message
+
+
+def test_a_refused_dry_run_builds_nothing_of_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, arms=(_arm({"mcp_servers": [_SERVER]}),))
+    built: list[str] = []
+
+    def _sandbox_factory(config: Any) -> Any:
+        built.append("sandbox")
+        return object()
+
+    def _trees_factory(config: Any) -> Any:
+        built.append("trees")
+        return object()
+
+    def _grader_factory(config: Any) -> Any:
+        built.append("grader")
+        return object()
+
+    monkeypatch.setattr(run_module, "_CLI_SANDBOX_FACTORY", _sandbox_factory)
+    monkeypatch.setattr(run_module, "_CLI_TREES_FACTORY", _trees_factory)
+    monkeypatch.setattr(run_module, "_CLI_GRADER_FACTORY", _grader_factory)
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, keep_workdirs=False, dry_run=True, stream=said)
+
+    assert code == 1
+    assert built == []
+    _holds_no_run(cfg)

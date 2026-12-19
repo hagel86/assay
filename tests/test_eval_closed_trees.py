@@ -337,6 +337,9 @@ def test_a_link_to_a_directory_outside_is_not_followed(tmp_path: Path) -> None:
     finally:
         os.chmod(work / "gen", 0o700)
         os.chmod(work, 0o700)
+        # The outside directory is reopened too, so that a pass leaves nothing the temp
+        # root cannot take away.
+        os.chmod(outside, 0o700)
 
 
 def test_the_copy_of_the_base_tree_holds_its_links_as_links(tmp_path: Path) -> None:
@@ -349,3 +352,13 @@ def test_the_copy_of_the_base_tree_holds_its_links_as_links(tmp_path: Path) -> N
     assert (dest / "link").is_symlink()
     assert os.readlink(dest / "link") == "app.py"
     assert (dest / "app.py").is_file()
+
+
+def test_a_plain_file_handed_over_is_left_alone(tmp_path: Path) -> None:
+    file = tmp_path / "plain.txt"
+    file.write_text("text\n", encoding="utf-8")
+    os.chmod(file, 0o644)
+
+    open_again(file)
+
+    assert stat.S_IMODE(file.stat().st_mode) == 0o644

@@ -90,7 +90,10 @@ def open_again(tree: Path) -> None:
     while waiting:
         here = waiting.pop()
         # A directory that is another user's keeps its mode: it is read all the same, for
-        # what is under it may be the trial's own.
+        # what is under it may be the trial's own. What is no directory — a file handed
+        # over by mistake — is left exactly as it is, execute bit and all.
+        if not here.is_dir():
+            continue
         try:
             os.chmod(here, here.stat().st_mode | stat.S_IRWXU)
         except OSError:
