@@ -49,6 +49,7 @@ def _seed(
     status: str = "finished",
     task_set: str = HASH,
     clock: FakeClock | None = None,
+    backend: str = "docker",
 ) -> Path:
     """A catalog holding one run per id, one arm each and, over task ``t0``, one trial that
     passed — so a report of the run has something to stand on."""
@@ -64,7 +65,7 @@ def _seed(
                 task_set_hash=task_set,
                 prompt_hash=HASH,
                 seed=11,
-                sandbox_backend="docker",
+                sandbox_backend=backend,
                 budget_json="{}",
                 assay_version="0.1.0",
             )
@@ -750,6 +751,18 @@ def test_a_resume_of_a_superseded_run_is_refused_before_any_trial(tmp_path: Path
     )
     assert isinstance(doubles["sandbox"], FakeBackend)
     assert doubles["sandbox"].calls == []
+
+
+def test_the_refusal_of_a_resume_names_the_backend_the_run_ran_on(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2", backend="openshell")
+    with FileCatalog(cat_dir) as cat:
+        EvalStore(cat).supersede("run-1", reason=WHY, by="run-2", at=AT)
+
+    out = eval_run.run_eval(_cfg(cat_dir), resume="run-1", **_nothing())
+
+    assert out.exit_code == 1
+    assert out.backend == "openshell", out
+    assert out.message == f"cannot resume a superseded run: {SAID}"
 
 
 def test_a_dry_run_of_a_resume_of_a_superseded_run_is_refused_too(tmp_path: Path) -> None:
