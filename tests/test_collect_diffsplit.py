@@ -449,6 +449,8 @@ MARKERS = [
     (".test_x()", False),
     ("xtest('a')", False),
     ("Xtest('a')", False),
+    ("@TestFactory", False),
+    ("@testing.some", False),
     ("it('runs', () => {})", False),
     ("if it():", False),
     ("assert x == y", False),
