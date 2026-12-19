@@ -683,3 +683,9 @@ assay.trackers.jira.xǁJiraCloudǁlink_keys__mutmut_2@6dde57e4: link() takes no 
 assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_3@40806cf7: link() takes no project keys as no filter, so None is as empty as the empty tuple
 assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_6@8093f067: link() takes no project keys as no filter: with none given the argument itself is never read
 assay.trackers.jira.xǁJiraCloudǁ_headers__mutmut_22@fa8357da: a codec's name is case-insensitive; the bytes base64 writes decode as ASCII either way
+assay.trackers.jira.xǁJiraCloudǁ_issue_url__mutmut_5@9598c8b4: quote's safe is a set of characters, and X is one quote never escapes: the key is spelled the same either way
+assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_7@45a60e6a: quote's safe is a set of characters, and X is one quote never escapes: the id is spelled the same either way
+assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_8@c7be7042: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives
+assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_9@5a61a4d9: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives
+assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_25@6fd6d49c: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives
+assay.trackers.jira.xǁJiraCloudǁ_comments__mutmut_10@61ea74ec: quote's safe is a set of characters, and X is one quote never escapes: the key is spelled the same either way

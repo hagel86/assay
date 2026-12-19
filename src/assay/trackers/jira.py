@@ -162,8 +162,7 @@ class JiraCloud:
         issue = self._issue(key)
         if issue is None:  # 403 or 404: one ticket's restriction, not the source's error
             return None
-        url = f"{self._root()}/issue/{quote(key, safe='')}"
-        path = urlsplit(url).path
+        path = urlsplit(self._issue_url(key)).path
         fields = self._fields(issue, path)
         links = self._dev_links(_need(issue, "id", path))
         panel = dev_panel_link(links, repo=candidate.repo, number=candidate.pull_number)
@@ -201,10 +200,15 @@ class JiraCloud:
             headers["Authorization"] = "Basic " + base64.b64encode(joined).decode("ascii")
         return headers
 
+    def _issue_url(self, key: str) -> str:
+        """The endpoint the key names, with the key quoted, slash included: it rides
+        the URL's path."""
+        return f"{self._root()}/issue/{quote(key, safe='')}"
+
     def _issue(self, key: str) -> dict[str, Any] | None:
         """The issue that key names, or None when the site refuses it: a restriction of
         one ticket (403), or a ticket that is gone (404). Every other refusal raises."""
-        url = f"{self._root()}/issue/{quote(key, safe='')}"
+        url = self._issue_url(key)
         path = urlsplit(url).path
         try:
             response = self._client.request("GET", url, headers=self._headers())

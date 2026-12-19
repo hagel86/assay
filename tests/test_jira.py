@@ -450,7 +450,7 @@ def test_a_stamp_that_is_not_a_stamp_is_the_typed_error(created: Any) -> None:
 
 @pytest.mark.parametrize("kind", ["list", "NoneType"])
 def test_an_issue_endpoint_of_another_shape_names_its_kind(kind: str) -> None:
-    body = json.dumps(["a list"]) if kind == "list" else b"null"
+    body = json.dumps(["a list"]).encode("utf-8") if kind == "list" else b"null"
     backend = ScriptedBackend(Response(200, {}, body))
 
     with pytest.raises(
@@ -493,6 +493,17 @@ def test_an_issue_missing_a_field_is_the_typed_error_naming_the_field_and_the_pa
         backend = ScriptedBackend(page(issue), raw(404, b"{}"), page(one_comment_page([])))
 
     with pytest.raises(JiraDataError, match=rf"^/rest/api/3/issue/PAY-12: {message}$"):
+        resolved_of(backend)
+
+
+def test_a_project_without_a_key_is_the_typed_error() -> None:
+    issue = served("issue")
+    issue["fields"]["project"] = {"name": "Payments"}
+    backend = ScriptedBackend(page(issue), raw(404, b"{}"), page(one_comment_page([])))
+
+    with pytest.raises(
+        JiraDataError, match=r"^/rest/api/3/issue/PAY-12: the object has no key field$"
+    ):
         resolved_of(backend)
 
 
@@ -600,24 +611,22 @@ def test_a_comment_that_is_not_an_object_is_the_typed_error() -> None:
 @pytest.mark.parametrize(
     ("breaks", "message"),
     [
-        ({"id": None}, "the object has no id field"),
+        ("id", "the object has no id field"),
         ({"author": {}}, "the object has no displayName field"),
+        ("created", "the object has no created field"),
+        ("updated", "the object has no updated field"),
         ({"created": "yesterday"}, "created is 'yesterday', not a timestamp"),
         ({"updated": 7}, "updated is 7, not a timestamp"),
     ],
 )
 def test_a_comment_missing_its_shape_is_the_typed_error_naming_the_comment_path(
-    breaks: dict[str, Any], message: str
+    breaks: Any, message: str
 ) -> None:
     comment = served("comments_page1")["comments"][0]
-    comment = (
-        {k: v for k, v in comment.items() if k != "id"}
-        if "id" in breaks
-        else {
-            **comment,
-            **breaks,
-        }
-    )
+    if isinstance(breaks, str):  # the key the comment does not carry at all
+        comment = {k: v for k, v in comment.items() if k != breaks}
+    else:
+        comment = {**comment, **breaks}
     page_body = {"startAt": 0, "maxResults": 100, "total": 1, "comments": [comment]}
     backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), page(page_body))
 
