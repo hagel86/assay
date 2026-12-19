@@ -41,8 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container given no network, with no gateway made for it; the OpenShell backend, where the
   tree is the sandbox's own, makes a sandbox with no provider under a policy with no network in
   it, and the tree that sandbox hands back stands on the host in place of the one sent, within
-  the bound `sandbox.max_tree_mb` gives a tree's archive. A setup command asked of a sandbox
-  that has a provider is refused there and nothing runs. The agent's sandbox is then made of the
+  the bound `sandbox.max_tree_mb` gives a tree's archive. The command's sandbox is given each
+  credential the config names by its variable alone, empty, over anything the image bakes in
+  under its name. A setup command asked of a sandbox that has a provider is refused there and
+  nothing runs. The agent's sandbox is then made of the
   tree as the command left it. The tree taken back from it leaves out what the command changed
   and the base is put back under those paths before the patch is made of it, so the patch is
   the agent's alone: it sets no `tests_modified`, trips no protected glob, and a generated tree
@@ -56,8 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend cannot run the command is refused before any trial. A command named for a source no
   selected task is from is said of on stderr, for no trial runs it. What is left out is left
   out by path, and by nothing else: the agent's changes under a path the command changed are
-  not in the patch, so a setup command is to change no path the agent has work under. The
-  `setup` block stands in a config's canonical form only where it names a command, so a config
+  not in the patch, so a setup command is to change no path the agent has work under. A link
+  the agent leaves above a path the command changed makes the trial `INVALID` for the link, as
+  a link in its tree does where no command ran. On the OpenShell backend the tree the command
+  leaves is handed back through the filter that refuses a link, as the agent's own tree is: a
+  command that ran and left one, as a virtual environment does, ends the trial by
+  `setup_failed`, saying that the command ran and its tree could not be brought back, and its
+  time is kept. The `setup` block stands in a config's canonical form only where it names a
+  command, so a config
   that names none keeps its hash, and a run made without a setup command is resumed under the
   config it was made with.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
