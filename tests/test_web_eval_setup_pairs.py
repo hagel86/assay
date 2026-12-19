@@ -13,10 +13,12 @@ from pathlib import Path
 import pytest
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
+from test_eval_compare import _OTHER_HASH
 from test_web_app import Site
 from test_web_eval_pages import (
     ARM_A,
     CATALOG,
+    HASH,
     PAIR,
     _cells,
     _compare_path,
@@ -119,6 +121,51 @@ def test_arms_of_runs_under_another_setup_are_of_two_cohorts_and_only_the_first_
     assert row[2] == f"unmatched (setup hashes differ: not recorded in {PAIR}, {SETUP} in {TOOLED})"
     assert all(term != "Setup" for term, _ in _terms(second))
     assert "not charted: other cohort" in second
+
+
+def test_an_arm_of_a_run_that_differs_in_more_than_setup_names_each_and_all_at_once(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # Three more finished runs, each recording the setup the arm chosen lacks: one over
+    # another task set, one under another prompt template, and one over and under both.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    for days, run_id, task_set, prompt in (
+        (5, "other-tasks-tooled", _OTHER_HASH, HASH),
+        (6, "other-prompt-tooled", HASH, _OTHER_HASH),
+        (7, "other-both-tooled", _OTHER_HASH, _OTHER_HASH),
+    ):
+        with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=days))) as cat:
+            store = EvalStore(cat)
+            make_run(
+                store,
+                cat,
+                config,
+                run_id,
+                (ARM_A,),
+                status="finished",
+                task_set=task_set,
+                prompt=prompt,
+            )
+            make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
+            with cat.transaction() as conn:
+                conn.execute(
+                    "UPDATE eval_runs SET setup_hash = ? WHERE run_id = ?", (SETUP, run_id)
+                )
+    # The arm chosen is of a run that recorded no setup and ran none.
+    page = tooled.get(_compare_path(f"{PAIR}:{ARM_A}")).text
+
+    assert _said(page, "other-tasks-tooled:arm-a") == "held another task set and setup"
+    assert _said(page, "other-prompt-tooled:arm-a") == "held another prompt template and setup"
+    assert _said(page, "other-both-tooled:arm-a") == (
+        "held another task set, prompt template and setup"
+    )
+
+
+def test_the_header_of_a_cohort_whose_command_nobody_recorded_says_so(tooled: Site) -> None:
+    first = tooled.get(_compare_path(f"{LOST}:{ARM_A}", f"{TOOLED}:{ARM_A}")).text
+
+    assert ["Setup", "an unrecorded setup command"] in _terms(first)
+    assert "not charted: other cohort" in first
 
 
 def test_arms_are_grouped_by_the_setup_their_runs_ran_too(tmp_path: Path, tooled: Site) -> None:
