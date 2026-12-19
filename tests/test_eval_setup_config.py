@@ -12,7 +12,13 @@ import pytest
 from test_eval_config import _minimal_doc, _write_yaml
 
 from assay.config.errors import ConfigError
-from assay.eval.config import eval_config_hash, load_eval_config, parse_eval_config
+from assay.eval.config import (
+    config_hash_without_budget,
+    eval_config_hash,
+    load_eval_config,
+    parse_eval_config,
+)
+from assay.eval.types import arm_fingerprint, canonical_json
 
 _INSTALL = ["npm", "ci", "--offline"]
 _NOT_A_TOKEN = "sk-ant-oat01-NOT-A-REAL-TOKEN-0123456789abcdef"
@@ -218,3 +224,32 @@ def test_a_source_that_is_no_mapping_is_refused_and_the_sources_after_it_are_rea
         "setup.sources.b/app: expected a mapping",
         "setup.sources.c/app.command: must not be empty",
     )
+
+
+# What the smallest document hashed before the setup block existed: its config's hash, the
+# same with the budget left out, and its arm's fingerprint.
+_BEFORE = (
+    "sha256:245fc2a1b6cdcd5ceabdf0dfefcb0cf0b160c46da33f8e43e06120d24524c21c",
+    "sha256:211560dec938b1b650322b108db0851b2cba51399e3a43b1351b1ac1771bfe1e",
+    "sha256:17ed8921fe2e4050c0e04faa8ade1925e48af56ca59e0bcfc76dd07ddf251ee2",
+)
+
+
+def test_a_config_that_names_no_setup_hashes_as_it_did_before_the_block_existed() -> None:
+    # The block stands in a config's canonical form only where it names a command, so that a
+    # run made without one can be resumed under the config it was made with.
+    plain = parse_eval_config(_doc())
+
+    assert (
+        eval_config_hash(plain),
+        config_hash_without_budget(plain),
+        arm_fingerprint(plain, plain.arms[0]),
+    ) == _BEFORE
+    assert '"setup":' not in canonical_json(plain)
+
+
+def test_the_block_stands_in_the_form_where_it_names_a_command() -> None:
+    installed = parse_eval_config(_doc({"sources": {"org/repo": {"command": _INSTALL}}}))
+
+    (said,) = [part for part in canonical_json(installed).split('"setup":') if part.startswith("[")]
+    assert said.startswith('[{"command":["npm","ci","--offline"],')
