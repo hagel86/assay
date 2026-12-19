@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import Field, dataclass, field, fields, is_dataclass
+from dataclasses import MISSING, Field, dataclass, field, fields, is_dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -264,10 +264,14 @@ def _plain(value: Any) -> Any:
     raise TypeError(f"cannot serialize {type(value).__name__}")
 
 
-def _in_the_form(one: Field[Any], held: Any) -> bool:
-    """Whether a field's value stands in the canonical form. Every field's does but one that is
-    in it only where it is set (``metadata["where_set"]``) and is left at nothing."""
-    return not (one.metadata.get("where_set") and not held)
+def _in_the_form(one: Field[Any], held: object) -> bool:
+    """Whether a field's value stands in the canonical form. Every field's does but one that
+    is in it only where it is set (``metadata["where_set"]``) and is left at its default,
+    given or made anew."""
+    if not one.metadata.get("where_set"):
+        return True
+    was = one.default_factory() if one.default_factory is not MISSING else one.default
+    return held != was
 
 
 def _sha256_json(payload: Any) -> str:
