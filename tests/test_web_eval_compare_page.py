@@ -100,11 +100,16 @@ def test_the_form_offers_each_arm_of_every_run_under_its_run_with_its_model(pair
     assert (
         '<select name="arm" multiple size="8">\n'
         '<optgroup label="task set aaaaaaaa · prompt aaaaaaaa · 5 arms">\n'
-        '<option value="night-2026-12-09:arm-a">night-2026-12-09: arm-a (m1)</option>\n'
-        '<option value="night-2026-12-09:arm-b">night-2026-12-09: arm-b (m2)</option>\n'
-        '<option value="day-2026-12-08:arm-a">day-2026-12-08: arm-a (m1)</option>\n'
-        '<option value="pair-2026-12-07:arm-a">pair-2026-12-07: arm-a (m1)</option>\n'
-        '<option value="pair-2026-12-07:arm-b">pair-2026-12-07: arm-b (m2)</option>\n'
+        '<option value="night-2026-12-09:arm-a">night-2026-12-09: arm-a (m1)'
+        " · 2026-12-10 21:00 UTC · running · 1 infra error</option>\n"
+        '<option value="night-2026-12-09:arm-b">night-2026-12-09: arm-b (m2)'
+        " · 2026-12-10 21:00 UTC · running · 1 grader error</option>\n"
+        '<option value="day-2026-12-08:arm-a">day-2026-12-08: arm-a (m1)'
+        " · 2026-12-10 09:00 UTC · finished</option>\n"
+        '<option value="pair-2026-12-07:arm-a">pair-2026-12-07: arm-a (m1)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n"
+        '<option value="pair-2026-12-07:arm-b">pair-2026-12-07: arm-b (m2)'
+        " · 2026-12-08 09:00 UTC · finished</option>\n"
         "</optgroup>\n"
         "\n</select>"
     ) in page.text

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The trends page leaves a point whose arm is unreliable — the share of its finished trials
+  that were excluded over the reliability limit — out of its timeline: no point is drawn for
+  it and no line joins the points on either side of it, so a run hurt by a setup failure no
+  longer bends the line of its series. `?unreliable=1` draws the points, hollow and joined as
+  every such point was drawn. Every point keeps its row in the table: one the timeline leaves
+  out is greyed, and its marks say "not drawn". A note under the timeline's heading says how
+  many unreliable points are left out and links to the page that draws them; asked for, it
+  says how many are drawn hollow and links to the page that leaves them out — and where there
+  are more series than a timeline draws, so that no chart stands, it says only that they are
+  not left out. A point whose run is not finished is not left out for that alone: it is drawn
+  hollow and joined as it was, unless the trials the run has finished make its arm unreliable,
+  and then it is left out as any unreliable point is.
+- Each option of the compare page's picker says when its run was made, in UTC to the minute,
+  how the run stands — running, finished, interrupted or failed — and how many of the arm's
+  own trials ended in an infra error and in a grader error, where any did: "night-2026-12-09:
+  arm-a (m1) · 2026-12-10 21:00 UTC · running · 1 infra error". How an arm pairs with the one
+  chosen is still said after that.
 - A run records, when it is planned, the rule its per-trial token cap is counted by:
   `eval_runs.token_cap_rule`, the name of the rule — `cache_read_tenth`, where a token read from
   the provider's cache counts as a tenth of one. The cap has been counted by two rules — until

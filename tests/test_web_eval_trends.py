@@ -498,7 +498,7 @@ def _rows(page: str) -> list[list[str]]:
     table = table[: table.index("</table>")]
     return [
         [_text(one) for one in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
-        for row in re.findall(r"<tr>.*?</tr>", table, re.S)
+        for row in re.findall(r"<tr[^>]*>.*?</tr>", table, re.S)  # a greyed row opens with a class
     ]
 
 
@@ -793,8 +793,11 @@ def test_the_trends_table_holds_one_row_per_point_as_its_run_s_report_gives_it(
 def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
     tides: Site, tmp_path: Path
 ) -> None:
-    """A point whose run is not finished, or whose arm is unreliable, is drawn hollow with the
-    word in its row, and is not dropped: the series runs on through it."""
+    """A point whose run is not finished is drawn hollow with the word in its row, and is not
+    dropped: the series runs on through it. A point whose arm is unreliable is not dropped
+    either — its row stays, greyed, with the word and that it is not drawn — but it is left out
+    of the timeline, unless ``unreliable=1`` asks for it; asked for, it is drawn hollow as the
+    incomplete one is."""
     clock = FakeClock(FIRST + timedelta(days=3))
     with opened(tmp_path, clock) as (store, catalog, configs):
         _tide(
@@ -813,15 +816,20 @@ def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
     wide, _ = svg_of(page)
     marks = tagged(wide, "mark")
 
-    assert [_at(one) for one in marks][:5] == [
+    # m1's first three points and ebb-4's, ebb-5's left out; then m2's five
+    assert [_at(one) for one in marks] == [
         ("56", "14"),
         ("144", "103"),
         ("232", "192"),
         ("320", "103"),  # ebb-4: one of two passed
-        ("408", "14"),  # ebb-5: the one valid task passed
+        ("56", "103"),
+        ("144", "192"),
+        ("232", "14"),
+        ("320", "14"),
+        ("408", "103"),
     ]
     hollow = [one for one in marks if "point-hollow" in attr(one, "class").split()]
-    assert [_at(one) for one in hollow] == [("320", "103"), ("408", "14"), ("320", "14")]
+    assert [_at(one) for one in hollow] == [("320", "103"), ("320", "14")]
     points = _points(page)
     assert [one[4] for one in points][:5] == [
         "ebb-1: arm-a",
@@ -835,9 +843,30 @@ def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
         "",
         "harness version 1.0 → 2.0",
         "incomplete",
-        "unreliable",
+        "unreliable; not drawn",
     ]
     assert [one[5:7] for one in points][3:5] == [["2", "50.0%"], ["1", "100.0%"]]
+    # the unreliable point's row is greyed, and the incomplete one's is not
+    for point, tag in (("ebb-4: arm-a", "<tr>"), ("ebb-5: arm-a", '<tr class="not-drawn">')):
+        before = page.partition(f">{point}</a>")[0]
+        assert re.findall(r"<tr[^>]*>", before)[-1] == tag, point
+    asked = tides.get(
+        f"{TIDES}?cohort={TREND}:{TREND}&facet={BY_MODEL}&fixed={HARNESS}&unreliable=1"
+    )
+    wide, _ = svg_of(asked.text)
+    marks = tagged(wide, "mark")
+
+    assert asked.status == 200
+    assert [_at(one) for one in marks][:5] == [
+        ("56", "14"),
+        ("144", "103"),
+        ("232", "192"),
+        ("320", "103"),  # ebb-4: one of two passed
+        ("408", "14"),  # ebb-5: the one valid task passed
+    ]
+    hollow = [one for one in marks if "point-hollow" in attr(one, "class").split()]
+    assert [_at(one) for one in hollow] == [("320", "103"), ("408", "14"), ("320", "14")]
+    assert [one[-1] for one in _points(asked.text)][4] == "unreliable"
 
 
 def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
@@ -1468,7 +1497,9 @@ def test_the_page_reads_a_run_that_stored_no_config_by_the_config_at_hand(
 ) -> None:
     """A run of the cohort that stored no config a report can read has its point judged by
     the config the app was given — its exclusion threshold of five percent, where the default
-    is ten — and so marked unreliable and drawn hollow; by the default it would be neither."""
+    is ten — and so marked unreliable: left out of the timeline, its row greyed and saying so,
+    and drawn hollow where ``unreliable=1`` asks for it. By the default threshold it would be
+    neither."""
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     build(tmp_path / CATALOG)
     path = write_eval_config(tmp_path)
@@ -1489,10 +1520,14 @@ def test_the_page_reads_a_run_that_stored_no_config_by_the_config_at_hand(
             conn.execute("UPDATE eval_runs SET config_blob = ? WHERE run_id = ?", (nothing, "keen"))
     with served(review_app(tmp_path, at_hand)) as running:
         reply = running.get(f"{TIDES}?cohort={LONE}:{LONE}")
-    wide, _ = svg_of(reply.text)
+        asked = running.get(f"{TIDES}?cohort={LONE}:{LONE}&unreliable=1")
+    wide, _ = svg_of(asked.text)
 
     assert reply.status == 200
-    assert [one[-1] for one in _points(reply.text)] == ["unreliable"]
+    assert [one[-1] for one in _points(reply.text)] == ["unreliable; not drawn"]
+    assert "<svg" not in reply.text, "the point is left out, and there is no other to draw"
+    assert asked.status == 200
+    assert [one[-1] for one in _points(asked.text)] == ["unreliable"]
     assert ["point-hollow" in attr(one, "class").split() for one in tagged(wide, "mark")] == [True]
 
 

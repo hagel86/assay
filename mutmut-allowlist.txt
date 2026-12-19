@@ -569,8 +569,14 @@ assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a let
 assay.web.eval_pages.x__trial_page__mutmut_68@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_204@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_165@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
-assay.web.eval_pages.x__trend_row__mutmut_38@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trend_row__mutmut_44@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__hash_short__mutmut_2@bbe06ed8: a hash is stored as its algorithm's name, one colon and its hex, so the first colon and the last are the same one
+
+# web.eval_pages._steps_of: the flag that says a point was left out since the last one drawn
+assay.web.eval_pages.x__steps_of__mutmut_2@b8531939: the flag is read by its truth alone, and None is as false as False
+assay.web.eval_pages.x__steps_of__mutmut_3@d459055f: a series' first drawn point has nothing before it to join, so the flag's value before any point was left out is never read
+assay.web.eval_pages.x__steps_of__mutmut_20@2ed5d852: joined is read by its truth alone where a line is drawn, and None is as false as False
+assay.web.eval_pages.x__steps_of__mutmut_27@ff93c8ee: the flag is read by its truth alone, and None is as false as False
 
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
