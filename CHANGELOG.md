@@ -57,7 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected task is from is said of on stderr, for no trial runs it. What is left out is left
   out by path, and by nothing else: the agent's changes under a path the command changed are
   not in the patch, so a setup command is to change no path the agent has work under. The
-  `setup` block stands in the config's canonical form, so every config's hash moves.
+  `setup` block stands in a config's canonical form only where it names a command, so a config
+  that names none keeps its hash, and a run made without a setup command is resumed under the
+  config it was made with.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
