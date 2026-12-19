@@ -228,6 +228,17 @@ _REFUSED = [
         id="a-url-of-no-web-scheme",
     ),
     pytest.param(
+        {"mcp_servers": [{**_SERVER, "name": _NOT_A_TOKEN}]},
+        "arms[0].tools.mcp_servers[0].name: value looks like a credential",
+        id="a-credential-for-a-name",
+    ),
+    pytest.param(
+        {"mcp_servers": [{**_SERVER, "name": "{credential}"}]},
+        "arms[0].tools.mcp_servers[0].name: names {credential}, which a sandbox gives after"
+        " the trial's inputs are written",
+        id="a-placeholder-for-a-name",
+    ),
+    pytest.param(
         {"mcp_servers": [_SERVER, {"name": "memory", "url": "https://b.example.com"}]},
         "arms[0].tools.mcp_servers[1].name: two servers are named memory",
         id="two-servers-of-one-name",
