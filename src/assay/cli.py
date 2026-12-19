@@ -769,13 +769,19 @@ def main(argv: list[str] | None = None) -> int:
             if args.eval_command == "status":
                 return eval_run.run_status(eval_config, args.run_id, as_json=args.as_json)
             if args.eval_command == "report":
-                return eval_run.run_report(eval_config, args.run_id, as_json=args.as_json)
+                return eval_run.run_report(
+                    eval_config,
+                    args.run_id,
+                    as_json=args.as_json,
+                    baseline=False if args.no_baseline else args.baseline,
+                )
             if args.eval_command == "compare":
                 return eval_run.run_compare(
                     eval_config,
                     [*args.a, *args.b],
                     as_json=args.as_json,
                     include_superseded=args.include_superseded,
+                    no_baseline=args.no_baseline,
                 )
             if args.eval_command == "replay":
                 return eval_run.run_replay(

@@ -1104,21 +1104,40 @@ def run_report(
     run_id: str,
     *,
     as_json: bool = False,
+    baseline: str | bool | None = None,
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    """Render per-arm pass-rate report for ``run_id`` (exit 2 unreliable, 1 empty/unknown)."""
+    """Render per-arm pass-rate report for ``run_id`` (exit 2 unreliable, 1 empty/unknown).
+
+    ``baseline`` names the run the scorecard reads, is False where ``--no-baseline`` was
+    given, and is None for the default: the newest baseline of the same task set.
+    """
     out = stream if stream is not None else sys.stdout
     with catalog_factory(config.catalog_path()) as cat:
         store = EvalStore(cat)
         try:
-            rep = build_report(store, run_id, catalog=cat, config=config)
+            rep = build_report(store, run_id, catalog=cat, config=config, baseline=baseline)
         except (EvalStoreError, EmptyReportError) as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
     rendered = render_json(rep) if as_json else render_text(rep)
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 2 if rep.unreliable else 0
+
+
+def _with_baseline_arm(store: EvalStore, refs: list[ArmRef]) -> list[ArmRef]:
+    """The arms named, with the newest baseline's arm added where one of the same task set
+    stands and is not among them already."""
+    for one in store.list_runs():
+        if one.baseline_json is None:
+            continue
+        if any(ref.run_id == one.run_id for ref in refs):
+            return refs
+        named = next((ref for ref in refs if store.get_run(ref.run_id)), None)
+        if named is not None and store.get_run(named.run_id).task_set_hash == one.task_set_hash:  # type: ignore[union-attr]
+            return [*refs, ArmRef(one.run_id, "human")]
+    return refs
 
 
 def _arms_stored(config: EvalConfig, catalog_factory: Callable[[Path], FileCatalog]) -> str:
@@ -1141,6 +1160,7 @@ def run_compare(
     *,
     as_json: bool = False,
     include_superseded: bool = False,
+    no_baseline: bool = False,
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
@@ -1154,9 +1174,6 @@ def run_compare(
     no task. What could be compared is printed either way.
     """
     out = stream if stream is not None else sys.stdout
-    if len(arms) < 2:
-        print("assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)", file=sys.stderr)
-        return 1
     try:
         refs = [ArmRef.parse(text) for text in arms]
     except ValueError as exc:
@@ -1164,10 +1181,24 @@ def run_compare(
         # before the catalog is opened, so that nothing is made for a typo
         print(f"assay: {exc}. {_arms_stored(config, catalog_factory)}", file=sys.stderr)
         return 1
+    if no_baseline and len(refs) < 2:
+        print("assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)", file=sys.stderr)
+        return 1
     with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
         try:
+            if not no_baseline:
+                # The newest baseline of the same task set stands in the comparison with
+                # the arms named, unless --no-baseline refuses it.
+                refs = _with_baseline_arm(store, refs)
+                if len(refs) < 2:
+                    print(
+                        "assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)",
+                        file=sys.stderr,
+                    )
+                    return 1
             result = compare(
-                EvalStore(cat),
+                store,
                 *refs,
                 catalog=cat,
                 config=config,
@@ -1191,9 +1222,44 @@ def run_baseline_record(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    """STUB: no baseline is recorded."""
-    _ = config, file, label, by, as_json, stream, catalog_factory
-    raise NotImplementedError
+    """`assay eval baseline record`: record a person's results as a run of one arm.
+
+    Exit 0 and the run's id; `--json` prints the id and the counts. A refusal of the
+    reader's is one line at exit 1, and a catalog that cannot be opened raises the
+    catalog error the command's caller maps to exit 4.
+    """
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.baseline import BaselineError, read_results, record_baseline
+    from assay.eval.tasks import select_tasks
+
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            entries = read_results(file)
+            run_id = record_baseline(
+                store, cat, config, select_tasks(cat, config), entries, label=label, by=by
+            )
+            baseline = json.loads(store.get_run(run_id).baseline_json or "{}")  # type: ignore[union-attr]
+        except BaselineError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "tasks": baseline["tasks"],
+                    "passed": baseline["passed"],
+                },
+                indent=2,
+            ),
+            file=out,
+        )
+    else:
+        print(run_id, file=out)
+    return 0
 
 
 def run_baseline_show(
@@ -1204,9 +1270,33 @@ def run_baseline_show(
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
-    """STUB: no baseline is said."""
-    _ = config, run_id, as_json, stream, catalog_factory
-    raise NotImplementedError
+    """`assay eval baseline show`: what a baseline run holds.
+
+    Exit 0 and its lines; `--json` prints the blob. A run that is none, or that no catalog
+    here holds, is one line at exit 1.
+    """
+    out = stream if stream is not None else sys.stdout
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        run = store.get_run(run_id)
+        if run is None or run.baseline_json is None:
+            print(
+                f"assay: run {run_id!r} is no baseline run"
+                if run is not None
+                else f"assay: unknown eval run: {run_id!r}",
+                file=sys.stderr,
+            )
+            return 1
+        baseline = json.loads(run.baseline_json)
+    if as_json:
+        print(json.dumps(baseline, indent=2), file=out)
+    else:
+        print(f"label: {baseline['label']}", file=out)
+        print(f"by: {baseline['by'] or 'nobody recorded'}", file=out)
+        print(f"at: {baseline['at']}", file=out)
+        print(f"tasks: {baseline['tasks']}", file=out)
+        print(f"passed: {baseline['passed']}", file=out)
+    return 0
 
 
 def run_supersede(

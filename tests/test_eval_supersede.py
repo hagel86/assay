@@ -123,7 +123,7 @@ def _open(cat_dir: Path, clock: FakeClock | None = None) -> EvalStore:
 # --- migration 0019 ------------------------------------------------------------------------------
 
 
-def test_a_v18_catalog_migrates_to_19_keeping_every_row_and_reading_none(tmp_path: Path) -> None:
+def test_a_v19_catalog_migrates_to_20_keeping_every_row_and_reading_none(tmp_path: Path) -> None:
     old_dir = tmp_path / "v18"
     old_dir.mkdir()
     conn = sqlite3.connect(old_dir / "catalog.sqlite")
@@ -152,7 +152,7 @@ def test_a_v18_catalog_migrates_to_19_keeping_every_row_and_reading_none(tmp_pat
 
     with FileCatalog(old_dir) as cat:
         with cat.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 20
         store = EvalStore(cat)
         run = store.get_run("run-old")
         assert run is not None
@@ -673,9 +673,11 @@ def test_the_compare_command_hands_run_compare_the_superseded_wish(
         *,
         as_json: bool = False,
         include_superseded: bool = False,
+        no_baseline: bool = False,
     ) -> int:
         _ = cfg
         seen.update(arms=list(arms), as_json=as_json, include_superseded=include_superseded)
+        _ = no_baseline
         return 0
 
     monkeypatch.setattr(eval_run, "run_compare", fake_run_compare)

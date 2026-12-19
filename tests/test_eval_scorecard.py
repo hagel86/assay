@@ -271,9 +271,11 @@ def test_the_ratio_of_the_working_time_to_the_human_active_time(tmp_path: Path) 
         )
     said = render_text(report)
     # on the tasks both hold, opus works 30 a trial (median 30) and the human 60 and 120
-    # (median 90): the ratio is 30/90 = 0.33; sonnet works 45: 45/90 = 0.50
-    assert "opus: time ratio 0.33" in said
-    assert "sonnet: time ratio 0.50" in said
+    # (median 90): the ratio is 30/90; sonnet works 45: 45/90 = 0.5. On the easy tier the
+    # human holds a time on one task only, and the missing one is no zero: 45/60 = 0.75.
+    assert "; time ratio 0.3333" in said
+    assert "; time ratio 0.5000" in said
+    assert "; time ratio 0.7500" in said
 
 
 def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:

@@ -70,7 +70,7 @@ class EvalRun:
     superseded_by: str | None = None
     supersede_reason: str | None = None
     # What a baseline holds: its label, who recorded it, when, and the counts. None for a
-    # run an agent made. STUB: read from nowhere.
+    # run an agent made, and nothing is invented for it.
     baseline_json: str | None = None
 
     @property
@@ -222,6 +222,7 @@ def _row_to_run(row: tuple[Any, ...]) -> EvalRun:
         superseded_at=marked,
         superseded_by=row[16],
         supersede_reason=row[17],
+        baseline_json=row[18],
     )
 
 
@@ -290,7 +291,7 @@ class EvalStore:
             "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
             "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
             "config_hash_no_budget, token_cap_rule, setup_hash, "
-            "superseded_at, superseded_by, supersede_reason "
+            "superseded_at, superseded_by, supersede_reason, baseline_json "
             "FROM eval_runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
@@ -314,6 +315,7 @@ class EvalStore:
         config_hash_no_budget: str | None = None,
         token_cap_rule: str | None = None,
         setup_hash: str | None = None,
+        baseline_json: str | None = None,
     ) -> EvalRun:
         if status not in _RUN_STATUSES:
             raise EvalStoreError(f"invalid run status: {status!r}")
@@ -322,8 +324,9 @@ class EvalStore:
             conn.execute(
                 "INSERT INTO eval_runs (run_id, created_at, finished_at, status, config_hash, "
                 "config_blob, task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, "
-                "assay_version, config_hash_no_budget, token_cap_rule, setup_hash) "
-                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "assay_version, config_hash_no_budget, token_cap_rule, setup_hash, "
+                "baseline_json) "
+                "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     created_at,
@@ -339,6 +342,7 @@ class EvalStore:
                     config_hash_no_budget,
                     token_cap_rule,
                     setup_hash,
+                    baseline_json,
                 ),
             )
             return self._require_run(conn, run_id)
@@ -349,7 +353,7 @@ class EvalStore:
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
                 "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
                 "config_hash_no_budget, token_cap_rule, setup_hash, "
-                "superseded_at, superseded_by, supersede_reason "
+                "superseded_at, superseded_by, supersede_reason, baseline_json "
                 "FROM eval_runs WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
@@ -365,7 +369,7 @@ class EvalStore:
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
                 "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
                 "config_hash_no_budget, token_cap_rule, setup_hash, "
-                "superseded_at, superseded_by, supersede_reason "
+                "superseded_at, superseded_by, supersede_reason, baseline_json "
                 "FROM eval_runs" + where + " ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
             return tuple(_row_to_run(r) for r in rows)

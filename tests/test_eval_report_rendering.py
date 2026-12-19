@@ -319,6 +319,7 @@ def test_the_json_of_an_arm_where_all_is_measured_key_by_key() -> None:
         "max_excluded_share": 0.1,
         "incomplete": False,
         "unreliable": False,
+        "scorecard": None,
         "arms": [
             {
                 "arm_id": "sonnet",

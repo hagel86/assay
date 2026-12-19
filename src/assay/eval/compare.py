@@ -13,14 +13,31 @@ from typing import Any, TypedDict
 from assay.catalog.store import FileCatalog
 from assay.eval.paired import holm, mcnemar_exact, mde, paired_bootstrap_ci, sign_flip_test
 from assay.eval.report import StatsSettings, load_blob_config, stats_settings
+from assay.eval.setup import same_setup, setup_said
 from assay.eval.stats import dropped_tasks, task_scores, valid_trial_count
 from assay.eval.store import EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.types import EvalConfig
 
 
+def is_human(run: EvalRun) -> bool:
+    """Whether the run is a baseline: its arm is the person's, given neither the prompt nor
+    the setup, so neither is compared across it."""
+
+    return run.sandbox_backend == "human"
+
+
 def pair_matched(a: EvalRun, b: EvalRun) -> bool:
-    """STUB: no pair is matched by a law."""
-    raise NotImplementedError
+    """Whether two runs are matched on the task set, by the law the comparison goes by:
+    both agents with equal hashes, or one of them the human and the task sets equal."""
+    if is_human(a) and is_human(b):
+        return False
+    if is_human(a) or is_human(b):
+        return a.task_set_hash == b.task_set_hash
+    return (
+        a.task_set_hash == b.task_set_hash
+        and a.prompt_hash == b.prompt_hash
+        and same_setup(a.setup_hash, b.setup_hash)
+    )
 
 
 UNMATCHED = "unmatched"
@@ -121,6 +138,9 @@ class Comparison:
     # the arm was taken although its run was marked.
     superseded_a: bool = False
     superseded_b: bool = False
+    # What the reader is to hold about the pair besides its numbers: that the prompt and the
+    # setup are not compared across the human arm. None for a pair of agents.
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -290,6 +310,12 @@ def _coverage(a: _Arm, b: _Arm) -> _Coverage:
 def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison:
     """One comparison. An unmatched pair carries its reason and nothing else."""
     reason = _unmatched_reason(a.run, b.run)
+    note = (
+        "the human is given neither the prompt nor the setup,"
+        " so the prompt hash and the setup are not compared across it"
+        if is_human(a.run) or is_human(b.run)
+        else None
+    )
     if reason is not None:
         return Comparison(
             a=a.ref,
@@ -316,6 +342,7 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
             mde=None,
             superseded_a=a.run.superseded,
             superseded_b=b.run.superseded,
+            note=note,
             **_coverage(a, b),
         )
 
@@ -380,6 +407,7 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
             mde=mde_value,
             superseded_a=a.run.superseded,
             superseded_b=b.run.superseded,
+            note=note,
             **_coverage(a, b),
         ),
         p_raw,
@@ -389,6 +417,17 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
 def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
     """Why two runs' arms cannot be ranked against each other, if they cannot: each field the
     rule needs equal and is not, with what each run holds, the first arm's run first."""
+    if is_human(a) and is_human(b):
+        return "two human arms are not ranked against each other"
+    if is_human(a) or is_human(b):
+        # The human is given neither the prompt nor the setup, so the two are matched on
+        # the task set alone, and nothing else is read across.
+        if a.task_set_hash == b.task_set_hash:
+            return None
+        return (
+            f"task-set hashes differ: {a.task_set_hash} in {a.run_id},"
+            f" {b.task_set_hash} in {b.run_id}"
+        )
     said = []
     for field, named in (
         ("task_set_hash", "task-set hashes differ"),
@@ -398,10 +437,6 @@ def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
             said.append(
                 f"{named}: {getattr(a, field)} in {a.run_id}, {getattr(b, field)} in {b.run_id}"
             )
-    # Imported here and not at the module's head: a line there has the mutation gate mutate
-    # the whole of this file, and what it holds beside this function is as it was.
-    from assay.eval.setup import same_setup, setup_said
-
     # Two arms of one run ran under one setup, whatever the run recorded of it.
     if a.run_id != b.run_id and not same_setup(a.setup_hash, b.setup_hash):
         said.append(
@@ -554,6 +589,7 @@ def _render_pair(cmp: Comparison, *, family: int | None) -> list[str]:
     )
     lines = [
         head,
+        *(f"  note: {cmp.note}" for _ in (0,) if cmp.note is not None),
         f"  tasks valid in both: {cmp.n_tasks}",
         f"  dropped from a ({len(cmp.dropped_a)}): {_names(cmp.dropped_a)}",
         f"  dropped from b ({len(cmp.dropped_b)}): {_names(cmp.dropped_b)}",
@@ -630,4 +666,5 @@ def _json_pair(cmp: Comparison) -> dict[str, Any]:
         "mde": cmp.mde,
         "superseded_a": cmp.superseded_a,
         "superseded_b": cmp.superseded_b,
+        "note": cmp.note,
     }

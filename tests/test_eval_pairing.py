@@ -101,14 +101,14 @@ def _seed(tmp_path: Path, *, agent_prompt: str = HASH) -> Path:
             )
         )
         config = parse_eval_config(doc)
-        from assay.eval.tasks import select_tasks
+        from assay.eval.tasks import select_tasks, task_set_hash
 
         store = EvalStore(cat)
         store.create_run(
             run_id="agent-run",
             config_hash=HASH,
             config_blob=cat.put_blob(b"{}"),
-            task_set_hash=HASH,
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
             prompt_hash=agent_prompt,
             seed=11,
             sandbox_backend="docker",
@@ -116,7 +116,7 @@ def _seed(tmp_path: Path, *, agent_prompt: str = HASH) -> Path:
             assay_version="0.1.0",
         )
         store.add_arm(EvalArm("agent-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
-        (trial,) = store.plan_trials("agent-run", [("arm-a", "t0", 0)])
+        (trial,) = store.plan_trials("agent-run", [("arm-a", "github:acme/repo:201", 0)])
         store.finish_trial(trial.trial_id, Outcome.PASSED)
         store.set_run_status("agent-run", "finished")
         record_baseline(
@@ -267,3 +267,39 @@ def test_a_human_arm_against_another_task_set_is_unmatched(tmp_path: Path) -> No
         ]
     assert pair.verdict == "unmatched"
     assert "task-set hashes differ" in (pair.unmatched_reason or "")
+
+
+def test_compare_takes_the_newest_matching_baseline_unless_it_is_refused(
+    tmp_path: Path,
+) -> None:
+    """With an arm named, the newest baseline of the same task set stands in the comparison
+    with it; --no-baseline leaves it out."""
+    from io import StringIO
+
+    from assay.eval import run as eval_run
+
+    cat_dir = _seed(tmp_path)
+    (human,) = _human_runs(cat_dir)
+    out = StringIO()
+
+    code = eval_run.run_compare(
+        _cfg(tmp_path),
+        ["agent-run:arm-a"],
+        as_json=True,
+        stream=out,
+        catalog_factory=lambda root: FileCatalog(root),
+    )
+
+    assert code == 0
+    (pair,) = json.loads(out.getvalue())["comparisons"]
+    assert pair["b"] == f"{human}:human"
+
+    code = eval_run.run_compare(
+        _cfg(tmp_path),
+        ["agent-run:arm-a"],
+        no_baseline=True,
+        stream=StringIO(),
+        catalog_factory=lambda root: FileCatalog(root),
+    )
+
+    assert code == 1

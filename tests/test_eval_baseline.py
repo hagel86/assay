@@ -338,10 +338,11 @@ def test_the_file_of_the_right_shape_reads_as_entries(tmp_path: Path) -> None:
 # --- the command ---------------------------------------------------------------------------------
 
 
-def test_the_command_records_a_baseline_and_prints_the_run(tmp_path: Path) -> None:
+def test_the_command_records_a_baseline_and_prints_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     cat_dir = _seed(tmp_path, clock=FakeClock(NOW))
     results = _write(tmp_path, [{"task_id": T_A, "passed": True, "active_seconds": 60}])
-    out = StringIO()
 
     code = cli.main(
         [
@@ -362,7 +363,7 @@ def test_the_command_records_a_baseline_and_prints_the_run(tmp_path: Path) -> No
     assert code == 0
     store = _open(cat_dir)
     (run,) = store.list_runs()
-    assert out.getvalue() == f"{run.run_id}\n"
+    assert capsys.readouterr().out == f"{run.run_id}\n"
     baseline = json.loads(run.baseline_json or "{}")
     assert baseline["tasks"] == 1 and baseline["passed"] == 1 and baseline["by"] == BY
 
@@ -395,7 +396,7 @@ def test_the_command_records_json_with_the_id_and_the_counts(tmp_path: Path) -> 
     [
         ("not json at all", "JSON"),
         ("[]", "shape"),
-        ('{"results": []}', "empty"),
+        ('{"results": []}', "hold no entry"),
         (
             '{"results": [{"task_id": "' + T_A + '", "passed": true},'
             ' {"task_id": "' + T_A + '", "passed": false}]}',
@@ -504,7 +505,7 @@ def test_show_says_what_the_baseline_holds(tmp_path: Path) -> None:
     assert code == 0
     said = out.getvalue()
     assert LABEL in said and BY in said
-    assert "2 tasks" in said and "1 passed" in said
+    assert "tasks: 2" in said and "passed: 1" in said
 
 
 def test_show_json_carries_the_baseline(tmp_path: Path) -> None:

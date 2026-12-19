@@ -8,17 +8,34 @@ harness against the same tasks and scorer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import math
+import uuid
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from assay import __version__
 from assay.catalog.store import FileCatalog
-from assay.eval.store import EvalStore
-from assay.eval.tasks import Selection
-from assay.eval.types import EvalConfig, HarnessSpec
+from assay.eval.config import config_hash_without_budget, eval_config_hash
+from assay.eval.store import EvalArm, EvalStore
+from assay.eval.tasks import Selection, task_set_hash
+from assay.eval.types import (
+    ArmSpec,
+    EvalConfig,
+    HarnessSpec,
+    canonical_json,
+    prompt_hash,
+)
+from assay.types import Outcome
 
 # The harness the human arm stands in: the one the arm's fingerprint is taken by, over the
 # config at hand with this harness added.
 HUMAN_HARNESS = HarnessSpec(name="human", adapter="human")
+HUMAN_ARM_ID = "human"
+
+
+class BaselineError(Exception):
+    """Raised on a results file the command cannot record: one line, nothing written."""
 
 
 @dataclass(frozen=True)
@@ -32,8 +49,58 @@ class Entry:
 
 
 def read_results(path: Path) -> tuple[Entry, ...]:
-    """STUB: no file is read."""
-    raise NotImplementedError
+    """The results file at ``path`` as its entries, the first problem named on the way.
+
+    The file is JSON of one shape: ``{"results": [...]}``, one entry per task a person
+    attempted, each with ``task_id`` and a boolean ``passed``, and an optional
+    ``active_seconds`` — a finite number of at least zero, the person's active time. An
+    empty file, a file that is no JSON of that shape, a task named twice, a missing or
+    non-boolean ``passed`` and a negative, NaN or infinite time are refused.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise BaselineError(f"cannot read the results file {path}: {exc}") from None
+    try:
+        document = json.loads(text)
+    except ValueError:
+        raise BaselineError(f"{path}: the results are not JSON") from None
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"results"}
+        or not isinstance(document["results"], list)
+    ):
+        raise BaselineError(f"{path}: the results are not of the shape {{'results': [...]}}")
+    entries: list[Entry] = []
+    seen: set[str] = set()
+    for one in document["results"]:
+        if not isinstance(one, dict):
+            raise BaselineError(f"{path}: an entry of the results is not an object")
+        task_id = one.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise BaselineError(f"{path}: an entry names no task_id")
+        if task_id in seen:
+            raise BaselineError(f"{path}: task {task_id} is named twice in the results")
+        seen.add(task_id)
+        if "passed" not in one:
+            raise BaselineError(f"{path}: task {task_id} says no passed")
+        passed = one["passed"]
+        if not isinstance(passed, bool):
+            raise BaselineError(f"{path}: task {task_id}'s passed is not a boolean")
+        seconds: float | None = None
+        if one.get("active_seconds") is not None:
+            raw = one["active_seconds"]
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise BaselineError(f"{path}: task {task_id}'s active_seconds is not a number")
+            seconds = float(raw)
+            if not math.isfinite(seconds) or seconds < 0.0:
+                raise BaselineError(
+                    f"{path}: task {task_id}'s active_seconds is not a number of at least 0"
+                )
+        entries.append(Entry(task_id=task_id, passed=passed, active_seconds=seconds))
+    if not entries:
+        raise BaselineError(f"{path}: the results hold no entry")
+    return tuple(entries)
 
 
 def record_baseline(
@@ -46,5 +113,70 @@ def record_baseline(
     label: str,
     by: str | None = None,
 ) -> str:
-    """STUB: no run is recorded."""
-    raise NotImplementedError
+    """Record the person's results as a run of the store with one arm, and return its id.
+
+    The run is finished, on the ``human`` backend, over the selection the config makes and
+    with the config's own blob and hashes — so it pairs with the runs of the same cohort.
+    An entry for a task the selection does not hold refuses the whole record before
+    anything is written.
+    """
+    selected = {task.task_id for task in selection.tasks}
+    unknown = next((one.task_id for one in entries if one.task_id not in selected), None)
+    if unknown is not None:
+        raise BaselineError(f"task {unknown!r} is not among the tasks the config selects")
+    run_id = str(uuid.uuid4())
+    viewed = replace(config, harnesses=(*config.harnesses, HUMAN_HARNESS))
+    baseline_json = json.dumps(
+        {
+            "label": label,
+            "by": by,
+            "at": catalog.clock().isoformat(),
+            "tasks": len(entries),
+            "passed": sum(1 for one in entries if one.passed),
+        },
+        sort_keys=True,
+    )
+    store.create_run(
+        run_id=run_id,
+        config_hash=eval_config_hash(config),
+        config_hash_no_budget=config_hash_without_budget(config),
+        config_blob=catalog.put_blob(canonical_json(config).encode("utf-8")),
+        task_set_hash=task_set_hash(selection.tasks),
+        prompt_hash=prompt_hash(config.prompt),
+        seed=config.stats.seed,
+        sandbox_backend="human",
+        budget_json=canonical_json(config.budget),
+        assay_version=__version__,
+        status="finished",
+        baseline_json=baseline_json,
+    )
+    store.add_arm(
+        EvalArm(
+            run_id=run_id,
+            arm_id=HUMAN_ARM_ID,
+            fingerprint=arm_fingerprint_of(viewed),
+            harness=HUMAN_ARM_ID,
+            harness_version="",
+            bundle_digest=None,
+            credential=None,
+            model=HUMAN_ARM_ID,
+            params_json="{}",
+        )
+    )
+    planned = store.plan_trials(run_id, [(HUMAN_ARM_ID, one.task_id, 0) for one in entries])
+    for trial, one in zip(planned, entries, strict=True):
+        store.finish_trial(
+            trial.trial_id,
+            Outcome.PASSED if one.passed else Outcome.FAILED_TESTS,
+            agent_wall_seconds=one.active_seconds,
+        )
+    return run_id
+
+
+def arm_fingerprint_of(config: EvalConfig) -> str:
+    """The human arm's fingerprint, taken by the function that takes every arm's."""
+    from assay.eval.types import arm_fingerprint
+
+    return arm_fingerprint(
+        config, ArmSpec(id=HUMAN_ARM_ID, harness=HUMAN_ARM_ID, model=HUMAN_ARM_ID)
+    )

@@ -563,6 +563,7 @@ def trends(
     facet: str,
     fixed: str,
     superseded: bool = False,
+    baselines: bool = False,
 ) -> Trends:
     """The ``cohort``'s runs — of one task set and one prompt template — over time, read by
     ``facet``: by model with the harness ``fixed``, or by harness with the model fixed. One
@@ -584,6 +585,7 @@ def trends(
                 for one in store.list_runs()
                 if (one.task_set_hash, one.prompt_hash) == cohort
                 and (superseded or not one.superseded)
+                and (baselines or one.baseline_json is None)
             ),
             key=lambda one: (one.created_at, one.run_id),
         )
@@ -600,7 +602,12 @@ def trends(
         reported = {one.arm_id: one for one in report.arms} if report is not None else {}
         trials = store.trials(run.run_id)
         for arm in store.arms(run.run_id):
-            if (value := _faceted(arm, facet, fixed)) is None:
+            value: str | None
+            if run.baseline_json is not None and arm.arm_id == "human" and baselines:
+                # asked for: the human stands in a series of its own, the one harness no
+                # cohort fixes
+                value = "human"
+            elif (value := _faceted(arm, facet, fixed)) is None:
                 continue
             series.setdefault(value, []).append(
                 Moment(

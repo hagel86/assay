@@ -652,6 +652,7 @@ def _run_page(
         from assay.web import eval_extra
 
         head += eval_extra.run_note(t, run)
+
     stored = store.trials(run_id)
     # Each trial's log is read once: for its row, and for the report's sums
     costs = trial_costs(catalog, stored)
@@ -668,10 +669,22 @@ def _run_page(
     # what the report says of itself, in the order a reader needs it: not all of it is there
     # yet, and then that what is there cannot be trusted
     flags = (_INCOMPLETE if report.incomplete else "") + (_UNRELIABLE if report.unreliable else "")
+    if run.baseline_json is not None:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside these functions is as it was.
+        from assay.web import eval_extra
+
+        head += eval_extra.baseline_note(
+            t, run, [(one.tier, one.pass_at_1) for one in report.arms[0].tiers]
+        )
     cut = {
         one.arm_id: cut_off(trial for trial in stored if trial.arm_id == one.arm_id)
         for one in report.arms
     }
+    # Imported here and not at the module's head: a line there has the mutation gate
+    # mutate the whole of this file, and what it holds beside these functions is as it was.
+    from assay.web import eval_extra as _extra
+
     return pages.page(
         t,
         200,
@@ -697,7 +710,8 @@ def _run_page(
             trials=listed,
             cost_note=t(_COST_NOTE),
             json=t(_as_printed(render_json(report))),
-        ),
+        )
+        + _extra.scorecard_section(t, report.scorecard),
     )
 
 
@@ -1837,6 +1851,7 @@ def _trends_page(
     # the runs of the cohort that were set aside are points only where the query asks for
     # them, as the timeline holds no result of a run that is not to be read
     asked_superseded = _first(query, "superseded") == "1"
+    asked_baselines = _first(query, "baselines") == "1"
     result = ""
     if asked is not None:
         result = _trends_of(
@@ -1849,6 +1864,7 @@ def _trends_page(
             held,
             _first(query, _UNRELIABLE_QUERY) == "1",
             asked_superseded,
+            asked_baselines,
         )
     return pages.page(
         t,
@@ -1934,6 +1950,7 @@ def _trends_of(
     held: str,
     unreliable: bool,
     superseded: bool = False,
+    baselines: bool = False,
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on
     the token-cap rule where the cohort's capped runs do not all hold one recorded rule; a note
@@ -1946,7 +1963,7 @@ def _trends_of(
     if chosen is None:
         return _TIMELINE + _NO_POINTS
     runs = chosen[1]
-    found = trends(store, catalog, config, chosen[0], facet, held, superseded)
+    found = trends(store, catalog, config, chosen[0], facet, held, superseded, baselines)
     if not found.series:
         return _TIMELINE + _NO_POINTS
     drawn = [
@@ -1965,6 +1982,7 @@ def _trends_of(
         chart = charts.timeline(tracks, t, dated=_dated, timed=_timed, id="trends")
     left_out = [moment for one in found.series for moment in one.moments if _unsound(moment)]
     set_aside = () if superseded else tuple(one for one in runs if one.superseded)
+    baselines_out = () if baselines else tuple(one for one in runs if one.baseline_json is not None)
     groups = "".join(
         _TREND_GROUP.format(
             name=t(track.name),
@@ -1979,6 +1997,7 @@ def _trends_of(
         _TIMELINE
         + _cap_note(t, runs)
         + _superseded_note(t, chosen[0], facet, held, len(set_aside), superseded)
+        + _baselines_note(t, chosen[0], facet, held, len(baselines_out), baselines)
         + _unreliable_note(t, chosen[0], facet, held, len(left_out), unreliable, stands)
         + f"<h3>{t(charts.TIMELINE_TITLE)}</h3>\n"
         + chart
@@ -2040,6 +2059,32 @@ def _superseded_note(
     return (
         f'<p class="note">{t(said)} '
         f'<a href="/eval/trends?{t(href)}">Draw superseded runs</a>.</p>\n'
+    )
+
+
+def _baselines_note(
+    t: Pen,
+    cohort: tuple[str, str],
+    facet: str,
+    held: str,
+    count: int,
+    asked: bool,
+) -> str:
+    """The note on the ``count`` baselines of the cohort: a baseline is not a point in time
+    of a harness, and is left out of the timeline unless the page was asked for it. Nothing
+    where the cohort holds none."""
+    if asked or not count:
+        return ""
+    one = count == 1
+    said = (
+        f"{count} baseline{'s' if not one else ''} of this cohort "
+        f"{'is' if one else 'are'} left out of the timeline."
+    )
+    href = urlencode(
+        {"cohort": _cohort_key(cohort), "facet": facet, "fixed": held, "baselines": "1"}
+    )
+    return (
+        f'<p class="note">{t(said)} <a href="/eval/trends?{t(href)}">Draw the baselines</a>.</p>\n'
     )
 
 
@@ -2640,6 +2685,12 @@ def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
         for arm in store.arms(run.run_id)
     )
     status = store.run_status(run.run_id)
+    if run.baseline_json is not None:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside these functions is as it was.
+        from assay.web import eval_extra
+
+        arms = f"{arms} {eval_extra.BADGE_HUMAN}"
     if run.superseded:
         # Imported here and not at the module's head: a line there has the mutation gate
         # mutate the whole of this file, and what it holds beside these functions is as it was.
