@@ -188,10 +188,12 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `sources[].repo` | `OWNER/REPO` | Plus optional `host` for GitHub Enterprise. |
 | `sources[].visibility` | `public` \| `private` \| `held_out` | `private` and `held_out` require auth. |
 | `sources[].auth` | `{method: token, token_env: NAME}` | `token` also accepts `token_file` or `token_secret` instead of `token_env`; `basic` needs `username_env` + `token_env`; `{method: none}` for public. |
-| `sources[].issue_tracker` | `{type: none}` \| `{type: github_issues, ...}` \| `{type: jira, host: SITE.atlassian.net, auth: {method: basic, username_env: NAME, token_env: NAME}}` | A jira tracker names the Cloud site by its bare host and authenticates basically on its own — anonymous for a public project; `method: token` and `use_source_auth` are refused. A github_issues tracker's auth may set `use_source_auth: true` to reuse the host credential. |
+| `sources[].issue_tracker` | `{type: none}` \| `{type: github_issues, ...}` | Tracker auth may set `use_source_auth: true` to reuse the host credential. |
 | `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, an unpinned install by any supported package manager — pip, npm, Go, cargo, Maven, Gradle, .NET) refuse the source; some findings (a network fetch) are advisory warnings. |
 | `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
 | `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
+
+A source can track its pulls' tickets in Jira Cloud: `issue_tracker: {type: jira, host: demo.atlassian.net}` names the Cloud site by its bare host (no scheme, path, userinfo, query, fragment or port — the tracker reads `https://{host}/rest/api/3`), and its auth is `method: basic` from the two environment variables the block names (`username_env`, `token_env`), or nothing at all for a public project. `method: token` and `use_source_auth` are refused: the host's bearer token must not leave its host.
 
 ## CLI
 
