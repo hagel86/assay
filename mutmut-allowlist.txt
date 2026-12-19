@@ -646,6 +646,13 @@ assay.eval.config.x__parse_arms__mutmut_96@5cd921b5: read only where the value w
 assay.eval.config.x__parse_hooks__mutmut_63@96930870: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_servers__mutmut_41@3482b73c: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.xǁ_Vǁerr__mutmut_13@f4dbddcd: the root's path is read by no problem: a document that is no mapping there is refused in words of its own before any problem is read
+assay.eval.config.x__parse_harnesses__mutmut_98@41f8d215: an adapter that names none is refused before the harness is read by anyone, so what stands in for its name is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_130@a0cfac5d: a stdin of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_147@b4e58189: a stdin of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_148@a8e18d6b: a stdin of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_165@b3fb7e07: a usage of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_184@c2de2ca7: a usage of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_185@00558698: a usage of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
 
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
