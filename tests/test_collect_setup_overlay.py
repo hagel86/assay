@@ -617,11 +617,18 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
 
 
 class _RacingDaemon:
-    """A fake daemon whose untagged commits each answer a digest of their own."""
+    """A fake daemon whose read-back waits for both commits to have landed: the
+    interleaving the race needs, made deterministic instead of left to the
+    scheduler. It speaks both shapes of the overlay's protocol -- the tagless
+    commit that answers its own digest (the code at the head) and the tagged
+    commit whose tag an inspect resolves (the code the defect lived in) -- so one
+    test drives either, and whichever shape runs, neither overlay pins until both
+    commits are in, and what the read-back answers is the last of them."""
 
-    def __init__(self) -> None:
+    def __init__(self, both_committed: threading.Barrier) -> None:
         self.commits: list[str] = []
         self.start_answers = [(0, "", ""), (0, "", "")]
+        self._both_committed = both_committed
 
     def __call__(
         self, argv: Sequence[str], env: Mapping[str, str], timeout: float
@@ -634,8 +641,12 @@ class _RacingDaemon:
         if head == "commit":
             digest = "sha256:" + f"{len(self.commits):064x}"
             self.commits.append(digest)
+            self._both_committed.wait(timeout=30)
             return 0, digest, ""
-        if head == "rm":
+        if head == "image":
+            self._both_committed.wait(timeout=30)
+            return 0, inspect_record(self.commits[-1]), ""
+        if head in ("rm", "rmi"):
             return 0, "", ""
         raise AssertionError(list(argv))
 
@@ -645,7 +656,7 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
 ) -> None:
     history.land(1)
     history.land(2)
-    daemon = _RacingDaemon()
+    daemon = _RacingDaemon(threading.Barrier(2, timeout=30))
     images = ImageCache(tmp_path / "images")
     barrier = threading.Barrier(2, timeout=30)
     results: dict[str, str] = {}
@@ -816,3 +827,14 @@ def test_a_hit_whose_stored_command_differs_is_not_reused(
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
     entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
     assert entry is not None and entry.command == ("pip", "install", ".[fast]")
+
+
+def test_the_rejection_carries_the_tail_as_its_message() -> None:
+    """``OverlayRejected`` is an exception: its message is the tail the decision's
+    detail reads, not a second copy. Kills
+    ``assay.collect.environment.xǁOverlayRejectedǁ__init____mutmut_1``."""
+    from assay.collect.environment import OverlayRejected
+
+    rejected = OverlayRejected("the tail of the install")
+    assert str(rejected) == "the tail of the install"
+    assert rejected.detail == "the tail of the install"
