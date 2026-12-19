@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 from assay.config.redact import looks_like_credential
-from assay.eval.types import HarnessSpec
+from assay.eval.types import HarnessSpec, ToolsSpec
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,8 @@ class TrialContext:
     workdir: str
     input_dir: str
     vars: Mapping[str, str]
+    # STUB: read from nowhere.
+    tools: ToolsSpec = field(default_factory=ToolsSpec)
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,17 @@ class HarnessAdapter(ABC):
 
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
+
+    def given_tools(
+        self, tools: ToolsSpec, input_dir: str
+    ) -> tuple[tuple[str, ...], Mapping[str, bytes]]:
+        """STUB: an arm's servers and hooks give an invocation nothing."""
+        _ = tools, input_dir
+        return (), {}
+
+    def refused_tools(self) -> str | None:
+        """STUB: no adapter is refused."""
+        return None
 
     def bundle_version(self, bundle: str) -> str | None:
         """The version of the harness in ``bundle``, the path of its bundle directory, where the

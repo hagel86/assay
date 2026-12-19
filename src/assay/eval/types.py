@@ -171,6 +171,44 @@ class HarnessSpec:
 
 
 @dataclass(frozen=True)
+class McpServer:
+    """An MCP server an arm's harness is given: run by a command of its own, with an
+    environment, or reached at an address, with headers. As any harness takes one."""
+
+    name: str
+    command: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
+    url: str = ""
+    headers: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Hook:
+    """A hook: a command the harness runs when ``event`` comes, for the tools ``matcher``
+    names where it names any. As any harness takes one."""
+
+    event: str
+    command: tuple[str, ...]
+    matcher: str = ""
+
+
+@dataclass(frozen=True)
+class ToolsSpec:
+    """What an arm gives its harness beyond the harness's own command: MCP servers, hooks,
+    and arguments added to the command as they are written."""
+
+    mcp_servers: tuple[McpServer, ...] = ()
+    hooks: tuple[Hook, ...] = ()
+    args: tuple[str, ...] = ()
+
+    @property
+    def named(self) -> bool:
+        """Whether an MCP server or a hook is named: what an adapter has to have a way to
+        give the harness. Arguments alone are every command's to give."""
+        return bool(self.mcp_servers or self.hooks)
+
+
+@dataclass(frozen=True)
 class ArmSpec:
     id: str
     harness: str
@@ -180,6 +218,8 @@ class ArmSpec:
     params: tuple[tuple[str, str], ...] = ()
     timeout: timedelta | None = None
     declared_confound: str | None = None
+    # STUB: read from nowhere.
+    tools: ToolsSpec = field(default_factory=ToolsSpec, metadata={"where_set": True})
 
 
 @dataclass(frozen=True)
