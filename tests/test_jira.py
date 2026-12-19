@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -632,6 +632,119 @@ def test_a_comment_missing_its_shape_is_the_typed_error_naming_the_comment_path(
 
     with pytest.raises(JiraDataError, match=rf"^/rest/api/3/issue/PAY-12/comment: {message}$"):
         resolved_of(backend)
+
+
+class SamePageForever:
+    """A backend whose comment endpoint answers with one identical page, whatever
+    window it is asked for, for as long as anyone keeps asking."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self._page = answers
+        self._first: list[Response] = [
+            page(served("issue")),
+            page(served("dev_panel")),
+        ]
+        self.calls: list[str] = []
+
+    def request(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> Response:
+        self.calls.append(url)
+        if self._first:
+            return self._first.pop(0)
+        return Response(200, {}, json.dumps(self._page).encode("utf-8"))
+
+
+def test_a_page_that_repeats_itself_ends_the_read() -> None:
+    # A site (or a proxy that strips the query) answering every comment request with
+    # the same window must not keep a resolve walking: the read ends when a page
+    # holds nothing the earlier pages did not, after a bounded number of requests.
+    repeating = {
+        "startAt": 0,
+        "maxResults": 100,
+        "total": 2,
+        "isLast": False,
+        "comments": [served("comments_page1")["comments"][0]],
+    }
+    backend = SamePageForever(repeating)
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=time.time,
+        sleep=lambda seconds: None,
+        rng=lambda: 0.5,
+    )
+    reader = JiraCloud(
+        REPO, client, host=HOST, username=USER, token=TOKEN, source_host="github.com"
+    )
+
+    resolved = reader.resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == ["10001"]
+    comment_calls = [url for url in backend.calls if "comment" in url]
+    assert len(comment_calls) <= 3, comment_calls
+
+
+class FreshPagesForever:
+    """A backend whose comment endpoint answers full pages of comments the earlier
+    pages did not carry, under a total far above what it will ever send."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def request(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> Response:
+        nth = len(self.calls)
+        self.calls.append(url)
+        if nth == 0:
+            return page(served("issue"))
+        if nth == 1:
+            return page(served("dev_panel"))
+        comment = {
+            "id": str(9000 + nth),
+            "author": {"displayName": f"Worker {nth}"},
+            "created": "2026-11-02T09:00:00.000+0000",
+            "updated": "2026-11-02T09:00:00.000+0000",
+            "body": {"type": "doc", "version": 1, "content": []},
+        }
+        filler = {
+            "startAt": 0,
+            "maxResults": 100,
+            "total": 1000,
+            "isLast": False,
+            "comments": [comment],
+        }
+        return Response(200, {}, json.dumps(filler).encode("utf-8"))
+
+
+def test_pages_beyond_the_total_a_page_reports_are_the_typed_error() -> None:
+    # A total bounds the pages a read may take: a site that keeps answering fresh
+    # pages past the count its own page reports is refused, naming the endpoint.
+    backend = FreshPagesForever()
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=time.time,
+        sleep=lambda seconds: None,
+        rng=lambda: 0.5,
+    )
+    reader = JiraCloud(
+        REPO, client, host=HOST, username=USER, token=TOKEN, source_host="github.com"
+    )
+
+    with pytest.raises(JiraDataError, match=r"^/rest/api/3/issue/PAY-12/comment:"):
+        reader.resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    comment_calls = [url for url in backend.calls if "comment" in url]
+    assert len(comment_calls) <= 12, comment_calls
 
 
 def test_the_next_page_starts_where_the_page_says_its_window_ends() -> None:
