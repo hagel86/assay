@@ -562,6 +562,7 @@ def trends(
     cohort: tuple[str, str],
     facet: str,
     fixed: str,
+    superseded: bool = False,
 ) -> Trends:
     """The ``cohort``'s runs — of one task set and one prompt template — over time, read by
     ``facet``: by model with the harness ``fixed``, or by harness with the model fixed. One
@@ -570,13 +571,20 @@ def trends(
     no costs — or with none where its run finished no trial, and with how many of its finished
     trials the token cap cut off. Each arm after the first of its series says how it differs
     from those before it, and whether a line joins it to the point before it: nothing joins two
-    whose harness version, adapter, params, budget, epochs or setup differ. No point is dropped."""
+    whose harness version, adapter, params, budget, epochs or setup differ. No point is dropped.
+    A run that was set aside as superseded is no point of a timeline — it is not to be read as
+    a result — and is left out unless ``superseded`` asks for it."""
     # Each run with its setup as a comparison reads it: a point under another setup than the
     # one before it is joined to no line, as compare ranks no such pair.
     runs = [
         replace(one, setup_hash=setup_known(store, one))
         for one in sorted(
-            (one for one in store.list_runs() if (one.task_set_hash, one.prompt_hash) == cohort),
+            (
+                one
+                for one in store.list_runs()
+                if (one.task_set_hash, one.prompt_hash) == cohort
+                and (superseded or not one.superseded)
+            ),
             key=lambda one: (one.created_at, one.run_id),
         )
     ]

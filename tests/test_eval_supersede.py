@@ -478,7 +478,7 @@ def test_compare_refuses_an_arm_of_a_run_superseded_without_a_replacement(
         with pytest.raises(EvalStoreError) as excinfo:
             compare(store, "run-1:arm-a", "run-2:arm-a", catalog=cat, config=_cfg(cat_dir))
 
-    assert "run 'run-1' is superseded" in str(excinfo.value)
+    assert "cannot compare an arm of run 'run-1': it is superseded" in str(excinfo.value)
     assert "superseded by run" not in str(excinfo.value)
 
 
@@ -649,6 +649,7 @@ def test_the_compare_command_takes_a_superseded_arm_when_asked(tmp_path: Path) -
     code = eval_run.run_compare(
         _cfg(cat_dir),
         ["run-1:arm-a", "run-2:arm-a"],
+        as_json=True,
         include_superseded=True,
         stream=out,
         catalog_factory=lambda root: FileCatalog(root),

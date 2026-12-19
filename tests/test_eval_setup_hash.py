@@ -258,7 +258,7 @@ def test_a_run_stored_before_the_setup_was_recorded_loads_and_reads_unrecorded(
 
     with FileCatalog(old) as cat:
         with cat.transaction() as opened:
-            assert opened.execute("PRAGMA user_version").fetchone()[0] == 18
+            assert opened.execute("PRAGMA user_version").fetchone()[0] == 19
             assert [
                 (row[1], row[2], row[3])
                 for row in opened.execute("PRAGMA table_info(eval_runs)")

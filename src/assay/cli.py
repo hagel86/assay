@@ -730,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
                     eval_config,
                     [*args.a, *args.b],
                     as_json=args.as_json,
+                    include_superseded=args.include_superseded,
                 )
             if args.eval_command == "replay":
                 return eval_run.run_replay(

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from assay._validation import require_aware
 from assay.catalog.store import FileCatalog
 from assay.eval.sandbox.base import EgressDenial, EgressDenials
 from assay.types import Outcome
@@ -33,8 +34,12 @@ class EvalStoreError(Exception):
 
 
 def superseded_line(by: str | None, at: datetime, reason: str) -> str:
-    """STUB: no line is said of any mark."""
-    raise NotImplementedError
+    """How a mark is said, wherever it is said: "superseded by <run> on <date, UTC>: <reason>",
+    without a run where none is named."""
+    stamp = at.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+    if by is None:
+        return f"superseded on {stamp} UTC: {reason}"
+    return f"superseded by {by} on {stamp} UTC: {reason}"
 
 
 @dataclass(frozen=True)
@@ -61,7 +66,6 @@ class EvalRun:
     setup_hash: str | None = None
     # When the run was set aside, which run replaces it and why it was: None, all three, for
     # a run recorded before the columns existed, and nothing is invented for it.
-    # STUB: read from nowhere.
     superseded_at: datetime | None = None
     superseded_by: str | None = None
     supersede_reason: str | None = None
@@ -192,7 +196,30 @@ def _parse_outcome(value: Outcome | str) -> Outcome:
 
 
 def _row_to_run(row: tuple[Any, ...]) -> EvalRun:
-    return EvalRun(*row)
+    # Indexed by column, read off the SELECT above, so a column appended to the query cannot
+    # be read as the one before it. The mark's instant is stored as the store stamps instants
+    # and read back as one.
+    marked = None if row[15] is None else datetime.fromisoformat(row[15])
+    return EvalRun(
+        run_id=row[0],
+        created_at=row[1],
+        finished_at=row[2],
+        status=row[3],
+        config_hash=row[4],
+        config_blob=row[5],
+        task_set_hash=row[6],
+        prompt_hash=row[7],
+        seed=row[8],
+        sandbox_backend=row[9],
+        budget_json=row[10],
+        assay_version=row[11],
+        config_hash_no_budget=row[12],
+        token_cap_rule=row[13],
+        setup_hash=row[14],
+        superseded_at=marked,
+        superseded_by=row[16],
+        supersede_reason=row[17],
+    )
 
 
 def _row_to_arm(row: tuple[Any, ...]) -> EvalArm:
@@ -259,7 +286,8 @@ class EvalStore:
         row = conn.execute(
             "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
             "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
-            "config_hash_no_budget, token_cap_rule, setup_hash "
+            "config_hash_no_budget, token_cap_rule, setup_hash, "
+            "superseded_at, superseded_by, supersede_reason "
             "FROM eval_runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
@@ -317,7 +345,8 @@ class EvalStore:
             row = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
                 "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
-                "config_hash_no_budget, token_cap_rule, setup_hash "
+                "config_hash_no_budget, token_cap_rule, setup_hash, "
+                "superseded_at, superseded_by, supersede_reason "
                 "FROM eval_runs WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
@@ -325,17 +354,16 @@ class EvalStore:
 
     def list_runs(self, include_superseded: bool = True) -> tuple[EvalRun, ...]:
         """Every run of the catalog, the newest first; of two made at one tick, the one made
-        after the other comes first.
-
-        STUB: the wish to leave the set-aside runs out is taken, and read nowhere.
-        """
-        _ = include_superseded
+        after the other comes first. Asked to leave the set-aside runs out, it leaves out the
+        ones a mark was written for and keeps the rest, in the same order."""
         with self._catalog.transaction() as conn:
+            where = "" if include_superseded else " WHERE superseded_at IS NULL"
             rows = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
                 "task_set_hash, prompt_hash, seed, sandbox_backend, budget_json, assay_version, "
-                "config_hash_no_budget, token_cap_rule, setup_hash "
-                "FROM eval_runs ORDER BY created_at DESC, rowid DESC"
+                "config_hash_no_budget, token_cap_rule, setup_hash, "
+                "superseded_at, superseded_by, supersede_reason "
+                "FROM eval_runs" + where + " ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
             return tuple(_row_to_run(r) for r in rows)
 
@@ -359,8 +387,39 @@ class EvalStore:
     def supersede(
         self, run_id: str, *, reason: str, by: str | None = None, at: datetime | None = None
     ) -> EvalRun:
-        """STUB: no mark is written."""
-        raise NotImplementedError
+        """Set a run aside, in one transaction: when it was marked, which run replaces it and
+        why it was.
+
+        The reason survives a strip or the store refuses, nothing written. A run that is still
+        running is refused, its trials still being to be read; a run named as its own
+        replacement and an unknown replacement are refused. Marking a run that is already
+        superseded replaces the mark, so a wrong replacement can be corrected; the run's status
+        and its finished_at are not touched.
+        """
+        stripped = reason.strip() if isinstance(reason, str) else ""
+        if stripped == "":
+            raise EvalStoreError(
+                f"cannot supersede {run_id}: say why, in a reason that survives a strip"
+            )
+        if at is not None:
+            require_aware(at, "at")
+        marked_at = _iso(at if at is not None else self._catalog.clock())
+        with self._catalog.transaction() as conn:
+            run = self._require_run(conn, run_id)
+            if run.status == "running":
+                raise EvalStoreError(f"cannot supersede {run_id}: it is running, not finished")
+            if by == run_id:
+                raise EvalStoreError(f"cannot supersede {run_id}: it is its own replacement")
+            if by is not None and (
+                conn.execute("SELECT 1 FROM eval_runs WHERE run_id = ?", (by,)).fetchone() is None
+            ):
+                raise EvalStoreError(f"unknown superseding run: {by!r}")
+            conn.execute(
+                "UPDATE eval_runs SET superseded_at = ?, superseded_by = ?, supersede_reason = ?"
+                " WHERE run_id = ?",
+                (marked_at, by, stripped, run_id),
+            )
+            return self._require_run(conn, run_id)
 
     def add_arm(self, arm: EvalArm) -> None:
         """Record an arm of a run. An arm's identity is its id within the run, so a second

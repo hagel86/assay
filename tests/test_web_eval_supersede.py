@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from test_catalog_store import FakeClock
-from test_web_app import Site
+from test_web_app import Site, shown
 from test_web_eval_pages import ARM_A, CATALOG, DAY, HASH, RUN, site
 from test_web_eval_picker_marks import _options
 
@@ -38,14 +38,14 @@ def test_the_runs_list_gives_a_superseded_run_its_badge_and_line_greyed(
 
     page = site.get("/eval/").text
 
-    row = page[page.index(f'<a href="/eval/run/{DAY}') :]
-    row = row[: row.index("</tr>")]
+    at = page.index(f'<a href="/eval/run/{DAY}')
+    row = page[page.rindex("<tr", 0, at) : page.index("</tr>", at)]
+    assert row.startswith('<tr class="not-drawn">')
     assert BADGE in row
     assert SAID in row
-    assert row.startswith('<tr class="not-drawn">')
     # The run that stands is not greyed and says nothing of the mark.
-    other = page[page.index(f'<a href="/eval/run/{RUN}') :]
-    other = other[: other.index("</tr>")]
+    at = page.index(f'<a href="/eval/run/{RUN}')
+    other = page[page.rindex("<tr", 0, at) : page.index("</tr>", at)]
     assert other.startswith("<tr>") and BADGE not in other
 
 
@@ -89,7 +89,7 @@ def test_a_superseded_arm_chosen_without_the_query_is_refused_naming_the_replace
     reply = site.get(f"/eval/compare?arm={DAY}%3A{ARM_A}&arm={RUN}%3A{ARM_A}")
 
     assert reply.status == 404
-    assert f"superseded by run '{RUN}'" in reply.text
+    assert shown(f"superseded by run '{RUN}'") in reply.text
 
 
 def test_the_compare_page_compares_a_superseded_arm_when_the_query_asks(
