@@ -422,6 +422,30 @@ def _record_of(tmp_path: Path, task_id: str) -> Any:
         return catalog.get_record(task_id)
 
 
+def test_an_unmirrored_build_is_given_no_build_arg_and_keys_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source that names no mirror builds without the build argument and stores its
+    entry under the mirrorless key, which a second run reads as its own. Kills the
+    survivor that answered the no-mirror build with a placeholder mirror."""
+    entry = recipe_entry("a", "acme/a", tmp_path)
+    args_seen: list[str] = []
+
+    def watch_the_build(call: Any) -> None:
+        argv = list(call.argv)
+        if argv[1] == "build":
+            args_seen.extend(str(one) for one in argv if str(one).startswith("ASSAY_MIRROR"))
+
+    fake = FakeDocker(inspect_id=BUILT, on_call={"build": watch_the_build})
+    _out, _err = collect(tmp_path, monkeypatch, capsys, [entry], fake)
+
+    assert args_seen == [], args_seen
+    second = FakeDocker(inspect_id=BUILT)
+    _out2, reused_err = collect(tmp_path, monkeypatch, capsys, [entry], second)
+    assert [call.argv[1] for call in second.calls] == ["image"], second.calls
+    assert reused_err.startswith("assay: source a: image sha256:")
+
+
 def test_a_source_with_a_mirror_builds_behind_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

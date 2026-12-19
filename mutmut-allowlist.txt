@@ -687,9 +687,8 @@ assay.collect.environment.x__freeze_said__mutmut_7@9cecaca5: the freeze's own an
 assay.collect.environment.x__freeze_said__mutmut_13@0adc69b2: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
 assay.collect.environment.x__freeze_said__mutmut_37@cd8ec247: a codec's name in another case: the frozen lock's text encodes to the same bytes as UTF-8 as with utf-8
 assay.collect.run.x__frozen_at_build__mutmut_21@5a7baac5: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
-assay.collect.run.x__recipe_image__mutmut_50@e7cbc144: the mirror is read by its truth alone, and None is as false as the empty string the no-mirror build is built with
-assay.config.schema.x__mirror_problem__mutmut_24@3c4aba7a: the boundary character 32 is the space, which the check's own space clause refuses already, so either bound refuses the same set
-assay.config.schema.x__mirror_problem__mutmut_25@a07b8332: the first character past the boundary is the space, which the check's own space clause refuses already, so either bound refuses the same set
+assay.config.schema.x__mirror_problem__mutmut_24@92013462: the boundary character 32 is the space, which the check's own whitespace clause refuses already, so either bound refuses the same set
+assay.config.schema.x__mirror_problem__mutmut_25@a4f81f3a: the first character past the boundary is the space, which the check's own whitespace clause refuses already, so either bound refuses the same set
 assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
 assay.collect.environment.x__content_ref__mutmut_5@ca243adc: a read of no bound swallows the file in one gulp and hashes the same bytes the capped loop does
 assay.collect.environment.xǁOverlayRejectedǁ__init____mutmut_1@9665f0a1: the message is the exception's own text, which no reader reads — the detail attribute carries what is said

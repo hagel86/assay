@@ -533,7 +533,7 @@ def _mirror_problem(text: str) -> str | None:
     if "@" in parts.netloc or parts.query or parts.fragment:
         return _MIRROR_MESSAGE
     if not text.endswith("/") or any(
-        ord(char) < 32 or char == "\x7f" or char in " \t" for char in text
+        ord(char) < 32 or char == "\x7f" or char.isspace() for char in text
     ):
         return _MIRROR_MESSAGE
     return None

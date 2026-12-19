@@ -331,7 +331,7 @@ def test_a_mirror_placeholder_in_the_setup_does_not_defeat_the_hit(
     match the entry the first made and the overlay runs once for the two."""
     history.land(1)
     history.land(2)
-    fake = overlay_fake([OK], committed=[COMMITTED])
+    fake = overlay_fake([OK], committed=[COMMITTED], presence=[COMMITTED])
     runner = FakeTestRunner(good(1) + good(2))
 
     _result, _images = run_overlay_source(
@@ -344,7 +344,9 @@ def test_a_mirror_placeholder_in_the_setup_does_not_defeat_the_hit(
         mirror="https://mirror.example.invalid/",
     )
 
-    assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
+    # one install for the two candidates: the second's words match the entry the
+    # first stored, placeholder filled and all
+    assert [call.argv[1] for call in fake.calls].count("create") == 1, fake.calls
 
 
 def test_a_failing_overlay_on_a_recipe_source_rebuilds_and_tries_once_more(
@@ -865,27 +867,16 @@ def test_the_show_names_the_frozen_lock_and_prints_its_text(
         tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
     )
 
-    config = write_show_config(tmp_path)
-    from assay.cli import main
+    from assay.catalog.cli import run_show
+    from assay.config.loader import load_config
 
-    assert main(["catalog", "show", "github:acme/payments-core:1", "--config", str(config)]) == 0
+    config = load_config(write_show_config(tmp_path))
+
+    assert run_show(config, "github:acme/payments-core:1") == 0
     out = capsys.readouterr().out
     assert "frozen_lock sha256:" in out, out
-    assert (
-        main(
-            [
-                "catalog",
-                "show",
-                "github:acme/payments-core:1",
-                "--config",
-                str(config),
-                "--frozen-lock",
-            ]
-        )
-        == 0
-    )
-    printed = capsys.readouterr().out
-    assert "pkg==1.0" in printed, printed
+    assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 0
+    assert "pkg==1.0" in capsys.readouterr().out
 
 
 def test_the_show_says_none_where_no_frozen_lock_is_kept(
@@ -897,23 +888,53 @@ def test_the_show_says_none_where_no_frozen_lock_is_kept(
 
     run_overlay_source(tmp_path, catalog, history, runner, fake, setup=SETUP)
 
-    config = write_show_config(tmp_path)
-    from assay.cli import main
+    from assay.catalog.cli import run_show
+    from assay.config.loader import load_config
 
-    assert (
-        main(
-            [
-                "catalog",
-                "show",
-                "github:acme/payments-core:1",
-                "--config",
-                str(config),
-                "--frozen-lock",
-            ]
-        )
-        == 0
-    )
+    config = load_config(write_show_config(tmp_path))
+
+    assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 0
     assert "none" in capsys.readouterr().out
+
+
+def test_the_show_takes_no_json_beside_the_frozen_lock_text(
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--frozen-lock`` prints the lock's text; ``--json`` prints the record's view.
+    The pair is refused, not one wearing the other's clothes."""
+    from assay.catalog.cli import run_show
+    from assay.config.loader import load_config
+
+    config = load_config(write_show_config(tmp_path))
+
+    assert run_show(config, "github:acme/payments-core:1", as_json=True, frozen_lock=True) == 2
+    assert "takes no --json" in capsys.readouterr().err
+
+
+def test_a_frozen_lock_whose_blob_is_gone_is_a_refusal(
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reference a record carries names a blob the catalog holds; a blob that has
+    gone is the same refusal a gone record is, said on stderr and answered 1."""
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
+    runner = FakeTestRunner(good(1))
+
+    _result, images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    assert entry is not None and entry.frozen_lock_ref is not None
+    catalog._blobs._path(entry.frozen_lock_ref.removeprefix("sha256:")).unlink()
+
+    from assay.catalog.cli import run_show
+    from assay.config.loader import load_config
+
+    config = load_config(write_show_config(tmp_path))
+
+    assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 1
+    assert "cannot be read" in capsys.readouterr().err
 
 
 def write_show_config(tmp_path: Path) -> Path:
@@ -1058,27 +1079,43 @@ def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
     assert "***" in decision.detail
 
 
-def test_the_overlay_keys_on_the_mirror(
-    tmp_path: Path, catalog: FileCatalog, history: History
-) -> None:
-    """The overlaid image's key names the mirror the install stood under: a candidate
-    whose run names another prefix installs into an image of its own, and the two
-    records pin images their own prefixes made."""
-    history.land(1)
-    history.land(2)
+def test_the_overlay_keys_on_the_mirror(tmp_path: Path) -> None:
+    """The overlaid image's key names the mirror the install stood under: the same
+    tree and lock behind another prefix is another install, and the images the two
+    runs pin differ."""
+    tree = tmp_path / "trees" / "one"
+    tree.mkdir(parents=True)
+    (tree / "requirements.lock").write_bytes(b"requests==2.31.0\n")
+    images = ImageCache(tmp_path / "images")
     fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2])
-    runner = FakeTestRunner(good(1) + good(2))
 
-    _first, _images = run_overlay_source(
-        tmp_path, catalog, history, runner, fake, mirror="https://one.example.invalid/"
+    first, _lock, _frozen = install_overlay(
+        make_effective(SETUP, mirror="https://one.example.invalid/").source,
+        image_digest=IMAGE,
+        dockerfile_ref=IMAGE,
+        tree=tree,
+        lock_tree=tree,
+        cache=images,
+        process=fake,
+        recipe=None,
+        journal=None,
+        put_blob=lambda data: "sha256:" + "feed" * 8,
     )
-    _second, images = run_overlay_source(
-        tmp_path, catalog, history, runner, fake, mirror="https://two.example.invalid/"
+    second, _lock, _frozen = install_overlay(
+        make_effective(SETUP, mirror="https://two.example.invalid/").source,
+        image_digest=IMAGE,
+        dockerfile_ref=IMAGE,
+        tree=tree,
+        lock_tree=tree,
+        cache=images,
+        process=fake,
+        recipe=None,
+        journal=None,
+        put_blob=lambda data: "sha256:" + "feed" * 8,
     )
 
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
-    assert record_of(catalog, 1).environment.image_digest == COMMITTED
-    assert record_of(catalog, 2).environment.image_digest == COMMITTED2
+    assert (first, second) == (COMMITTED, COMMITTED2)
 
 
 def test_the_entry_of_a_dockerfile_source_keys_on_the_recipe_ref(

@@ -299,7 +299,15 @@ def run_show(
 
     ``--frozen-lock`` prints the text of the record's frozen lockfile blob (COLLECTOR
     5.4, freeze and mirror), ``none`` where the record keeps none; a record the store
-    does not hold is the refusal ``show`` already gives, and so is a blob that is gone."""
+    does not hold is the refusal ``show`` already gives, and so is a blob that is gone.
+    ``--json`` beside ``--frozen-lock`` is refused: one prints the record's view, the
+    other the lock's text, and neither is the other."""
+    if as_json and frozen_lock:
+        print(
+            "assay: catalog show: --frozen-lock prints the lock's text and takes no --json",
+            file=sys.stderr,
+        )
+        return 2
     if not _round_trips_utf8(task_id):
         print(f"assay: catalog show: task id {ascii(task_id)} is not UTF-8 text", file=sys.stderr)
         return 2

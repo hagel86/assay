@@ -136,12 +136,12 @@ def test_a_freeze_and_a_mirror_prefix_load_as_written() -> None:
     parsed = parse_environment(
         with_environment(
             freeze=["pip", "freeze"],
-            mirror_prefix="https://EXample.invalid/",
+            mirror_prefix="http://EXample.invalid/",
         )
     )
 
     assert parsed.freeze == ("pip", "freeze")
-    assert parsed.mirror_prefix == "https://EXample.invalid/"
+    assert parsed.mirror_prefix == "http://EXample.invalid/"
 
 
 def test_a_freeze_of_no_word_is_refused() -> None:
@@ -155,7 +155,7 @@ def test_a_freeze_of_no_word_is_refused() -> None:
     [
         ("ftp://mirror.example.invalid/", "scheme"),
         ("https://user:pw@mirror.example.invalid/", "userinfo"),
-        ("https://mirror.example.invalid/?a=b", "query"),
+        ("https://mirror.example.invalid/?a=b/", "query"),
         ("https://mirror.example.invalid/#f", "fragment"),
         ("https://mirror.example.invalid", "no trailing slash"),
         ("https://mirror.example.invalid /", "whitespace"),

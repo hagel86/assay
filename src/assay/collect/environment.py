@@ -745,7 +745,7 @@ def install_overlay(
     setup = _with_mirror(source.environment.setup, mirror)
     freeze = _with_mirror(source.environment.freeze, mirror)
     lock = lock_digest(lock_tree, extra=source.environment.lockfiles)
-    key = image_key(source.id, dockerfile_ref, lock)
+    key = image_key(source.id, dockerfile_ref, lock, mirror=mirror)
     cached = cache.get(key)
     if (
         cached is not None
@@ -805,7 +805,7 @@ def install_overlay(
         key,
         image=overlaid,
         how="overlaid",
-        command=source.environment.setup,
+        command=tuple(setup),
         lock_digest=lock,
         frozen_lock_ref=frozen,
     )
