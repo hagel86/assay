@@ -66,6 +66,7 @@ from assay.collect.gate import (
 from assay.collect.journal import JOURNAL_PAGE_SIZE, RunJournal
 from assay.collect.paths import check_globs, is_test_path
 from assay.collect.record import assemble, build_statement
+from assay.collect.resources import with_limits
 from assay.collect.runlog import RunLog, keep
 from assay.collect.statement import (
     PullStatement,
@@ -620,7 +621,7 @@ def collect_source(
     source = effective.source
     require_linker(source, linked_tickets, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
-    given = with_caches(runner, source)  # refused, where the runner cannot mount, before the lease
+    given = with_limits(with_caches(runner, source), source)  # refused, before the lease
     ttl = LEASE_TTL + source.environment.test_timeout
     if catalog.acquire_lease(holder, ttl=ttl) is LeaseStatus.UNAVAILABLE:
         return CollectResult("lease_unavailable", (), (), (), None)

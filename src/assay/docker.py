@@ -406,6 +406,26 @@ class DockerTestRunner:
         made._volumes = {**self._volumes, **volumes}
         return made
 
+    def limited(self, limits: DockerLimits) -> DockerTestRunner:
+        """A runner of its own that runs every container under ``limits``: this one is as it
+        was. Where ``limits`` names a processor count or a memory it stands over this runner's
+        own, and where it names neither of them the runner's own stand, as the processes a
+        container may have always do. The limits are the source's, as the loader admits them
+        for ``environment.resources``."""
+        own = self._limits or DockerLimits()
+        made = DockerTestRunner(
+            process=self._process,
+            harden=self._harden,
+            limits=DockerLimits(
+                cpus=limits.cpus if limits.cpus is not None else own.cpus,
+                memory_mb=limits.memory_mb if limits.memory_mb is not None else own.memory_mb,
+                pids=own.pids,
+            ),
+            user=self._user,
+        )
+        made._volumes = dict(self._volumes)
+        return made
+
     def run(
         self,
         image_digest: str,
