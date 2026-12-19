@@ -364,6 +364,34 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
     assert kinds.count("image_rebuilt") == 1, kinds
 
 
+def test_a_failed_rebuilds_tail_names_no_secret(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """A rebuild whose own build fails is the cheap path failing too: the candidate
+    rejects as env_install with the tail the build printed, scrubbed of the secrets
+    the source resolved — the second failure the overlay's rejection names."""
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    secret = "tok-rebuild-9y3nBv5"
+    fake = FakeDocker(
+        build_results=[(1, f"posting {secret} to the index", "")],
+        create_results=[OK],
+        start_results=[FAILURE],
+        rm_results=[OK],
+    )
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, dockerfile=True, recipe=recipe, secrets=(secret,)
+    )
+
+    decision = decision_of(catalog, 1)
+    assert decision.code == "env_install"
+    assert decision.stage == "validate"
+    assert secret not in decision.detail, decision.detail
+    assert "***" in decision.detail, decision.detail
+
+
 def test_a_failing_overlay_on_a_prebuilt_image_rejects_at_once(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
