@@ -91,7 +91,8 @@ class HarnessAdapter(ABC):
         harness's command, and files written among the trial's inputs under ``input_dir``.
         ``render`` fills a word's placeholders as the command's are filled.
 
-        The arguments alone are every command's to give. An MCP server and a hook are given as
+        The arguments are the command's own to take (:meth:`gives_arguments`). An MCP server and
+        a hook are given as
         the adapter knows its harness takes them: here there is no way, and an arm naming any
         is refused, naming its harness. Nothing is silently left out."""
         if tools.named:
@@ -101,8 +102,9 @@ class HarnessAdapter(ABC):
         return (), {}
 
     def gives_arguments(self) -> bool:
-        """Whether this adapter gives an arm's extra arguments to its harness's command. A
-        stub: the tests that say of each adapter whether it does fail on it."""
+        """Whether this adapter gives an arm's extra arguments to its harness's command. The
+        generic ``cli`` adapter does, and each built on it. One that does not has no way to pass
+        them, and a run with an arm that names any on it is refused before a trial."""
         return False
 
     def bundle_version(self, bundle: str) -> str | None:

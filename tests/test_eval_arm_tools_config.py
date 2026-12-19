@@ -249,7 +249,7 @@ _REFUSED = [
     ),
     pytest.param(
         {"mcp_servers": [{**_SERVER, "env": {"TOKEN": _NOT_A_TOKEN}}]},
-        "arms[0].tools.mcp_servers[0].env.TOKEN: value looks like a credential (use a reference)",
+        "arms[0].tools.mcp_servers[0].env.TOKEN: value looks like a credential",
         id="a-credential-in-an-env",
     ),
     pytest.param(

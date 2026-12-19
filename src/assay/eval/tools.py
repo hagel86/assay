@@ -31,17 +31,22 @@ NO_TOOLS = "none"
 
 def unsupported(adapters: Mapping[str, HarnessAdapter], arms: Sequence[ArmSpec]) -> str | None:
     """Why a run cannot give each of its arms its tools, or None where it can: the first arm
-    that names an MCP server or a hook and whose harness's adapter has no way to give them,
-    named with the arm and its harness. Arguments alone are every command's to give."""
+    that names an MCP server or a hook and whose harness's adapter has no way to give them, and
+    the first that names arguments and whose adapter gives a command none; each named with the
+    arm and its harness. An adapter the run does not have is refused elsewhere."""
     for arm in arms:
-        if not arm.tools.named:
-            continue
         adapter = adapters.get(arm.harness)
         if adapter is None:
             continue
-        refused = adapter.refused_tools()
-        if refused is not None:
-            return f"arm {arm.id}: {refused} (harness {arm.harness})"
+        if arm.tools.named:
+            refused = adapter.refused_tools()
+            if refused is not None:
+                return f"arm {arm.id}: {refused} (harness {arm.harness})"
+        if arm.tools.args and not adapter.gives_arguments():
+            return (
+                f"arm {arm.id}: the {adapter.kind} adapter gives a command no extra arguments"
+                f" (harness {arm.harness})"
+            )
     return None
 
 

@@ -235,15 +235,62 @@ class _V:
             out.append((k, s))
         return tuple(out)
 
-    def words(self, raw: object, path: str) -> tuple[str, ...]:
+    def words(self, raw: object, path: str, *, to_a_file: bool = False) -> tuple[str, ...]:
         """A list of words, run as they are written: no credential in it, and no placeholder that
-        nothing fills. Empty where none is written or none is left."""
+        nothing fills. With ``to_a_file``, for the command of a server or of a hook, which is
+        written among the trial's inputs before any sandbox is made: it names none of what a
+        sandbox gives after (:meth:`_sandbox_gives`). Empty where none is written or none is
+        left."""
         words = self.str_list(raw, path)
         for at, word in enumerate(words):
             self.placeholders(word, f"{path}[{at}]")
             if looks_like_credential(word):
                 self.err(f"{path}[{at}]", "value looks like a credential")
+            if to_a_file:
+                self._sandbox_gives(word, f"{path}[{at}]")
         return words
+
+    def _sandbox_gives(self, text: str, path: str) -> None:
+        """Refuse in ``text`` a placeholder a sandbox gives, the gateway's address and the
+        session's placeholder: written among the trial's inputs before any sandbox is made, it
+        would stand empty there."""
+        for named in ("credential", "base_url"):
+            if "{" + named + "}" in text:
+                self.err(
+                    path,
+                    f"names {{{named}}}, which a sandbox gives after the trial's inputs"
+                    " are written",
+                )
+
+    def tool(self, text: object, path: str, *, allow_empty: bool = False) -> str | None:
+        """A text of a server's or of a hook's, written among the trial's inputs before any
+        sandbox is made: a string, naming no placeholder that nothing fills and none that a
+        sandbox gives after (:meth:`_sandbox_gives`). Said and kept where it names one, for the
+        rest of the block is read."""
+        said = self.text(text, path, allow_empty=allow_empty)
+        if said is not None:
+            self.placeholders(said, path)
+            self._sandbox_gives(said, path)
+        return said
+
+    def tool_map(self, raw: object, path: str) -> tuple[tuple[str, str], ...]:
+        """A map of a server's strings — its environment, or the headers it is reached with —
+        each name and each value as :meth:`tool` reads one. A value that looks like a credential
+        is refused, as :meth:`str_map` refuses one."""
+        m = self.mapping(raw, path)
+        if m is None:
+            return ()
+        out: list[tuple[str, str]] = []
+        for key, value in sorted(m.items()):
+            named = self.tool(key, f"{path}.{key}")
+            said = self.tool(value, f"{path}.{key}", allow_empty=True)
+            if named is None or said is None:
+                continue
+            if looks_like_credential(said):
+                self.err(f"{path}.{key}", "value looks like a credential")
+                continue
+            out.append((named, said))
+        return tuple(out)
 
     def placeholders(
         self,
@@ -748,14 +795,14 @@ def _parse_hooks(v: _V, raw: object, path: str) -> tuple[Any, ...]:
         hm = v.mapping(item, where, frozenset({"event", "matcher", "command"}))
         if hm is None:
             continue
-        command = v.words(hm.get("command", []), f"{where}.command")
+        command = v.words(hm.get("command", []), f"{where}.command", to_a_file=True)
         if not command:
             v.err(f"{where}.command", "must not be empty")
         out.append(
             Hook(
                 event=v.text(hm.get("event"), f"{where}.event") or "",
                 command=command,
-                matcher=v.text(hm.get("matcher", ""), f"{where}.matcher", allow_empty=True) or "",
+                matcher=v.tool(hm.get("matcher", ""), f"{where}.matcher", allow_empty=True) or "",
             )
         )
     return tuple(out)
@@ -802,6 +849,19 @@ def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
     return tuple(out)
 
 
+def _in_the_address(url: str) -> bool:
+    """Whether ``url`` holds a credential in it: a password in its user information, or a user's
+    name or a value of its query that looks like one. An address is kept with the run and
+    written into the sandbox as it is, and is refused where a word holding one is."""
+    from urllib.parse import parse_qsl, urlsplit
+
+    held = urlsplit(url)
+    return held.password is not None or any(
+        looks_like_credential(said)
+        for said in (held.username or "", *(value for _, value in parse_qsl(held.query)))
+    )
+
+
 def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
     """The MCP servers of an arm's tools: each run by a command of its own or reached at a
     url, and never both; no two of one name, for the harness tells them apart by it."""
@@ -821,10 +881,12 @@ def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
         if name in named:
             v.err(f"{where}.name", f"two servers are named {name}")
         named.add(name)
-        command = v.words(sm.get("command", []), f"{where}.command")
-        url = v.text(sm.get("url", ""), f"{where}.url", allow_empty=True) or ""
+        command = v.words(sm.get("command", []), f"{where}.command", to_a_file=True)
+        url = v.tool(sm.get("url", ""), f"{where}.url", allow_empty=True) or ""
         if url and not url.startswith(("http://", "https://")):
             v.err(f"{where}.url", "expected an http:// or https:// URL")
+        if _in_the_address(url):
+            v.err(f"{where}.url", "looks like it holds a credential")
         if command and url:
             v.err(where, "a server is run by a command or reached at a url, not both")
         elif not command and not url:
@@ -835,11 +897,9 @@ def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
             McpServer(
                 name=name,
                 command=command,
-                env=v.str_map(sm.get("env", {}), f"{where}.env", check_placeholders=True),
+                env=v.tool_map(sm.get("env", {}), f"{where}.env"),
                 url=url,
-                headers=v.str_map(
-                    sm.get("headers", {}), f"{where}.headers", check_placeholders=True
-                ),
+                headers=v.tool_map(sm.get("headers", {}), f"{where}.headers"),
             )
         )
     return tuple(out)

@@ -103,6 +103,10 @@ class CliAdapter(HarnessAdapter):
             files={"prompt.txt": ctx.prompt.encode("utf-8"), **files},
         )
 
+    def gives_arguments(self) -> bool:
+        """The extra arguments are added to the command as they are written."""
+        return True
+
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
         _ = ctx
         usage, ok = _extract_usage(result.stdout, self.spec.usage)
