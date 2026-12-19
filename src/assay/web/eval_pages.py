@@ -1000,7 +1000,7 @@ def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
         return "the same tasks, prompt and setup"
     # Such a run's setup is a name of its own, which no other run's equals: the setup is
     # among what is named.
-    if UNRECORDED_SETUP in (a.setup_hash or "") or UNRECORDED_SETUP in (b.setup_hash or ""):
+    if any(one is not None and UNRECORDED_SETUP in one for one in (a.setup_hash, b.setup_hash)):
         return (
             f"another {', '.join(named[:-1])} and a setup not recorded"
             if len(named) > 1
