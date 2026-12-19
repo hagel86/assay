@@ -670,3 +670,15 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeho
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+# eval.supersede E1 fix-ups: equivalents named by the first gate run
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_38@24cf1bea: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_39@38369cba: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_47@57f46a5f: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_48@7234ef11: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_50@4193ab11: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_51@4bea0553: SQLite reads a keyword or a table's name whatever its case
+assay.eval.compare.x_render_text__mutmut_11@35649b79: compared is read only through `compared or ...`, and None is as false as False there
+assay.eval.compare.x__decided__mutmut_1@4b7c3ee4: an invariant of _pair, which always sets delta, ci and mde together or passes an unmatched pair that never reaches the assert
+assay.eval.compare.x__decided__mutmut_2@45e6a757: an invariant of _pair, which always sets delta, ci and mde together or passes an unmatched pair that never reaches the assert
+assay.eval.run.x_run_supersede__mutmut_4@4d94be10: the stream given is used whatever the condition reads, and with none print writes to sys.stdout by its own default
+assay.eval.run.x_run_supersede__mutmut_28@f38693a4: an invariant of supersede, which writes at and reason together or leaves the run unmarked

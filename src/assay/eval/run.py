@@ -983,11 +983,12 @@ def run_status(
     mark: dict[str, str | None] | None = None
     if st.run.superseded:
         at = st.run.superseded_at
-        assert at is not None
+        reason = st.run.supersede_reason
+        assert at is not None and reason is not None
         mark = {
             "by": st.run.superseded_by,
             "at": at.isoformat(),
-            "reason": st.run.supersede_reason or "",
+            "reason": reason,
         }
     if as_json:
         payload = {
