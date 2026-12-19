@@ -598,10 +598,9 @@ def overlay(
     image: str = DIGEST,
     tree: Path = TREE,
     command: Sequence[str] = OVERLAY,
-    tag: str = TAG,
     timeout: timedelta = TIMEOUT,
 ) -> str:
-    return overlay_install(image, tree, command, tag, timeout=timeout, process=fake)
+    return overlay_install(image, tree, command, timeout=timeout, process=fake)
 
 
 def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_written() -> None:
@@ -618,8 +617,10 @@ def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_wri
     digest = overlay(fake)
 
     assert digest == OTHER
-    assert len(fake.calls) == 5, f"expected create, start, commit, inspect, rm, got {fake.calls}"
-    create, start, commit, inspect, remove = fake.calls
+    assert len(fake.calls) == 6, (
+        f"expected create, start, commit, inspect, rm, rmi, got {fake.calls}"
+    )
+    create, start, commit, inspect, remove, untag = fake.calls
     name = create.argv[create.argv.index("--name") + 1]
     assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
     assert list(create.argv) == [
@@ -639,9 +640,11 @@ def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_wri
     ]
     assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
     assert list(start.argv) == ["docker", "start", "-a", name]
-    assert list(commit.argv) == ["docker", "commit", name, TAG]
-    assert list(inspect.argv) == ["docker", "image", "inspect", TAG]
+    tag = commit.argv[3]
+    assert re.fullmatch(r"assay-overlay-[0-9a-f]{12}", tag), commit.argv
+    assert list(inspect.argv) == ["docker", "image", "inspect", tag]
     assert list(remove.argv) == ["docker", "rm", "-f", name]
+    assert list(untag.argv) == ["docker", "rmi", tag]
 
 
 def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
@@ -652,17 +655,19 @@ def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
             (0, "", ""),
             (0, inspect_stdout("python", OTHER), ""),
             (0, "", ""),
+            (0, "", ""),
         ]
     )
 
     overlay(fake, timeout=timedelta(minutes=10))
 
-    create, start, commit, inspect, remove = fake.calls
+    create, start, commit, inspect, remove, untag = fake.calls
     assert create.timeout == 60.0
     assert start.timeout == 600.0  # the caller's box, in seconds
     assert commit.timeout == 1800.0
     assert inspect.timeout == 60.0
     assert remove.timeout == 10.0
+    assert untag.timeout == 10.0
 
 
 @pytest.mark.parametrize(
@@ -694,12 +699,14 @@ def test_a_failed_overlay_removes_the_container_and_raises_the_install_error(
     # The tail the error carries is what the failing call printed; the removal alone
     # follows it, and nothing else runs.
     answers = [cast("tuple[int, str, str] | Exception", item) for item in script]
+    answers.append((0, "", ""))  # the rmi that follows the removal
     fake = FakeProcess(answers)
 
     error = raised(lambda: overlay(fake), RunnerInstallError)
 
-    assert len(fake.calls) == len(script), f"{where}: {fake.calls}"
-    assert fake.calls[-1].argv[:3] == ("docker", "rm", "-f"), f"{where}: {fake.calls[-1].argv}"
+    assert len(fake.calls) == len(script) + 1, f"{where}: {fake.calls}"
+    assert fake.calls[-2].argv[:3] == ("docker", "rm", "-f"), f"{where}: {fake.calls[-2].argv}"
+    assert fake.calls[-1].argv[:2] == ("docker", "rmi"), f"{where}: {fake.calls[-1].argv}"
     assert error is not None
 
 
@@ -717,7 +724,6 @@ def test_the_overlay_s_log_tail_is_scrubbed_of_secrets() -> None:
             DIGEST,
             TREE,
             OVERLAY,
-            TAG,
             timeout=TIMEOUT,
             process=fake,
             secrets=("ghp_side-effect-free-token",),
@@ -732,13 +738,20 @@ def test_the_overlay_s_log_tail_is_scrubbed_of_secrets() -> None:
 def test_an_exception_between_the_overlay_s_calls_still_removes_the_container() -> None:
     error = RuntimeError("the commit exploded")
     fake = FakeProcess(
-        [(0, "", ""), (0, "", ""), cast("tuple[int, str, str] | Exception", error), (0, "", "")]
+        [
+            (0, "", ""),
+            (0, "", ""),
+            cast("tuple[int, str, str] | Exception", error),
+            (0, "", ""),
+            (0, "", ""),
+        ]
     )
 
     raised(lambda: overlay(fake), RuntimeError)
 
-    assert len(fake.calls) == 4, f"expected create, start, commit, rm, got {fake.calls}"
-    assert fake.calls[-1].argv[:2] == ("docker", "rm")
+    assert len(fake.calls) == 5, f"expected create, start, commit, rm, rmi, got {fake.calls}"
+    assert fake.calls[-2].argv[:2] == ("docker", "rm")
+    assert fake.calls[-1].argv[:2] == ("docker", "rmi")
 
 
 def test_a_container_that_started_and_exited_zero_is_committed_under_the_tag() -> None:
@@ -749,6 +762,7 @@ def test_a_container_that_started_and_exited_zero_is_committed_under_the_tag() -
             (0, "", ""),
             (0, "", ""),
             (0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), ""),
+            (0, "", ""),
             (0, "", ""),
         ]
     )
@@ -865,6 +879,18 @@ def test_a_freeze_over_its_time_box_answers_no_code_and_what_was_printed() -> No
         [
             (0, "", ""),
             subprocess.TimeoutExpired("docker start", 600.0),
+
+
+def test_a_timeout_tail_names_the_step_carries_the_output_and_scrubs_it() -> None:
+    expired = subprocess.TimeoutExpired(
+        "docker start", 600.0, output=b"Collecting ghp_timeout-tail-secret\n", stderr=b"warmup line"
+    )
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            expired,
+            (0, "", ""),
+
             (0, "", ""),
         ]
     )
@@ -889,6 +915,144 @@ def test_a_freeze_image_not_pinned_by_digest_is_refused_before_any_process() -> 
 
     raised(lambda: freeze(fake, image="registry.invalid/acme:3.2"), ValueError)
     raised(lambda: freeze(fake, tree=Path("relative/tree")), ValueError)
+
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_timeout-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "docker start" in said, said  # names the step and its container
+    assert "went over its time box" in said, said
+    assert "warmup line" in said, said  # stdout and stderr are both in the tail
+    assert "ghp_timeout-tail-secret" not in said, said
+    assert "***" in said, said
+    assert "None" not in said, said
+
+
+def test_a_failed_create_names_the_step_and_scrubs_the_tail() -> None:
+    fake = FakeProcess(
+        [
+            (1, "would send ghp_create-tail-secret to the registry", ""),
+            (0, "", ""),
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_create-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "docker create" in said, said
+    assert "ghp_create-tail-secret" not in said, said
+    assert "***" in said, said
+
+
+def test_a_failed_inspect_names_the_step_and_scrubs_the_tail() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (0, "", ""),
+            (1, "", "would pull ghp_inspect-tail-secret"),
+            (0, "", ""),
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_inspect-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "docker image inspect" in said, said
+    assert "ghp_inspect-tail-secret" not in said, said
+    assert "***" in said, said
+
+
+def test_a_no_id_inspect_names_the_tag_and_the_cli_cannot_start_names_the_error() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (0, "", ""),
+            (0, "[]", ""),
+            (0, "", ""),
+            (0, "", ""),
+        ]
+    )
+    error = raised(lambda: overlay(fake), RunnerInstallError)
+    assert "assay-overlay-" in str(error), str(error)
+
+    cannot_start = FakeProcess([(0, "", ""), OSError("docker: not found"), (0, "", "")])
+    error = raised(lambda: overlay(cannot_start), RunnerInstallError)
+    assert "docker: not found" in str(error), str(error)
+
+
+def test_a_nonzero_start_tail_is_joined_from_both_streams() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (1, "from stdout: ghp_join-tail-secret", "from stderr"),
+            (1, "", "gone"),
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_join-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "from stdout" in said and "from stderr" in said, said
+    assert "ghp_join-tail-secret" not in said and "***" in said, said
+
+
+def test_an_overlay_tree_with_a_colon_is_refused_naming_the_tree() -> None:
+    fake = FakeProcess([])
+
+    for tree in (Path("relative/tree"), Path("/odd:colon/tree")):
+        try:
+            overlay(fake, tree=tree)
+        except ValueError as error:
+            assert str(tree) in str(error), str(error)
+            assert "must be an absolute path" in str(error), str(error)
+        else:
+            pytest.fail(f"{tree} was not refused")
+
 
     assert fake.calls == []
 
@@ -932,3 +1096,58 @@ def test_a_build_without_a_mirror_passes_no_build_arg() -> None:
         TAG,
         "/env",
     ]
+
+
+def test_the_fake_docker_answers_every_verb_and_runs_its_hooks() -> None:
+    from assay.testing.fake_docker import FakeDocker
+    from assay.testing.fake_docker import inspect_record as _ir
+
+    seen: list[str] = []
+    fake = FakeDocker(
+        build_results=[(0, "built", "")],
+        inspect_results=[(0, _ir(DIGEST), "")],
+        create_results=[(0, "created", "")],
+        start_results=[(0, "started", "")],
+        commit_results=[(0, "committed", "")],
+        rm_results=[(0, "removed", "")],
+        on_call={"start": lambda call: seen.append("hooked " + call.argv[3])},
+    )
+
+    assert fake(["docker", "build", "--file", "x"], {}, 5.0) == (0, "built", "")
+    assert fake(["docker", "image", "inspect", DIGEST], {}, 5.0)[1] == _ir(DIGEST)
+    assert fake(["docker", "create", "--name", "n"], {}, 5.0) == (0, "created", "")
+    assert fake(["docker", "start", "-a", "container-x"], {}, 5.0) == (0, "started", "")
+    assert seen == ["hooked container-x"]
+    assert fake(["docker", "commit", "n", "t"], {}, 5.0) == (0, "committed", "")
+    assert fake(["docker", "rm", "-f", "n"], {}, 5.0) == (0, "removed", "")
+
+
+def test_the_fake_docker_fails_loudly_past_its_script() -> None:
+    from assay.testing.fake_docker import FakeDocker
+
+    fake = FakeDocker(create_results=[(0, "", "")])
+    fake(["docker", "create", "--name", "n"], {}, 5.0)
+
+    with pytest.raises(AssertionError) as exc:
+        fake(["docker", "create", "--name", "n"], {}, 5.0)
+    assert "past its script" in str(exc.value), str(exc.value)
+    assert "docker" in str(exc.value), str(exc.value)
+    assert "create" in str(exc.value), str(exc.value)
+
+
+def test_the_fake_docker_refuses_an_unscripted_verb_and_hooks_a_scripted_one() -> None:
+    from assay.testing.fake_docker import FakeDocker
+
+    fake = FakeDocker(rm_results=[(0, "", "")])
+    with pytest.raises(AssertionError) as exc:
+        fake(["docker", "kill", "n"], {}, 5.0)
+    assert "unscripted command" in str(exc.value), str(exc.value)
+    assert "kill" in str(exc.value), str(exc.value)
+
+    seen: list[str] = []
+    hooked = FakeDocker(
+        rm_results=[(0, "", "")], on_call={"rm": lambda call: seen.append(call.argv[3])}
+    )
+    hooked(["docker", "rm", "-f", "container-y"], {}, 5.0)
+    assert seen == ["container-y"]
+

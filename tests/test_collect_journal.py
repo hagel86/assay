@@ -8,6 +8,7 @@ No test reaches the network or a docker daemon.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -28,7 +29,14 @@ from test_collect_pipeline import History, good, report
 import assay.collect.registry as registry
 from assay.catalog.store import FileCatalog
 from assay.cli import main
-from assay.collect.journal import RunJournal, funnel, page_cursor, read_events
+from assay.collect.journal import (
+    JournalError,
+    RunJournal,
+    find_journal,
+    funnel,
+    page_cursor,
+    read_events,
+)
 from assay.config.loader import config_hash, load_config
 from assay.git import GitError
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -1326,3 +1334,147 @@ def test_the_funnel_sums_repeated_reasons_within_one_source() -> None:
     total = report["total"]
     assert isinstance(total, dict)
     assert total["skipped"] == {"merge_target": 2}
+
+
+# --- pins the whole-file judgment of journal.py surfaced ----------------------------
+
+
+def test_the_page_line_holds_a_none_cursor_for_a_page_without_a_cursor(tmp_path: Path) -> None:
+    journal = RunJournal(tmp_path, "run-1")
+    journal.page("a", 0, 1, (None, 3))
+    journal.page("a", 1, 1, None)
+    journal.close()
+
+    events = read_events(journal.path)
+    assert events[0]["cursor"] == [None, 3]
+    assert events[1]["cursor"] is None
+
+
+def test_page_cursor_answers_none_for_a_cursor_whose_time_is_not_text(
+    tmp_path: Path,
+) -> None:
+    events = [{"kind": "page", "source": "a", "page": 0, "pulls": 1, "cursor": [None, 3]}]
+
+    assert page_cursor(events, "a") is None
+
+
+def test_page_cursor_answers_none_for_an_empty_cursor(tmp_path: Path) -> None:
+    events = [{"kind": "page", "source": "a", "page": 0, "pulls": 1, "cursor": []}]
+
+    assert page_cursor(events, "a") is None
+
+
+def test_find_journal_without_a_run_id_answers_the_latest_started_journal(tmp_path: Path) -> None:
+    (tmp_path / "state").mkdir()
+    early = tmp_path / "state" / "early.jsonl"
+    late = tmp_path / "state" / "late.jsonl"
+    early.write_text(json.dumps({"kind": "run_start", "ts": "2026-01-01T00:00:00+00:00"}) + "\n")
+    late.write_text(json.dumps({"kind": "run_start", "ts": "2026-06-01T00:00:00+00:00"}) + "\n")
+    os.utime(early, (1_000_000, 1_000_000))
+    os.utime(late, (2_000_000, 2_000_000))
+
+    assert find_journal(tmp_path, None) == late
+
+
+def test_find_journal_falls_back_to_the_mtime_when_no_journal_records_a_start(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "state").mkdir()
+    old = tmp_path / "state" / "old.jsonl"
+    new = tmp_path / "state" / "new.jsonl"
+    old.write_text("not a start line\n")
+    new.write_text("not a start line either\n")
+    os.utime(old, (1_000_000, 1_000_000))
+    os.utime(new, (2_000_000, 2_000_000))
+
+    assert find_journal(tmp_path, None) == new
+
+
+def test_an_image_built_event_names_the_source_and_the_digest(tmp_path: Path) -> None:
+    journal = RunJournal(tmp_path, "run-1")
+
+    journal.image_built("a", "sha256:" + "aa" * 32)
+    journal.image_overlaid("b", "sha256:" + "bb" * 32, "sha256:" + "cc" * 32)
+    journal.image_rebuilt("c", "sha256:" + "dd" * 32)
+    journal.image_reused("d", "sha256:" + "ee" * 32)
+    journal.close()
+
+    events = read_events(journal.path)
+    built = next(event for event in events if event["kind"] == "image_built")
+    overlaid = next(event for event in events if event["kind"] == "image_overlaid")
+    rebuilt = next(event for event in events if event["kind"] == "image_rebuilt")
+    reused = next(event for event in events if event["kind"] == "image_reused")
+    assert (built["source"], built["digest"]) == ("a", "sha256:" + "aa" * 32)
+    assert (overlaid["source"], overlaid["digest"], overlaid["lock"]) == (
+        "b",
+        "sha256:" + "bb" * 32,
+        "sha256:" + "cc" * 32,
+    )
+    assert (rebuilt["source"], rebuilt["digest"]) == ("c", "sha256:" + "dd" * 32)
+    assert (reused["source"], reused["digest"]) == ("d", "sha256:" + "ee" * 32)
+
+
+def test_a_source_aborted_event_is_one_json_object_with_a_time(tmp_path: Path) -> None:
+    journal = RunJournal(tmp_path, "run-1")
+    journal.source_aborted("a", "transport")
+    journal.close()
+
+    events = read_events(journal.path)
+    assert events[0]["kind"] == "source_aborted"
+    assert events[0]["source"] == "a"
+    assert datetime.fromisoformat(str(events[0]["ts"])) is not None
+
+
+def test_the_funnel_counts_a_source_across_repeated_events(tmp_path: Path) -> None:
+    events: list[dict[str, object]] = [
+        {"kind": "run_start", "ts": "2026-01-01T00:00:00+00:00", "run_id": "r", "sources": ["a"]},
+        {"kind": "page", "source": "a", "page": 0, "pulls": 2, "cursor": None},
+        {"kind": "page", "source": "a", "page": 1, "pulls": 3, "cursor": None},
+        {"kind": "candidate_finished", "source": "a", "outcome": "admitted", "code": None},
+        {"kind": "candidate_finished", "source": "a", "outcome": "admitted", "code": None},
+        {"kind": "candidate_finished", "source": "a", "outcome": "review", "code": None},
+        {"kind": "candidate_finished", "source": "a", "outcome": "rejected", "code": "x"},
+        {"kind": "candidate_finished", "source": "a", "outcome": "rejected", "code": "y"},
+        {"kind": "candidate_finished", "source": "a", "outcome": "rejected", "code": "z"},
+        {"kind": "candidate_finished", "source": "a", "outcome": "duplicate", "code": None},
+        {"kind": "candidate_finished", "source": "a", "outcome": "duplicate", "code": None},
+        {"kind": "source_aborted", "source": "a", "class": "git"},
+        {"kind": "run_end", "ts": "2026-01-02T00:00:00+00:00", "state": "finished"},
+    ]
+
+    report = funnel(events, run_id="r", live_holder=None)
+    sources = report["sources"]
+    assert isinstance(sources, dict)
+    entry = sources["a"]
+    assert entry["listed"] == 5
+    assert entry["admitted"] == 2
+    assert entry["review"] == 1
+    assert entry["rejected"] == 3
+    assert entry["duplicate"] == 2
+    assert entry["aborted"] == 1
+
+
+def test_the_counts_line_joins_two_skip_reasons_with_a_comma() -> None:
+    from assay.collect.journal import counts_line
+
+    line = counts_line({"listed": 1, "skipped": {"no_test_change": 1, "not_merged": 2}})
+
+    assert "no_test_change 1, not_merged 2" in line, line
+
+
+def test_read_events_names_the_number_of_a_line_that_is_not_json(tmp_path: Path) -> None:
+    path = tmp_path / "run.jsonl"
+    path.write_text('{"kind": "run_start"}\nnot json\n', encoding="utf-8")
+
+    with pytest.raises(JournalError) as exc:
+        read_events(path)
+    assert "line 2" in str(exc.value)
+
+
+def test_read_events_names_the_number_of_a_line_that_is_not_an_object(tmp_path: Path) -> None:
+    path = tmp_path / "run.jsonl"
+    path.write_text('{"kind": "run_start"}\n[1, 2]\n', encoding="utf-8")
+
+    with pytest.raises(JournalError) as exc:
+        read_events(path)
+    assert "line 2" in str(exc.value)

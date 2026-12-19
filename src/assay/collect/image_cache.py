@@ -61,8 +61,8 @@ def image_key(source_id: str, dockerfile_ref: str, lock_digest: str, *, mirror: 
     build was made under, since a build made with another mirror is another image."""
     digest = hashlib.sha256()
     for field in (source_id, dockerfile_ref, lock_digest, mirror):
-        data = field.encode("utf-8")
-        digest.update(len(data).to_bytes(8, "big") + data)
+        data = field.encode()
+        digest.update(len(data).to_bytes(8) + data)
     return digest.hexdigest()
 
 
@@ -105,7 +105,7 @@ class ImageCache:
         self.root.mkdir(parents=True, exist_ok=True)
         temporary = self.root / f".{key}.{uuid.uuid4().hex}.tmp"
         try:
-            temporary.write_text(json.dumps(_entry_to(entry), sort_keys=True), encoding="utf-8")
+            temporary.write_text(json.dumps(_entry_to(entry), sort_keys=True))
             os.replace(temporary, self.root / f"{key}.json")
         finally:
             with contextlib.suppress(OSError):  # best effort: the rename has won or not

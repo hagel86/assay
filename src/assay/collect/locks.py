@@ -52,7 +52,7 @@ def lock_digest(tree: Path, *, extra: Sequence[str] = ()) -> str:
     globs, as ``environment.lockfiles`` does. A symlink is never followed."""
     patterns = (*DEFAULT_LOCKFILES, *extra)
     found: list[tuple[str, str]] = []
-    for root, directories, files in os.walk(tree, followlinks=False):
+    for root, directories, files in os.walk(tree):
         here = Path(root)
         directories[:] = sorted(name for name in directories if not (here / name).is_symlink())
         for name in sorted(files):
@@ -62,14 +62,17 @@ def lock_digest(tree: Path, *, extra: Sequence[str] = ()) -> str:
             relative = path.relative_to(tree).as_posix()
             if not any(glob_match(pattern, relative) for pattern in patterns):
                 continue
-            found.append((relative, _content_ref(path)))
+            try:
+                found.append((relative, _content_ref(path)))
+            except OSError:
+                continue  # a lock file that has gone or cannot be read is no lock here
     if not found:
         return ""
     digest = hashlib.sha256()
     for relative, ref in sorted(found):
         for field in (relative, ref):
-            data = field.encode("utf-8")
-            digest.update(len(data).to_bytes(8, "big") + data)
+            data = field.encode()
+            digest.update(len(data).to_bytes(8) + data)
     return "sha256:" + digest.hexdigest()
 
 

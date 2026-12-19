@@ -12,7 +12,9 @@ import hashlib
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 from hypothesis import given
@@ -248,3 +250,73 @@ def test_a_tree_of_ten_thousand_files_is_walked_without_recursion(tmp_path: Path
     assert lock_digest(tree) == expected_digest(
         [(path, data) for path, data in files if path.endswith("Cargo.lock")]
     )
+
+
+def test_a_matched_lock_file_nobody_can_read_is_skipped(tmp_path: Path) -> None:
+    tree = make_tree(tmp_path, [("requirements.lock", b"one\n"), ("Cargo.lock", b"secret\n")])
+    os.chmod(tree / "Cargo.lock", 0o000)
+
+    # the digest is over what could be read: a tree with a lock file nobody can read
+    # digests as one without it
+    assert lock_digest(tree) == expected_digest([("requirements.lock", b"one\n")])
+    os.chmod(tree / "Cargo.lock", 0o644)  # let the test's own cleanup take the tree away
+
+
+def test_a_lock_file_that_vanishes_before_the_read_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = make_tree(tmp_path, [("a/requirements.lock", b"one\n"), ("b/Cargo.lock", b"two\n")])
+    real_open = cast("Callable[..., object]", Path.open)
+
+    def flaky_open(path: Path, *args: object, **kwargs: object) -> object:
+        if path.name == "Cargo.lock":
+            # a lock file that has gone behaves like one that cannot be read
+            raise FileNotFoundError(2, "No such file or directory")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+
+    assert lock_digest(tree) == expected_digest([("a/requirements.lock", b"one\n")])
+
+
+def test_a_lockfiles_glob_ending_in_a_slash_ends_the_dry_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # pinned here: the run refuses a lockfiles glob that can match no file, as it
+    # refuses every glob here
+    import yaml
+
+    document = {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": f"file://{tmp_path / 'catalog'}",
+        "review": {"required": False, "mode": "auto"},
+        "sources": [
+            {
+                "id": "a",
+                "provider": "github",
+                "repo": "acme/a",
+                "visibility": "public",
+                "tenant": "platform",
+                "default_branch": "main",
+                "issue_tracker": {"type": "none"},
+                "environment": {
+                    "image": "registry.example.net/assay/a@sha256:" + "ab12" * 16,
+                    "test_cmd": ["python", "-m", "pytest", "tests"],
+                    "lockfiles": ["**/conan.lock/"],
+                },
+            }
+        ],
+    }
+    config = tmp_path / "collector.yaml"
+    config.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    from assay.cli import main
+
+    code = main(["collect", "--config", str(config), "--dry-run"])
+    said = capsys.readouterr().err
+
+    assert code != 0, said
+    assert "**/conan.lock/" in said, said
