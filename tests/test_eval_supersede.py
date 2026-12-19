@@ -306,6 +306,21 @@ def test_a_reason_longer_than_the_bound_is_refused(tmp_path: Path) -> None:
     assert after is not None and after.superseded is False
 
 
+def test_a_reason_of_the_bound_itself_is_kept_whole(tmp_path: Path) -> None:
+    """A reason of exactly 500 characters is inside the bound, wherever the characters sit."""
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    marked = store.supersede("run-1", reason="x" * 500)
+    assert marked.supersede_reason == "x" * 500
+    # The bound counts characters, not the bytes a character is made of.
+    marked = store.supersede("run-1", reason="x" * 499 + "\u00e9")
+    assert marked.supersede_reason == "x" * 499 + "\u00e9"
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.supersede_reason == "x" * 499 + "\u00e9"
+
+
 @pytest.mark.parametrize(
     ("run_id", "given", "said"),
     [

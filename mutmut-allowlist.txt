@@ -677,12 +677,12 @@ assay.eval.baseline.x_record_baseline__mutmut_103@bad54b0b: zip's strict check h
 assay.eval.baseline.x_record_baseline__mutmut_104@39a7f5fc: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
 assay.eval.baseline.x_record_baseline__mutmut_64@d1b8b197: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 # eval: a reason that is one line, a mark that says why, and the reading of both
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_46@f28fb490: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_47@88c51edd: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_56@e308a322: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_57@b530929a: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_59@b381e926: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_60@6bd75901: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_61@f28fb490: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_62@88c51edd: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_71@e308a322: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_72@b530929a: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_74@b381e926: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_75@6bd75901: SQLite reads a keyword or a table's name whatever its case
 assay.eval.compare.x_render_text__mutmut_11@ae0655ee: the compared flag is read only through `or` with a boolean and by an `if`, so None and False render the same
 assay.eval.compare.x_render_text__mutmut_29@e95b0962: no line the renderer appends begins or ends with whitespace, so the final strip is a no-op
 assay.eval.compare.x_decide_verdict__mutmut_23@6200e697: the side is decided only after the guard demanded a gap of at least MIN_GAP, so delta is never 0 there
@@ -701,8 +701,8 @@ assay.eval.run.x_run_supersede__mutmut_4@c4ed7044: out is None where no stream i
 assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
-assay.web.eval_pages.x__trends_of__mutmut_63@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
-assay.web.eval_pages.x__trends_of__mutmut_103@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
+assay.web.eval_pages.x__trends_of__mutmut_81@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
+assay.web.eval_pages.x__trends_of__mutmut_121@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
 # eval.baseline on the page: what the record always carries, and what no quoting escapes
 assay.web.eval_extra.x_baseline_note__mutmut_4@2130c0a3: the piece is written only of a run whose baseline blob is there, so the fallback of the or is read nowhere
 assay.web.eval_extra.x_baseline_note__mutmut_24@7d025457: the record always carries the key, so the default of the get is read nowhere

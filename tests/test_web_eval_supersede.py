@@ -240,9 +240,3 @@ def test_two_superseded_runs_of_one_cohort_are_said_in_the_plural_and_the_link(
         '&amp;superseded=1">Draw superseded runs</a>'
     ) in page
 
-
-def _flattened(page: str) -> str:
-    """The page as a browser reads the attribute values: the escaped characters unescaped."""
-    import html
-
-    return html.unescape(page)
