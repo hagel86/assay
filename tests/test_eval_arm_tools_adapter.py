@@ -38,6 +38,13 @@ _SETTINGS_FILE = "/assay/in/assay-settings.json"
 _MCP_FLAGS = ("--mcp-config", _MCP_FILE, "--strict-mcp-config")
 _SETTINGS_FLAGS = ("--settings", _SETTINGS_FILE)
 _REFUSED = "the {kind} adapter has no way to give a harness MCP servers or hooks"
+# What the generic adapter refuses, now it has a way to give the servers: one that names no
+# words for the config file, and hooks, which have no generic shape.
+_NO_WORDS = (
+    "the cli adapter has no way to give a harness MCP servers: mcp_args under the harness"
+    " names the words that take an MCP config file"
+)
+_NO_HOOKS = "the cli adapter has no way to give a harness hooks: no shape of them is generic"
 
 
 def _spec(**what: Any) -> Any:
@@ -225,29 +232,61 @@ def test_the_generic_adapter_gives_the_extra_arguments_to_its_command() -> None:
 
 
 @pytest.mark.parametrize(
-    "tools",
+    ("tools", "said"),
     [
-        pytest.param(ToolsSpec(mcp_servers=(_SERVER,)), id="a-server"),
-        pytest.param(ToolsSpec(mcp_servers=(_REMOTE,)), id="a-remote-server"),
-        pytest.param(ToolsSpec(hooks=(Hook("Stop", ("true",)),)), id="a-hook"),
+        pytest.param(
+            ToolsSpec(mcp_servers=(_SERVER,)),
+            _NO_WORDS,
+            id="a-server",
+        ),
+        pytest.param(
+            ToolsSpec(mcp_servers=(_REMOTE,)),
+            _NO_WORDS,
+            id="a-remote-server",
+        ),
+        pytest.param(
+            ToolsSpec(hooks=(Hook("Stop", ("true",)),)),
+            _NO_HOOKS,
+            id="a-hook",
+        ),
     ],
 )
-def test_the_generic_adapter_refuses_servers_and_hooks_naming_its_harness(tools: ToolsSpec) -> None:
-    # It knows no way to pass them: nothing is silently left out.
+def test_the_generic_adapter_refuses_servers_and_hooks_naming_its_harness(
+    tools: ToolsSpec, said: str
+) -> None:
+    # The harness names no mcp_args, and hooks have no generic shape: nothing is silently
+    # left out.
     with pytest.raises(ConfigError) as refused:
         CliAdapter(_spec()).invocation(_with(tools))
 
-    assert refused.value.problems == ("harnesses.claude_code: " + _REFUSED.format(kind="cli"),)
+    assert refused.value.problems == (f"harnesses.claude_code: {said}",)
 
 
 def test_an_adapter_that_says_nothing_of_tools_says_it_cannot_give_servers_and_hooks() -> None:
     # Such an adapter never asks for an arm's tools, so it cannot refuse them at an
-    # invocation: it says of itself that it has no way, and a run refuses the arm before any.
+    # invocation: asked of tools that name anything, it says it has no way, and a run refuses
+    # the arm before any trial. Tools that name nothing ask for nothing.
+    bare = _Bare(HarnessSpec(name="bare", adapter="bare"))
+    named = ToolsSpec(mcp_servers=(_SERVER,))
+
+    assert bare.refused_tools(named) == _REFUSED.format(kind="bare")
+    assert bare.refused_tools(ToolsSpec()) is None
+    assert CliAdapter(_spec()).refused_tools(named) == _NO_WORDS
+    assert ClaudeCodeAdapter(_spec()).refused_tools(named) is None
+
+
+def test_the_default_gives_nothing_and_refuses_named_tools_naming_the_harness() -> None:
+    # An adapter that does not say how it gives tools has the interface's own: nothing is
+    # given where the arm names nothing, and an arm that names anything is refused in the
+    # harness's name, by the adapter's own answer.
     bare = _Bare(HarnessSpec(name="bare", adapter="bare"))
 
-    assert bare.refused_tools() == _REFUSED.format(kind="bare")
-    assert CliAdapter(_spec()).refused_tools() == _REFUSED.format(kind="cli")
-    assert ClaudeCodeAdapter(_spec()).refused_tools() is None
+    assert bare.given_tools(ToolsSpec(), lambda text: text, "/assay/in") == ((), {})
+
+    with pytest.raises(ConfigError) as refused:
+        bare.given_tools(ToolsSpec(hooks=(_HOOK,)), lambda text: text, "/assay/in")
+
+    assert refused.value.problems == ("harnesses.bare: " + _REFUSED.format(kind="bare"),)
 
 
 def test_an_adapter_says_whether_it_gives_a_command_extra_arguments() -> None:
@@ -308,7 +347,7 @@ def test_what_is_said_of_a_run_whose_adapter_cannot_give_an_arm_its_tools() -> N
     assert arm_tools.unsupported(adapters, config(ok, quiet).arms) is None
     # The harness's adapter is the one asked, whoever serves it.
     assert arm_tools.unsupported({"claude": generic}, config(ok, quiet).arms) == (
-        "arm ok: " + _REFUSED.format(kind="cli") + " (harness claude)"
+        "arm ok: " + _NO_WORDS + " (harness claude)"
     )
 
 
@@ -347,4 +386,77 @@ def test_an_arm_whose_harness_has_no_adapter_here_is_passed_over() -> None:
 
     said = arm_tools.unsupported({"generic": CliAdapter(_spec(name="generic"))}, [first, second])
 
-    assert said == f"arm second: {_REFUSED.format(kind='cli')} (harness generic)"
+    assert said == f"arm second: {_NO_WORDS} (harness generic)"
+
+
+def test_a_harness_naming_words_its_adapter_does_not_read_is_refused() -> None:
+    # `mcp_args` is how the generic adapter's harness declares the words that take the
+    # servers' file. An adapter that writes no such file reads none: a harness that names the
+    # words to it is refused before any trial, naming the harness and the adapter's kind, and
+    # an arm of it is never run on servers the harness would silently never see.
+    from assay.eval import tools as arm_tools
+
+    _WORDS = ["--mcp-config", "{mcp_config}"]
+
+    def config(harness: dict[str, Any], arm: dict[str, Any]) -> Any:
+        return parse_eval_config(
+            {
+                "schema_version": 1,
+                "catalog": "file:///srv/assay/catalog",
+                "workdir": "/srv/assay/eval-work",
+                "budget": {"max_trials": 50, "max_wall_hours": 12},
+                "harnesses": {"cc": harness},
+                "arms": [arm],
+            }
+        )
+
+    said = arm_tools.unsupported(
+        {"cc": ClaudeCodeAdapter(_spec(mcp_args=tuple(_WORDS)))},
+        config(
+            {"adapter": "claude_code", "command": list(_COMMAND), "mcp_args": _WORDS},
+            {"id": "quiet", "harness": "cc", "model": "m"},
+        ).arms,
+    )
+    assert said == "arm quiet: the claude_code adapter does not read mcp_args (harness cc)"
+
+    # The generic adapter reads them, and the servers are given: nothing is refused.
+    assert (
+        arm_tools.unsupported(
+            {"cc": CliAdapter(_spec(name="generic", mcp_args=tuple(_WORDS)))},
+            config(
+                {"adapter": "cli", "command": list(_COMMAND), "mcp_args": _WORDS},
+                {
+                    "id": "quiet",
+                    "harness": "cc",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER_YAML]},
+                },
+            ).arms,
+        )
+        is None
+    )
+
+    # A harness that names no words asks nothing of its adapter.
+    assert (
+        arm_tools.unsupported(
+            {"cc": ClaudeCodeAdapter(_spec())},
+            config(
+                {"adapter": "claude_code", "command": list(_COMMAND)},
+                {
+                    "id": "quiet",
+                    "harness": "cc",
+                    "model": "m",
+                    "tools": {"mcp_servers": [_SERVER_YAML]},
+                },
+            ).arms,
+        )
+        is None
+    )
+
+
+def test_who_reads_the_words_of_a_harness() -> None:
+    # The generic adapter and each built on it read `mcp_args`; one that writes the servers'
+    # file itself does not; the interface's own reads none.
+    assert CliAdapter(_spec()).reads_mcp_args is True
+    assert ClaudeCodeAdapter(_spec()).reads_mcp_args is False
+    assert _Bare(HarnessSpec(name="bare", adapter="bare")).reads_mcp_args is False

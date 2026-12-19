@@ -373,7 +373,20 @@ harness and model can differ in these alone. A server is run by a command of its
 (`command`, `env`) or reached at an address (`url`, `headers`). The config describes them as
 any harness takes them; the harness's adapter translates them — `claude_code` passes the
 servers with `--mcp-config` and the hooks with `--settings` — and an adapter with no way to
-pass them, or to give the arguments, refuses the arm before the run starts. A server's and a
+pass them, or to give the arguments, refuses the arm before the run starts. On a generic
+`cli` harness the servers are declared by `mcp_args` under the harness, the words that take a
+config file on its command, with `{mcp_config}` where the file's path goes:
+`mcp_args: ["--mcp-config", "{mcp_config}", "--strict-mcp-config"]`. The arm's servers are
+then given in one file among the trial's inputs, `assay-mcp.json`, in the shape most
+harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
+"env": {...}}` or `{"url": ..., "headers": {...}}` — and the words are added to the command
+with the file's path in the place of `{mcp_config}`. `{mcp_config}` is to stand once, as a
+word of its own; any other placeholder in the words is refused when the config loads, naming
+the word's place in the list. The words are read by the `cli` adapter
+and those built on it; naming them for an adapter that writes no servers' file of its own is
+refused before the run starts, naming the harness. Hooks have no generic shape and are
+refused on a `cli` harness whatever it names, as are servers on a harness that names no
+`mcp_args`. A server's and a
 hook's texts are written before the sandbox is made, so they name neither `{credential}` nor
 `{base_url}`; an argument may. A server reached at an address is reached only where the
 sandbox can reach it — on Docker, nowhere but through the gateway in front of the

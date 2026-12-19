@@ -131,6 +131,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers and how many hooks and arguments it named, says `none` where the arm named none, and says
   of an arm recorded before that none is recorded. An arm that names no tools, and a config whose
   arms name none, run and hash as they did.
+- A generic `cli` harness says how its command takes an MCP config file, and so takes an arm's
+  servers: `mcp_args` under the harness is the list of words, with `{mcp_config}` where the file's
+  path goes — `mcp_args: ["--mcp-config", "{mcp_config}", "--strict-mcp-config"]` — said once and
+  as a word of its own, and read as the command's own words are read: a placeholder nothing fills
+  is refused with its word's place in the list, and so are `{credential}` and `{base_url}`, which
+  a sandbox gives after the trial's inputs are written. An arm that names servers on such a
+  harness is given one file among the trial's inputs, `assay-mcp.json`, in the shape most
+  harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
+  "env": {...}}` or `{"url": ..., "headers": {...}}`, its texts rendered as the command's are —
+  and the words are added to the command with the file's path in the place of `{mcp_config}`,
+  after the arm's arguments. The words are read by the `cli` adapter and those built on it; a
+  harness that names them for an adapter that writes no servers' file of its own is refused
+  before the run starts, naming the harness. An arm that names no server is given no file and
+  no word, whatever
+  the words say. Hooks have no generic shape and are refused on a `cli` harness whatever it
+  names, as are servers on a harness that names no words: the refusal says that `mcp_args` under
+  the harness is how a harness declares it. The words take part in the arm's fingerprint the way
+  the command does, and a config that names none loads, plans and hashes as it did.
+  `HarnessAdapter.refused_tools` is asked of an arm's tools now, and says why *these* cannot be
+  given; the default refuses either, as it did.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
