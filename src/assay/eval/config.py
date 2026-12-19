@@ -779,7 +779,7 @@ def _in_the_address(url: str) -> bool:
     values = [value for word in bare for _, value in parse_qsl(word)]
     return (
         held.password is not None
-        or ":" in unquote(held.username or "")
+        or (held.username is not None and ":" in unquote(held.username))
         or any(
             looks_like_credential(unquote(said)) for said in (held.username, *values, *bare) if said
         )
