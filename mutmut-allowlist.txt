@@ -721,3 +721,6 @@ assay.web.eval_extra.x_runs_row__mutmut_24@b2096818: quoting never escapes a let
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
 assay.eval.metrics.x_trends__mutmut_50@a25c4b44: a run that is a baseline holds only the human's arm and is read only where the baselines were asked for, so the second reading of the record changes nothing
+assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
+assay.eval.run.x_run_baseline_record__mutmut_34@9e8526c9: the record always writes the blob, so the fallback of the or is read nowhere
+assay.eval.run.x_run_baseline_show__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
