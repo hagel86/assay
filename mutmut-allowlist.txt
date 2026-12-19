@@ -659,6 +659,12 @@ assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its firs
 assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 
 assay.eval.trees.x_open_again__mutmut_12@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
+assay.eval.trial.x_execute_trial__mutmut_68@1efcba12: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_154@2fbe9604: where the sandbox names no placeholder, the word that stands in for one is false, as its absence is, so no scrubbing reads it
+assay.eval.trial.x_execute_trial__mutmut_156@c4bf4c27: where the sandbox names no placeholder, the word that stands in for one is false, as its absence is, so no scrubbing reads it
+assay.eval.trial.x_execute_trial__mutmut_348@f9727675: an extraction that is refused ends the trial where it stands, so the empty patch that stands in for one is read by nobody
+
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁgiven_tools__mutmut_9@a6d29d9b: the flag of the mode-none branch is read by report only where the usage is not none, and the branch runs only where it is: no input reaches it
 
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
