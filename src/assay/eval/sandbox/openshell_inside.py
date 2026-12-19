@@ -1,6 +1,6 @@
 """What runs inside a sandbox for the backend, and what comes back from it (EV19).
 
-The backend sends five scripts in with ``sandbox exec`` and one archive in with ``sandbox
+The backend sends seven scripts in with ``sandbox exec`` and one archive in with ``sandbox
 upload``, and reads the sandbox's log back. Each script's first line names it, so that a
 double can tell the backend's commands from the agent's, and each says what it has to say one
 fact to a line. ``sh`` in a task image is dash: no script has a bashism.
@@ -72,6 +72,90 @@ groups_of() {
 }
 s=$(cat /proc/$$/stat); set -- ${s##*) }; own=$3
 echo "@GROUPS@$(groups_of | sort -u | tr '\\n' ' ')"
+"""
+)
+
+# Arguments: none. The work tree listed for what it holds, so that a backend can tell what a
+# command changed there: what `cksum` says of each file, its checksum and its size; a line for
+# each file whose owner may run it; one for each directory; and one for each link, with where it
+# points, and for each entry that is neither a file, a link nor a directory. A file's name on
+# its line is the one `find` gave and not the one `cksum` wrote, as not every `cksum` writes a
+# name as it is: uutils' writes one holding a backslash or a line break behind a leading
+# backslash, the backslash doubled. The checksums of a batch of files are given back to that
+# batch, one to a file in order; a line fewer than the files, or one more, ends the command, as
+# the one missing would pass the next file's checksum on. A link's target is written as its
+# bytes in hex, with the line break `readlink` ends it with, since a tab or a line break in the
+# target itself would break the line; and a link whose own name holds a tab refuses the whole
+# listing, as no line could then say which part is the name. The top-level `.git` is left out,
+# as the patch leaves it.
+# A file that cannot be read is no line, so the listing fails rather than say less than the
+# tree holds. No bashism.
+LIST = _script(
+    """@MARK@list
+where=/work
+cd "$where" || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type f -exec sh -c \
+    'sums=$(cksum "$@") || exit 1
+    printf "%s\\n" "$sums" | {
+        for p; do
+            read -r crc size _ || exit 1
+            printf "%s %s %s\\n" "${crc#\\\\}" "$size" "$p"
+        done
+        read -r _ && exit 1
+        exit 0
+    }' sh {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type d -exec sh -c \
+    'for p; do printf "d %s\\n" "$p"; done' sh {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o -type f -perm -100 -exec sh -c \
+    'for p; do printf "x %s\\n" "$p"; done' sh {} + || exit 1
+find . -mindepth 1 -path ./.git -prune -o ! -type d ! -type f -exec sh -c \
+    'for p; do
+    if [ -L "$p" ]; then
+        printf "l %s\\t%s\\n" "$(readlink "$p" | od -An -v -tx1 | tr -d "[:space:]")" "$p"
+    else
+        printf "o %s\\n" "$p"
+    fi
+done' sh {} + || exit 1
+"""
+)
+
+# Arguments: a holding in the work tree, then paths in it. The work tree as an archive without
+# them: each path is moved under the holding, and the archive leaves the holding out. Moved, as
+# the tree is gone with the sandbox, and under one name of the archive's own: `tar` matches an
+# exclude by its pattern, and a path of the tree could otherwise be named like one left out. A
+# path that is no longer there is passed over; one that cannot be moved ends the command, so
+# that the tree is not handed back as though it had been deleted. A holding already in the tree
+# is none of this command's, and ends it before anything is moved: it would be handed back with
+# all under it. Once the archive is written the holding is removed, with all under it: the tree
+# is gone with the sandbox, and a copy taken again, holding nothing or holding others, is to
+# carry neither. The exclude is the holding's name alone and not the path it was given as:
+# a tar may match a pattern against the parts of a member's name, and not against the whole of
+# it from the root. The shell changes directory and not `tar`: given `-C`, `tar` opens the
+# directory it is named, and a sandbox's root cannot be opened under the strict policy (the
+# gateway, 5 Dec 2026). No bashism.
+TREE_HELD = _script(
+    """@MARK@tree-held
+where=/work
+hold="$1"
+shift
+cd "$where" || exit 1
+for held in ./.assay-held-*; do
+    if [ -e "$held" ] || [ -L "$held" ]; then
+        exit 1
+    fi
+done
+mkdir -m 700 "$hold" || exit 1
+n=0
+for path in "$@"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        n=$((n + 1))
+        mv "$path" "$hold/$n" || exit 1
+    fi
+done
+tar -cf - --exclude="${hold#./}" .
+code=$?
+rm -rf "$hold"
+exit $code
 """
 )
 

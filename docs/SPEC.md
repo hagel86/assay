@@ -361,6 +361,20 @@ Every adapter passes the shared contract check (`check_adapter_contract`): `invo
 
 > **Dropped earlier interface (`prepare` / `run` / `collect` / `teardown`).** An earlier draft placed sandbox creation, process execution, diff collection, and teardown inside `HarnessAdapter` (using `PreparedRun` and `RunHandle`, which remain in `src/assay/types.py` for compatibility). That coupled every harness to container management and duplicated isolation logic across adapters. Splitting execution out into a six-operation `SandboxBackend` (Docker default, built first; OpenShell second) keeps adapters free of container management, trivial to test, and reusable across both backends. The eval harness also uses 0-based epochs (`epoch >= 0`) and the catalog's bare `sha256:<64 hex>` image digests directly rather than `TaskSpec.image`'s `name@sha256:...` form.
 
+A backend that can also run a setup command for a trial is a `SetupSandbox`
+(`assay.eval.sandbox.setup`): `SandboxBackend` with `setup` — a command run in the sandbox's
+work tree before the agent's, answered with how it ended and the outermost paths it changed
+there — and a `copy_out` that leaves the paths it is given out of the copy, with all that is
+under them. The Docker backend and the OpenShell backend both are one. What `setup` answers and
+what is left out is read with `assay.eval.sandbox.changes`: a tree is described by what each of
+its files holds and whether its owner may run it, by where each of its links points, and by its
+directories; what two descriptions disagree on is what changed; and a tree is put back as the
+base holds it under the paths named. The Docker backend's command runs on no network; the
+OpenShell backend's runs under the sandbox's own policy, whose refusals of it are logged with
+the agent's. What is left out is left out by path: the agent's changes under a path the command
+changed are not in the patch, and a file the command made that the agent moved elsewhere is in
+it under its new name, so a setup command is to change no path the agent has work under.
+
 ### 3.2 Per-HUT notes
 
 | HUT | Headless invocation | Native trace source | Caveats |

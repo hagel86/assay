@@ -137,9 +137,10 @@ def agent_argv(
     image_env: Mapping[str, str] | None = None,
     env_overrides: Mapping[str, str] | None = None,
     network: str = "none",
+    offline: bool = False,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """Build the hardened ``docker run`` argv and scrubbed CLI child environment."""
-    if spec.egress and network == "none":
+    if spec.egress and network == "none" and not offline:
         # Only a network of the trial's own, with the gateway on it, can carry egress.
         raise BackendUnsupported("egress asked for on a container given no network")
     ref, _ = pinned_ref(spec.image)
@@ -205,6 +206,22 @@ def agent_argv(
     argv.append(ref)
     argv.extend(cmd)
     return tuple(argv), docker_child_env()
+
+
+def _leaving_out(paths: Sequence[str]) -> Callable[[str, list[str]], list[str]]:
+    """What ``shutil.copytree`` is to leave out at each directory it reaches: the names that,
+    as paths from the tree's root, are among ``paths`` — none where there are none. A brother
+    that begins like one of them is not left out with it."""
+    left_out = set(paths)
+    root: list[str] = []
+
+    def ignore(where: str, names: list[str]) -> list[str]:
+        if not root:
+            root.append(where)
+        under = os.path.relpath(where, root[0])
+        return [one for one in names if (one if under == "." else f"{under}/{one}") in left_out]
+
+    return ignore
 
 
 class TrialSession(Protocol):
@@ -538,6 +555,34 @@ class DockerBackend:
             session=session,
         )
 
+    def setup(
+        self,
+        handle: SandboxHandle,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """Run the setup command ``argv`` in the sandbox's work tree, before the agent's
+        command: a container of the sandbox's own, on no network and holding no placeholder.
+        Said: how the run ended — the trial reads it — and the outermost paths the command
+        created, changed or removed under the work tree, which the host reads as the tree the
+        container mounts."""
+        assert isinstance(handle, DockerHandle)
+        from assay.eval.sandbox.changes import changed, describe, roots
+
+        work = handle.spec.work_tree
+        before = describe(work)
+        result = self.exec(
+            handle,
+            argv,
+            stdin=None,
+            timeout=timeout,
+            max_output_bytes=max_output_bytes,
+            offline=True,
+        )
+        return result, roots(changed(before, describe(work)))
+
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""
         self._remove_container(handle.container_name, env)
@@ -587,15 +632,21 @@ class DockerBackend:
         timeout: timedelta,
         max_output_bytes: int,
         env: Mapping[str, str] | None = None,
+        offline: bool = False,
     ) -> ExecResult:
+        """Run ``argv`` in a new container of the sandbox's, as its command. With ``offline``
+        the container is given no network and no placeholder, whatever egress the sandbox has."""
         assert isinstance(handle, DockerHandle)
         if handle.destroyed or handle.torn_down:
             raise SandboxError("cannot exec on a docker sandbox that is gone")
         session = handle.session
         # The container gets the placeholder under the credential's own variable, over
-        # anything the image, the spec or the invocation put there.
+        # anything the image, the spec or the invocation put there. Not one told to run on no
+        # network: it can reach no gateway, and holds no credential.
         placeholders = (
-            {c.env_var: session.placeholder for c in handle.spec.credentials} if session else {}
+            {c.env_var: session.placeholder for c in handle.spec.credentials}
+            if session and not offline
+            else {}
         )
         given = {**(env or {}), **placeholders}
         docker_argv, child_env = agent_argv(
@@ -606,7 +657,8 @@ class DockerBackend:
             user=self._user,
             image_env=handle.image_env,
             env_overrides=given,
-            network=handle.network_name or "none",
+            network="none" if offline else handle.network_name or "none",
+            offline=offline,
         )
         handle.started = True
         start = self._clock()
@@ -650,13 +702,15 @@ class DockerBackend:
             provider_signal=session.provider_signal if session is not None else None,
         )
 
-    def copy_out(self, handle: SandboxHandle, dest: Path) -> None:
+    def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
+        """The work tree copied to ``dest``, links kept as links. ``exclude`` names paths, from
+        the tree's root, that are not copied, with all that is under them."""
         assert isinstance(handle, DockerHandle)
         if handle.destroyed:
             raise SandboxError("cannot copy_out from destroyed docker sandbox")
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(handle.spec.work_tree, dest, symlinks=True)
+        shutil.copytree(handle.spec.work_tree, dest, symlinks=True, ignore=_leaving_out(exclude))
 
     def probe_host_isolation(self, image: str) -> bool:
         """The preflight probe (5.3). True when a trial's container cannot reach this host.
