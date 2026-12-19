@@ -130,6 +130,54 @@ def test_a_server_with_an_environment_of_its_own_and_one_with_no_headers_are_rea
     )
 
 
+def test_a_server_reached_over_plain_http_is_read_as_one_over_https() -> None:
+    arm = _arm(_doc(tools={"mcp_servers": [{"name": "insecure", "url": "http://mcp.example.com"}]}))
+
+    assert arm.tools.mcp_servers == (McpServer("insecure", url="http://mcp.example.com"),)
+
+
+def test_a_hook_with_no_command_is_refused_as_one_with_no_word() -> None:
+    for hooks in ({"event": "Stop"}, {"event": "Stop", "command": []}):
+        assert _refused({"hooks": [hooks]}) == (
+            "arms[0].tools.hooks[0].command: must not be empty",
+        )
+
+
+def test_a_hook_that_is_no_mapping_keeps_the_hooks_after_it_from_being_read_by_nothing() -> None:
+    assert _refused({"hooks": ["x", {"event": "Stop", "command": []}]}) == (
+        "arms[0].tools.hooks[0]: expected a mapping",
+        "arms[0].tools.hooks[1].command: must not be empty",
+    )
+
+
+def test_a_server_that_is_no_mapping_keeps_the_servers_after_it_from_being_read_by_nothing() -> (
+    None
+):
+    assert _refused({"mcp_servers": ["x", {"name": "memory"}]}) == (
+        "arms[0].tools.mcp_servers[0]: expected a mapping",
+        "arms[0].tools.mcp_servers[1]: a server is run by a command or reached at a url,"
+        " and this one is neither",
+    )
+
+
+def test_an_address_that_is_no_string_is_refused_naming_the_server_s_address() -> None:
+    assert _refused({"mcp_servers": [{"name": "memory", "url": 3}]}) == (
+        "arms[0].tools.mcp_servers[0].url: expected a string",
+        "arms[0].tools.mcp_servers[0]: a server is run by a command or reached at a url,"
+        " and this one is neither",
+    )
+
+
+def test_a_placeholder_nothing_fills_in_a_header_is_refused() -> None:
+    assert _refused(
+        {
+            "mcp_servers": [
+                {"name": "docs", "url": "https://mcp.example.com", "headers": {"X": "{nope}"}}
+            ]
+        }
+    ) == ("arms[0].tools.mcp_servers[0].headers.X: unknown placeholder '{nope}'",)
+
+
 def test_a_block_read_from_a_file_is_the_one_read_from_a_document(tmp_path: Path) -> None:
     doc = _doc(tools=_TOOLS)
 

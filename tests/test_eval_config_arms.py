@@ -88,6 +88,19 @@ def test_two_arms_of_one_id_are_refused_naming_the_second() -> None:
     assert _refused(doc) == ("arms[1].id: duplicate arm id 'arm-a'",)
 
 
+def test_an_arm_whose_id_is_not_a_name_the_run_can_use_is_refused() -> None:
+    assert _refused(_doc(id="Bad_ID")) == ("arms[0].id: must match [a-z0-9][a-z0-9_-]*",)
+
+
+def test_an_arm_that_is_no_mapping_keeps_the_arms_after_it_from_being_read_by_nothing() -> None:
+    doc = _minimal_doc(arms=[3, {**_ARMS[0], "id": "Bad_ID"}])
+
+    assert _refused(doc) == (
+        "arms[0]: expected a mapping",
+        "arms[1].id: must match [a-z0-9][a-z0-9_-]*",
+    )
+
+
 def test_an_arm_s_settings_are_kept_as_it_gives_them() -> None:
     (arm,) = parse_eval_config(
         _doc(credential=None, allowed_models=["m1", "m2"], declared_confound="provider web search")

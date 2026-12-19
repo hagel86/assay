@@ -840,10 +840,10 @@ def _parse_arms(
     return tuple(out)
 
 
-def _words(v: _V, raw: object, path: str, *, non_empty: bool) -> tuple[str, ...]:
+def _words(v: _V, raw: object, path: str) -> tuple[str, ...]:
     """A list of words, run as they are written: no credential in it, and no placeholder that
-    nothing fills."""
-    words = v.str_list(raw, path, non_empty=non_empty)
+    nothing fills. Empty where none is written or none is left."""
+    words = v.str_list(raw, path)
     for at, word in enumerate(words):
         v.placeholders(word, f"{path}[{at}]")
         if looks_like_credential(word):
@@ -870,7 +870,7 @@ def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
         if name in named:
             v.err(f"{where}.name", f"two servers are named {name}")
         named.add(name)
-        command = _words(v, sm.get("command", []), f"{where}.command", non_empty=False)
+        command = _words(v, sm.get("command", []), f"{where}.command")
         url = v.text(sm.get("url", ""), f"{where}.url", allow_empty=True) or ""
         if url and not url.startswith(("http://", "https://")):
             v.err(f"{where}.url", "expected an http:// or https:// URL")
@@ -908,10 +908,13 @@ def _parse_hooks(v: _V, raw: object, path: str) -> tuple[Any, ...]:
         hm = v.mapping(item, where, frozenset({"event", "matcher", "command"}))
         if hm is None:
             continue
+        command = _words(v, hm.get("command", []), f"{where}.command")
+        if not command:
+            v.err(f"{where}.command", "must not be empty")
         out.append(
             Hook(
                 event=v.text(hm.get("event"), f"{where}.event") or "",
-                command=_words(v, hm.get("command", []), f"{where}.command", non_empty=True),
+                command=command,
                 matcher=v.text(hm.get("matcher", ""), f"{where}.matcher", allow_empty=True) or "",
             )
         )
@@ -931,5 +934,5 @@ def _parse_tools(v: _V, raw: object, path: str) -> Any:
     return ToolsSpec(
         mcp_servers=_parse_servers(v, m.get("mcp_servers", []), f"{path}.mcp_servers"),
         hooks=_parse_hooks(v, m.get("hooks", []), f"{path}.hooks"),
-        args=_words(v, m.get("args", []), f"{path}.args", non_empty=False),
+        args=_words(v, m.get("args", []), f"{path}.args"),
     )
