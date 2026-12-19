@@ -199,6 +199,39 @@ def test_a_run_that_ran_a_setup_command_and_recorded_no_hash_pairs_with_no_run(
     assert flips.unmatched_reason == f"setup hashes differ: none in none, {unrecorded} in ran"
 
 
+def test_runs_whose_setup_commands_nobody_recorded_are_not_said_to_differ_in_their_setups(
+    tmp_path: Path,
+) -> None:
+    # The two are not said to have run under different setups where a run of them ran a
+    # command whose hash it did not record: of one such run against another, against a run
+    # that recorded a command and against one that recorded none. Two that recorded their
+    # setups are said to have run under different ones.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        for run_id in ("ran", "also"):
+            _finished(store, run_id, setup_hash=None)
+            _kept(store, run_id)
+        _finished(store, "named", setup_hash=_A)
+        _finished(store, "blind", setup_hash="none")
+        lines = [
+            render_text(compare(store, f"{one}:a", f"{two}:a")).splitlines()[2:]
+            for one, two in (
+                ("ran", "also"),
+                ("ran", "named"),
+                ("blind", "ran"),
+                ("blind", "named"),
+            )
+        ]
+
+    not_known = "  The two arms did not run under setups known to be the same, so they are not"
+    assert lines == [
+        [not_known + " ranked."],
+        [not_known + " ranked."],
+        [not_known + " ranked."],
+        ["  The two arms ran under different setups, so they are not ranked."],
+    ]
+
+
 def test_two_arms_of_one_run_are_ranked_together_whatever_the_run_recorded_of_its_setup(
     tmp_path: Path,
 ) -> None:

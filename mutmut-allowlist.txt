@@ -648,6 +648,7 @@ assay.eval.config.x__parse_servers__mutmut_41@3482b73c: read only where the valu
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.setup.x__open_again__mutmut_12@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
 
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone

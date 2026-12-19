@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -672,6 +673,101 @@ def test_a_command_that_ran_and_left_a_tree_that_cannot_be_read_is_said_to_have_
     assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 480.0, ()),)
     assert _asked(ran.sandbox) == ["create", "setup", "destroy"]
     assert ran.adapter.calls == []
+
+
+def test_a_command_that_leaves_its_tree_closed_has_the_trial_s_directory_taken_away(
+    tmp_path: Path,
+) -> None:
+    # The copy the command left is opened again as the trial is said to have failed: a
+    # directory it made unreadable, one it made unwritable, the root itself, and a second
+    # branch of the tree it closed the same way — each is opened, whichever is read first. So
+    # the trial's directory is taken away as any other's is. A link the command left to a
+    # directory outside the copy is not followed: that directory is as the command left it.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("kept\n", encoding="utf-8")
+    os.chmod(outside, 0o500)
+
+    def closes(work: Path) -> None:
+        (work / "deps" / "pkg" / "bin").mkdir(parents=True)
+        (work / "deps" / "pkg" / "index.js").write_text("module\n", encoding="utf-8")
+        (work / "deps" / "run.js").write_text("run\n", encoding="utf-8")
+        os.chmod(work / "deps" / "pkg" / "bin", 0o000)
+        os.chmod(work / "deps", 0o555)
+        (work / "gen" / "sub").mkdir(parents=True)
+        (work / "gen" / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
+        os.chmod(work / "gen" / "sub", 0o000)
+        (work / "elsewhere").symlink_to(outside, target_is_directory=True)
+        os.chmod(work, 0o000)
+
+    closing = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), closes)
+
+    ran = _run(tmp_path, steps=[closing, _agent()])
+
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+    assert not (ran.work / "trials" / ran.outcome.trial.trial_id).exists()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+    assert [one.name for one in outside.iterdir()] == ["kept.txt"]
+
+
+def test_a_command_that_leaves_its_tree_closed_leaves_the_trial_free_to_run_again(
+    tmp_path: Path,
+) -> None:
+    # A resume gives a trial its directory again. Where the command left the copy unreadable
+    # and it stayed, the base could not be copied into it, and the trial failed before the
+    # command was asked: so the copy is opened again, the directory is taken away, and the
+    # trial's next run runs the command as the first did.
+    def blinds(work: Path) -> None:
+        os.chmod(work, 0o000)
+
+    blinding = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), blinds)
+    work = tmp_path / "work"
+    grader = Grader(FakeTestRunner([(0, _pass_log())]))
+    with _trial(tmp_path) as (trees, task, cfg, store, cat, trial):
+        where = work / "trials" / trial.trial_id
+        first = setup.record_trial(
+            store,
+            cat,
+            setup.execute_trial(
+                trial,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                FakeSetupBackend(script=[blinding, _agent()]),
+                trees,
+                grader,
+                cfg,
+                workdir=work,
+            ),
+        )
+
+        assert (first.outcome, first.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+        assert not where.exists()
+
+        # As a run resumes it: the trial is put back, claimed under its own id and run again.
+        store.requeue_trial(trial.trial_id)
+        again = store.claim_trial("run-1", trial_id=trial.trial_id)
+        assert again is not None and again.trial_id == trial.trial_id
+        sandbox = FakeSetupBackend(script=[_ran(), _agent()])
+        second = setup.record_trial(
+            store,
+            cat,
+            setup.execute_trial(
+                again,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                sandbox,
+                trees,
+                grader,
+                cfg,
+                workdir=work,
+            ),
+        )
+
+    assert second.outcome is Outcome.PASSED
+    assert _asked(sandbox) == _WITH_SETUP
+    assert not where.exists()
 
 
 def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outcome(

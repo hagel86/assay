@@ -67,9 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a link, as the agent's own tree is: a command that ran and left one, as a virtual environment
   does, ends the trial by `setup_failed`, saying that the command ran and its tree could not
   be brought back. The same is said, with the command's time and what it said, where the tree
-  it left cannot be read to say what it changed. The `setup` block stands in a config's
-  canonical form only where it names a command, so a config that names none keeps its hash,
-  and a run made without a setup command is resumed under the config it was made with.
+  it left cannot be read to say what it changed. The copy the command left is opened again where the
+  command closed a directory of it, so that the trial's directory is taken away as any other's is
+  and a resume runs the trial again. The `setup` block stands in a config's canonical form only
+  where it names a command, so a config that names none keeps its hash, and a run made without a
+  setup command is resumed under the config it was made with.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
@@ -78,11 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run holds, as it names a differing task-set or prompt hash. A run recorded before the column
   existed reads unrecorded, with none invented for it, and pairs with one that recorded `none`
   only where no trial of it kept a setup command, since none ran one; where one did, a command
-  ran whose hash is not known, and it pairs with no run. A resume keeps what the run stored.
+  ran whose hash is not known, and it pairs with no run. A pair kept apart by its setup
+  alone is said to have run under different setups — or, where a run of it ran a command
+  whose hash is not known, not to have run under setups known to be the same — and never
+  to have run other tasks or other prompts. A resume keeps what the run stored.
   `assay eval report` says the setup a run recorded or that none is recorded, and for each arm
   how long its setup commands took together and over how many trials, and the paths they left
   out of the patch. The compare page and the trends page read the rule the same way: with one
-  arm chosen, an arm of a run under another setup is held back and says so; chosen all the
+  arm chosen, an arm of a run under another setup is held back and says so, as is the arm of
+  a run whose setup command is not recorded; chosen all the
   same, arms of runs under another setup are of two cohorts and only one is charted, under a
   header that says its setup; and on the trends a point under another setup is joined to no
   line and names the change. Runs made before a setup command existed were run with the agent
@@ -318,9 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table, a cost cell per arm, and a note that the figure is the harness's estimate and not
   a bill. Assay computes no price of its own.
 - `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
-  when their runs hold the same task-set, prompt-template and setup hashes; a pair whose runs
-  differ is unmatched, and the comparison names each field that differs with what each run
-  holds. A
+  when their runs hold the same task-set and prompt-template hashes and ran under the same
+  setup, a run that recorded no setup being as one that recorded `none` where no trial of
+  it ran a command; a pair whose runs differ is unmatched, and the comparison names each
+  field that differs with what each run holds. A
   mistyped id is refused with the runs and the arms there are, and with the run that holds an
   arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
   is. With one arm chosen, the compare page offers the arms of other

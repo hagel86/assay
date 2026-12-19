@@ -191,6 +191,8 @@ def test_a_command_that_ended_and_left_a_tree_that_cannot_be_read_is_said_to_hav
 
     assert (refused.value.result.exit_code, refused.value.result.stdout) == (0, "set up")
     assert refused.value.result.timed_out is False
+    # The sandbox is gone after it, as after a command whose tree was read.
+    assert backend.active_handles == 0
 
 
 def test_none_of_what_the_harness_is_given_reaches_the_command(tmp_path: Path) -> None:
