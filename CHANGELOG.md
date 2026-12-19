@@ -82,11 +82,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   language, nothing keyed on the file's extension or on one ecosystem's parser: a doctest
   prompt (a line that stripped starts with `>>> `), a test declared by name (`test_…`, `testX…`,
   `TestX…` followed by `(`, or a bare `test(`/`describe(` opening a statement), and a test
-  attribute, annotation or macro alone on its line (`@Test`, `@pytest.`, `@test`, `#[test]`,
-  `#[cfg(test)]`, `[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`, and the C and C++ `TEST(`,
-  `TEST_F(`, `TEST_P(` at the start of a line). Lines a `#` comment opens or a triple-quoted
-  string holds are not read for the names, and only added lines count: a removed or context
-  line never flags. The record stores the flagged paths (`inline_tests`, sorted); such a record
+  attribute, annotation or macro alone on its line, the token read exactly as written (`@Test`,
+  `@test`, `#[test]`, `#[cfg(test)]`, `[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`) with
+  `@pytest.` matching whatever follows the dot, and the C and C++ `TEST(`, `TEST_F(`, `TEST_P(`
+  at the start of a line). Lines a `#` comment opens or a triple-quoted string holds are not
+  read for the names — a doctest prompt and a test attribute are, the first because a doctest
+  lives in a docstring — and only added lines count: a removed or context line never flags. The record stores the flagged paths (`inline_tests`, sorted); such a record
   is never auto-admitted whatever `review.mode` says, the journal counts it in the `review`
   bucket, the queue rates it severity 1, `assay review show` and `assay catalog show` name the
   paths, and the review app's item page lists them beside the gates with what to check. The
