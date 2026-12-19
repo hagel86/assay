@@ -312,6 +312,7 @@ def test_the_json_carries_every_field_under_its_name() -> None:
         "mde": 0.15,
         "superseded_a": False,
         "superseded_b": False,
+        "note": None,
     }
 
 
