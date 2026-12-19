@@ -536,6 +536,7 @@ assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_26@d376559f: SQLite reads a ke
 assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_11@67da5083: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_12@39936a43: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_13@21c7c28c: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_28@d72f8b65: SQLite reads a keyword or a table's name whatever its case
 
 # eval.gateway: a header's name is case-insensitive as http.server reads it, and a request
 # that sends no Authorization is refused whatever text stands in for it
@@ -644,6 +645,7 @@ assay.eval.config.x__parse_arms__mutmut_79@3436f972: read only where the value w
 assay.eval.config.x__parse_arms__mutmut_96@5cd921b5: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_hooks__mutmut_63@96930870: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_servers__mutmut_41@3482b73c: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.xǁ_Vǁerr__mutmut_13@f4dbddcd: the root's path is read by no problem: a document that is no mapping there is refused in words of its own before any problem is read
 
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
@@ -659,3 +661,4 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_13@b3d87b46: the place
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeholder of 'XXXX' exempts only the word 'XXXX', which looks as little like a credential as anything
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is

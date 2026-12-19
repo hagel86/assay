@@ -17,8 +17,9 @@ paths = ['''^tests/''']
 # One commit a change added wrote a made-up token in the shape of a Slack bot's, in a test,
 # and the commit after it took it out. The scan reads every commit a change adds, so what
 # that one commit wrote is passed over, and nothing else of the rule is: a key of the
-# service's shape is said wherever else it is written, the tests included. The entry is one
-# of that change alone, and can go once it is merged.
+# service's shape is said wherever else it is written, the tests included. The commit stays
+# in the history of every branch made from this one, and a branch's first push is read whole,
+# so the entry stays with it.
 [[rules]]
 id = "slack-bot-token"
 

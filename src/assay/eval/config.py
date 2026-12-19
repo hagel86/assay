@@ -137,6 +137,21 @@ def _is_int(v: object) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _a_name(text: str) -> bool:
+    """Whether ``text`` is a plain name, as a placeholder's or a server's is written, and
+    no credential: nothing a known prefix or a mixed case marks; a letter or an underscore,
+    then letters, digits, `_` and `-` in words of at most twenty-four characters joined by
+    dots; and never four digits together. A name is said as written in a message only where
+    it is one: a token pasted where a name belongs is not told from a name by its prefix
+    alone."""
+    return (
+        not looks_like_credential(text)
+        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,23}(\.[A-Za-z_][A-Za-z0-9_-]{0,23})*", text)
+        is not None
+        and re.search(r"\d{4,}", text) is None
+    )
+
+
 def _is_num(v: object) -> TypeGuard[int | float]:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -148,7 +163,10 @@ class _V:
         self.probs: list[str] = []
 
     def err(self, path: str, msg: str) -> None:
-        self.probs.append(f"{path}: {msg}" if path else msg)
+        # A key is the user's to write, and a token may be pasted for one: in the path of a
+        # problem it is said as `str`, and its place is still named.
+        shown = ".".join("str" if looks_like_credential(one) else one for one in path.split("."))
+        self.probs.append(f"{shown}: {msg}" if path else msg)
 
     def mapping(
         self, v: object, path: str, allowed: frozenset[str] | None = None
@@ -266,7 +284,7 @@ class _V:
         """
         try:
             self._read_placeholders(text, path, known, parameters)
-        except ValueError:
+        except (ValueError, RecursionError):
             self.err(path, "invalid placeholder syntax")
             return
 
@@ -280,7 +298,7 @@ class _V:
         """
         try:
             read = list(string.Formatter().parse(text))
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         for _, field, spec, _ in read:
             if field in ("credential", "base_url"):
@@ -300,9 +318,9 @@ class _V:
             if field is not None and not (
                 field in known or (parameters and _PARAM_FIELD.fullmatch(field))
             ):
-                # The name is read for a credential as it stands: in braces a prefix is
-                # nothing's start, and the token a user pasted there would be printed.
-                said = "str" if looks_like_credential(field) else repr("{" + field + "}")
+                # The name is said as written only where it is a plain one: a token pasted
+                # where a name belongs is not told from a name by any prefix alone.
+                said = repr("{" + field + "}") if _a_name(field) else "str"
                 self.err(path, f"unknown placeholder {said}")
             if spec:
                 self._read_placeholders(spec, path, known, parameters)
@@ -913,8 +931,8 @@ def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
             continue
         name = v.text(sm.get("name"), f"{where}.name") or ""
         if name in named:
-            # A name that looks like a credential is not printed.
-            said = "str" if looks_like_credential(name) else name
+            # The name is said as written only where it is a plain one.
+            said = name if _a_name(name) else "str"
             v.err(f"{where}.name", f"two servers are named {said}")
         named.add(name)
         command = v.words(sm.get("command", []), f"{where}.command", to_a_file=True)

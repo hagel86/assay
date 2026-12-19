@@ -119,35 +119,59 @@ def test_an_arm_of_a_run_whose_setup_command_is_not_recorded_is_held_back_saying
         assert _said(page, f"{other}:{ARM_A}") == "held a setup not recorded"
 
 
-def test_an_arm_over_other_tasks_and_under_a_setup_nobody_recorded_names_what_differs(
-    tmp_path: Path, tooled: Site
-) -> None:
-    # Two more finished runs over another task set, each with a trial that kept a setup record
-    # and no hash: one under the same prompt and one under another. Beside an arm of a run that
-    # recorded its setup each is held back, named for all that differs, the setup last and as
-    # not recorded.
+def _lost_run(tmp_path: Path, run_id: str, *, prompt: str = HASH) -> None:
+    """One more finished run over another task set, under ``prompt``, with a trial that kept a
+    record and no hash: a command ran in it whose hash nobody recorded."""
     config = load_eval_config(tmp_path / "assay-eval.yaml")
     with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=5))) as cat:
         store = EvalStore(cat)
-        for run_id, prompt in (("other-tasks-lost", HASH), ("other-both-lost", _OTHER_HASH)):
-            make_run(
-                store,
-                cat,
-                config,
-                run_id,
-                (ARM_A,),
-                status="finished",
-                task_set=_OTHER_HASH,
-                prompt=prompt,
-            )
-            trial = make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
-            store.note_setup(SetupRecord(trial.trial_id, 1.0, ("deps",)))
+        make_run(
+            store,
+            cat,
+            config,
+            run_id,
+            (ARM_A,),
+            status="finished",
+            task_set=_OTHER_HASH,
+            prompt=prompt,
+        )
+        trial = make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
+        store.note_setup(SetupRecord(trial.trial_id, 1.0, ("deps",)))
+
+
+def test_an_arm_over_other_tasks_and_under_a_setup_nobody_recorded_names_what_differs(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # Two more finished runs over another task set, one under the same prompt and one under
+    # another, each with a trial that kept a setup record and no hash. Beside an arm of a run
+    # that recorded its setup each is held back, named for all that differs, the setup last and
+    # as not recorded.
+    _lost_run(tmp_path, "other-tasks-lost")
+    _lost_run(tmp_path, "other-both-lost", prompt=_OTHER_HASH)
     page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}")).text
 
     assert _said(page, "other-tasks-lost:arm-a") == "held another task set and a setup not recorded"
     assert _said(page, "other-both-lost:arm-a") == (
         "held another task set, prompt template and a setup not recorded"
     )
+
+
+def test_a_pair_over_other_tasks_with_a_setup_nobody_recorded_is_said_to_use_other_tasks(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # Two runs that differ in their tasks, and one ran a command nobody recorded: the pair is
+    # unmatched for both, and the page says the two use different tasks or prompts, and not that
+    # their setups are not known to be the same.
+    _lost_run(tmp_path, "other-tasks-lost")
+    page = tooled.get(_compare_path(f"{LOST}:{ARM_A}", "other-tasks-lost:arm-a")).text
+
+    assert "<td>unmatched" in page and "Task diff" not in page
+    assert "task-set hashes differ" in page and "an unrecorded setup command" in page
+    assert (
+        '<p class="flag">These arms use different tasks or prompts, so they are not charted'
+        " together.</p>\n"
+    ) in page
+    assert "setups known to be the same" not in page
 
 
 def test_a_pair_whose_setups_are_not_known_to_differ_is_not_said_to_have_run_under_other_ones(

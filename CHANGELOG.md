@@ -67,9 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a link, as the agent's own tree is: a command that ran and left one, as a virtual environment
   does, ends the trial by `setup_failed`, saying that the command ran and its tree could not
   be brought back. The same is said, with the command's time and what it said, where the tree
-  it left cannot be read to say what it changed. The copy the command left is opened again where the
-  command closed a directory of it, so that the trial's directory is taken away as any other's is
-  and a resume runs the trial again. The `setup` block stands in a config's canonical form only
+  it left cannot be read to say what it changed. The copy is opened again where the command, or the
+  agent's sandbox over it, left a directory of it closed to its owner — after the command, whether
+  it ended well or not, and once the agent's sandbox is gone — so that the trial's directory is
+  taken away as any other's is and a resume, which gives the trial that directory again, copies the
+  base into it and runs the command a second time; a directory a run before left closed is opened
+  again where the copy is made over it. The `setup` block stands in a config's canonical form only
   where it names a command, so a config that names none keeps its hash, and a run made without a
   setup command is resumed under the config it was made with.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
@@ -95,37 +98,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unable to run the repository's own tests, and are not comparable with runs that name a setup
   command.
 - An arm names its own MCP servers, hooks and extra arguments, in a `tools` block under the arm
-  (`mcp_servers`, `hooks`, `args`), so that two arms which share a harness and a model can
-  differ in these alone. The config describes a server as any harness takes it — run by a
-  command of its own, with an environment, or reached at an http or https address, with
-  headers; one of an arm's servers is one or the other, and no two are named alike — and a
-  hook by the event it runs at, the tool it matches and its command. Nothing in the core of
-  assay names one harness's flag or one MCP product: `HarnessAdapter.given_tools` is what an
-  invocation is given for an arm's tools, and a harness's adapter translates. The `cli`
-  adapter, and each built on it, gives the extra arguments to its command as they are written.
-  The `claude_code` adapter gives Claude Code its servers in a config file written among the
-  trial's inputs and named with `--mcp-config`, with `--strict-mcp-config` so that no server is
-  loaded but the arm's, and its hooks in a settings file named with `--settings`. Those files
-  are written before any sandbox is made, so a server's command, environment, address and headers,
-  and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which a sandbox
-  gives after, nor a placeholder nothing fills; an argument may name them, being filled as the
-  command is, whatever format spec or conversion follows it. A text in no form to read is refused
-  as a harness's command's is. An address that holds a credential — a password in its user
-  information, behind a colon written or percent-encoded, or a user's name, a value of its query or
-  a word bare in it that looks like one, its parts cut by `&` or by `;` and each read as its
-  percent-encoding decodes — is refused, and so is one in no form to read. A refusal prints no
-  credential: not one written where a placeholder's name stands, nor one a server is named by. An
-  adapter that knows no way to pass servers or hooks refuses them naming its harness, as the
-  generic `cli` adapter does, and one that gives a command no extra arguments refuses them: a
-  run with such an arm is refused before any trial. A server reached at an address is reached
-  only where the sandbox can reach it: on the Docker backend a trial has no network, but the
-  gateway in front of its credential's hosts where it has one, so a server at another address
-  is not reached. An arm's tools are in its fingerprint, so that two arms which differ in
-  them are two configurations and do not read as one, and are kept with the run when it is
-  made (`eval_arm_tools`, migration 0018): `assay eval report`
-  says for each arm the names of its servers and how many hooks and arguments it named, says
-  `none` where the arm named none, and says of an arm recorded before that none is recorded.
-  An arm that names no tools, and a config whose arms name none, run and hash as they did.
+  (`mcp_servers`, `hooks`, `args`), so that two arms which share a harness and a model can differ
+  in these alone. The config describes a server as any harness takes it — run by a command of its
+  own, with an environment, or reached at an http or https address, with headers; one of an arm's
+  servers is one or the other, and no two are named alike — and a hook by the event it runs at, the
+  tool it matches and its command. Nothing in the core of assay names one harness's flag or one MCP
+  product: `HarnessAdapter.given_tools` is what an invocation is given for an arm's tools, and a
+  harness's adapter translates. The `cli` adapter, and each built on it, gives the extra arguments
+  to its command as they are written. The `claude_code` adapter gives Claude Code its servers in a
+  config file written among the trial's inputs and named with `--mcp-config`, with
+  `--strict-mcp-config` so that no server is loaded but the arm's, and its hooks in a settings file
+  named with `--settings`. Those files are written before any sandbox is made, so a server's
+  command, environment, address and headers, and a hook's command and matcher name neither
+  `{credential}` nor `{base_url}`, which a sandbox gives after, nor a placeholder nothing fills; an
+  argument may name them, being filled as the command is, whatever format spec or conversion
+  follows it. A text in no form to read is refused as a harness's command's is, and so is a format
+  spec nested past what the stack holds. An address that holds a credential — a password in its
+  user information, behind a colon written or percent-encoded, or a user's name, a value of its
+  query or a word bare in it that looks like one, its parts cut by `&` or by `;` and each read as
+  its percent-encoding decodes — is refused, and so is one in no form to read. A refusal says a
+  placeholder's name or a server's as written only where it is a plain name and no credential, and
+  each part of a problem's path where a key stands the same: anything else is said as `str`, so
+  that a token pasted where a name or a key belongs is printed by nothing. An adapter that knows no
+  way to pass servers or hooks refuses them naming its harness, as the generic `cli` adapter does,
+  and one that gives a command no extra arguments refuses them: a run with such an arm is refused
+  before any trial. A server reached at an address is reached only where the sandbox can reach it:
+  on the Docker backend a trial has no network, but the gateway in front of its credential's hosts
+  where it has one, so a server at another address is not reached. An arm's tools are in its
+  fingerprint, so that two arms which differ in them are two configurations and do not read as one,
+  and are kept with the run when it is made (`eval_arm_tools`, migration 0018): `assay eval report`
+  says for each arm the names of its servers and how many hooks and arguments it named, says `none`
+  where the arm named none, and says of an arm recorded before that none is recorded. An arm that
+  names no tools, and a config whose arms name none, run and hash as they did.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
