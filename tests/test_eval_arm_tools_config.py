@@ -6,6 +6,7 @@ product. An arm that names none is as it was."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +14,18 @@ import pytest
 from test_eval_config import _minimal_doc, _write_yaml
 
 from assay.config.errors import ConfigError
-from assay.eval.config import load_eval_config, parse_eval_config
+from assay.eval.config import (
+    config_hash_without_budget,
+    eval_config_hash,
+    load_eval_config,
+    parse_eval_config,
+)
 from assay.eval.types import (
     Hook,
     McpServer,
     ToolsSpec,
+    arm_fingerprint,
+    canonical_json,
 )
 
 _NOT_A_TOKEN = "sk-ant-oat01-NOT-A-REAL-TOKEN-0123456789abcdef"
@@ -72,11 +80,9 @@ def test_an_arm_s_servers_hooks_and_arguments_are_read_as_it_names_them() -> Non
                 ("node", "{bundle_dir}/memory/index.js"),
                 (("MEMORY_DIR", "{workdir}/.memory"),),
             ),
-            McpServer(
-                "docs", url=_REMOTE["url"], headers=(("Authorization", "Bearer {credential}"),)
-            ),
+            _REMOTE_T,
         ),
-        hooks=(Hook("PreToolUse", ("python3", "{bundle_dir}/hooks/log.py"), "Write"),),
+        hooks=(_HOOK_T,),
         args=("--disallowedTools", "WebFetch"),
     )
     assert arm.tools.named
@@ -164,8 +170,14 @@ _REFUSED = [
     ),
     pytest.param(
         {"mcp_servers": [{"name": "memory"}]},
-        "arms[0].tools.mcp_servers[0]: a server is run by a command or reached at a url, not both",
+        "arms[0].tools.mcp_servers[0]: a server is run by a command or reached at a url,"
+        " and this one is neither",
         id="a-server-with-neither",
+    ),
+    pytest.param(
+        {"mcp_servers": [{"name": "memory", "url": "ftp://mcp.example.com"}]},
+        "arms[0].tools.mcp_servers[0].url: expected an http:// or https:// URL",
+        id="a-url-of-no-web-scheme",
     ),
     pytest.param(
         {"mcp_servers": [_SERVER, {"name": "memory", "url": "https://b.example.com"}]},
@@ -257,3 +269,81 @@ def test_a_tools_block_that_cannot_be_read_is_refused_naming_what_is_wrong(
     tools: Any, line: str
 ) -> None:
     assert line in _refused(tools)
+
+
+# --- what the tools move ------------------------------------------------------------------------
+
+
+# The tools above, as the types hold them.
+_SERVER_T = McpServer(
+    "memory", ("node", "{bundle_dir}/memory/index.js"), (("MEMORY_DIR", "{workdir}/.memory"),)
+)
+_REMOTE_T = McpServer(
+    "docs", url="https://mcp.example.com", headers=(("Authorization", "Bearer {credential}"),)
+)
+_HOOK_T = Hook("PreToolUse", ("python3", "{bundle_dir}/hooks/log.py"), "Write")
+_LOCAL = McpServer("memory", ("node", "x.js"))
+
+_OTHER = [
+    pytest.param(ToolsSpec(), id="none"),
+    pytest.param(ToolsSpec(mcp_servers=(_LOCAL,)), id="a-local-server"),
+    pytest.param(ToolsSpec(mcp_servers=(_REMOTE_T,)), id="a-remote-server"),
+    pytest.param(ToolsSpec(hooks=(_HOOK_T,)), id="a-hook"),
+    pytest.param(ToolsSpec(args=("--quick",)), id="arguments"),
+    pytest.param(
+        ToolsSpec(mcp_servers=(_SERVER_T, _REMOTE_T), hooks=(_HOOK_T,), args=("--q",)),
+        id="the-same-with-another-argument",
+    ),
+]
+
+
+@pytest.mark.parametrize("other", _OTHER)
+def test_two_arms_of_one_harness_and_one_model_that_differ_in_their_tools_are_two_configurations(
+    other: ToolsSpec,
+) -> None:
+    doc = _doc(tools=_TOOLS)
+    doc["arms"] = [
+        {**doc["arms"][0], "id": "terse", "tools": {"args": ["--quiet"]}},
+        {**doc["arms"][0], "id": "tooled", "tools": _TOOLS},
+    ]
+    config = parse_eval_config(doc)
+    terse, tooled = config.arms
+
+    assert (terse.harness, terse.model) == (tooled.harness, tooled.model)
+    assert tooled.tools.args == ("--disallowedTools", "WebFetch")
+    assert arm_fingerprint(config, terse) != arm_fingerprint(config, replace(tooled, tools=other))
+
+
+def test_the_same_tools_are_the_same_configuration_however_the_arm_is_named() -> None:
+    doc = _doc(tools=_TOOLS)
+    doc["arms"] = [doc["arms"][0], {**doc["arms"][0], "id": "again"}]
+
+    config = parse_eval_config(doc)
+    first, again = config.arms
+    named = arm_fingerprint(config, first)
+    assert named == arm_fingerprint(config, again)
+    assert named == arm_fingerprint(config, replace(again, tools=again.tools))
+
+
+def test_an_arm_whose_tools_block_names_nothing_hashes_as_an_arm_without_one() -> None:
+    without = parse_eval_config(_minimal_doc())
+    empty = parse_eval_config(_doc(tools={}))
+
+    assert arm_fingerprint(without, without.arms[0]) == arm_fingerprint(empty, empty.arms[0])
+    # ...and as it did before the block existed.
+    assert (
+        eval_config_hash(without),
+        config_hash_without_budget(without),
+        arm_fingerprint(without, without.arms[0]),
+    ) == (
+        "sha256:245fc2a1b6cdcd5ceabdf0dfefcb0cf0b160c46da33f8e43e06120d24524c21c",
+        "sha256:211560dec938b1b650322b108db0851b2cba51399e3a43b1351b1ac1771bfe1e",
+        "sha256:17ed8921fe2e4050c0e04faa8ade1925e48af56ca59e0bcfc76dd07ddf251ee2",
+    )
+
+
+def test_the_tools_stand_in_the_config_s_form_only_where_any_is_named() -> None:
+    assert '"tools":' not in canonical_json(parse_eval_config(_minimal_doc()))
+    assert '"tools":{"args":["--quick"]}' in canonical_json(
+        parse_eval_config(_doc(tools={"args": ["--quiet"]}))
+    )

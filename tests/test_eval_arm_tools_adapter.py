@@ -21,7 +21,7 @@ from assay.eval.adapters import CliAdapter, HarnessAdapter, check_adapter_contra
 from assay.eval.adapters.base import AgentProcessResult, AgentReport, Invocation, TrialContext
 from assay.eval.adapters.claude_code import ClaudeCodeAdapter
 from assay.eval.config import parse_eval_config
-from assay.eval.types import HarnessSpec, Hook, McpServer, ToolsSpec
+from assay.eval.types import EvalConfig, HarnessSpec, Hook, McpServer, ToolsSpec
 
 _COMMAND = ("/opt/harness/bin/claude", "-p", "--model", "{model}")
 _STREAM = ("--output-format", "stream-json", "--verbose")
@@ -142,7 +142,7 @@ def test_the_hooks_of_one_event_are_listed_under_it_and_a_hook_for_every_tool_ha
             "Stop": [{"hooks": [{"type": "command", "command": "true"}]}],
         }
     }
-    assert inv.argv[-4:] == (*_SETTINGS_FLAGS, "--output-format", "--verbose")
+    assert inv.argv[-5:] == (*_SETTINGS_FLAGS, *_STREAM)
     assert set(inv.files) == {"prompt.txt", "assay-settings.json"}
 
 
@@ -199,9 +199,10 @@ def test_two_arms_of_one_harness_differ_in_what_they_give_it() -> None:
     bare = adapter.invocation(replace(_ctx(), arm_id="bare"))
     with_memory = adapter.invocation(replace(_ctx(), arm_id="memory", tools=_NAMED))
 
-    assert bare.argv == with_memory.argv[:4]
+    assert with_memory.argv[:4] == bare.argv[:4] == (*_COMMAND[:3], "sonnet-4")
     assert "--mcp-config" in with_memory.argv and "--mcp-config" not in bare.argv
-    assert check_adapter_contract(adapter, _with(_NAMED)) is None
+    assert "--settings" in with_memory.argv and "--settings" not in bare.argv
+    check_adapter_contract(adapter, _with(_NAMED))
 
 
 # --- what the others give -----------------------------------------------------------------------
@@ -242,11 +243,14 @@ def test_the_generic_adapter_refuses_servers_and_hooks_naming_its_harness(tools:
     assert refused.value.problems == ("harnesses.claude_code: " + _REFUSED.format(kind="cli"),)
 
 
-def test_an_adapter_that_says_nothing_of_tools_refuses_servers_and_hooks_too() -> None:
-    with pytest.raises(ConfigError) as refused:
-        _Bare(HarnessSpec(name="bare", adapter="bare")).invocation(_with(ToolsSpec(hooks=(_HOOK,))))
+def test_an_adapter_that_says_nothing_of_tools_says_it_cannot_give_servers_and_hooks() -> None:
+    # Such an adapter never asks for an arm's tools, so it cannot refuse them at an
+    # invocation: it says of itself that it has no way, and a run refuses the arm before any.
+    bare = _Bare(HarnessSpec(name="bare", adapter="bare"))
 
-    assert refused.value.problems == ("harnesses.bare: " + _REFUSED.format(kind="bare"),)
+    assert bare.refused_tools() == _REFUSED.format(kind="bare")
+    assert CliAdapter(_spec()).refused_tools() == _REFUSED.format(kind="cli")
+    assert ClaudeCodeAdapter(_spec()).refused_tools() is None
 
 
 def test_the_extra_arguments_are_every_command_s_to_give() -> None:
@@ -260,46 +264,51 @@ def test_the_extra_arguments_are_every_command_s_to_give() -> None:
 def test_what_is_said_of_a_run_whose_adapter_cannot_give_an_arm_its_tools() -> None:
     from assay.eval import tools as arm_tools
 
-    adapters = {
-        "claude": ClaudeCodeAdapter(_spec()),
-        "generic": CliAdapter(_spec(name="generic")),
-        "bare": _Bare(HarnessSpec(name="bare", adapter="bare")),
-    }
-    doc = {
-        "schema_version": 1,
-        "catalog": "file:///srv/assay/catalog",
-        "workdir": "/srv/assay/eval-work",
-        "budget": {"max_trials": 50, "max_wall_hours": 12},
-        "harnesses": {
-            name: {"adapter": one.spec.adapter, "command": list(one.spec.command)}
-            for name, one in adapters.items()
-        },
-        "arms": [
-            {
-                "id": "ok",
-                "harness": "claude",
-                "model": "m",
-                "tools": {"mcp_servers": [_SERVER_YAML]},
-            },
-            {"id": "quiet", "harness": "generic", "model": "m", "tools": {"args": ["--quick"]}},
-            {
-                "id": "lost",
-                "harness": "bare",
-                "model": "m",
-                "tools": {"hooks": [{"event": "Stop", "command": ["true"]}]},
-            },
-        ],
-    }
-    config = parse_eval_config(doc)
+    claude = ClaudeCodeAdapter(_spec())
+    generic = CliAdapter(_spec(name="generic"))
+    bare = _Bare(HarnessSpec(name="bare", adapter="bare"))
+    adapters = {"claude": claude, "generic": generic, "bare": bare}
 
-    assert arm_tools.unsupported(adapters, config.arms) == (
+    def config(*arms: dict[str, Any]) -> EvalConfig:
+        return parse_eval_config(
+            {
+                "schema_version": 1,
+                "catalog": "file:///srv/assay/catalog",
+                "workdir": "/srv/assay/eval-work",
+                "budget": {"max_trials": 50, "max_wall_hours": 12},
+                "harnesses": {
+                    name: {"adapter": one.spec.adapter, "command": list(one.spec.command)}
+                    for name, one in adapters.items()
+                },
+                "arms": list(arms),
+            }
+        )
+
+    ok: dict[str, Any] = {
+        "id": "ok",
+        "harness": "claude",
+        "model": "m",
+        "tools": {"mcp_servers": [_SERVER_YAML]},
+    }
+    quiet: dict[str, Any] = {
+        "id": "quiet",
+        "harness": "generic",
+        "model": "m",
+        "tools": {"args": ["--quick"]},
+    }
+    lost: dict[str, Any] = {
+        "id": "lost",
+        "harness": "bare",
+        "model": "m",
+        "tools": {"hooks": [{"event": "Stop", "command": ["true"]}]},
+    }
+
+    assert arm_tools.unsupported(adapters, config(ok, quiet, lost).arms) == (
         "arm lost: " + _REFUSED.format(kind="bare") + " (harness bare)"
     )
-    doc["arms"].pop()
-    config = parse_eval_config(doc)
-
-    # Arguments alone are every command's to give, and an adapter that can takes servers.
-    assert arm_tools.unsupported(adapters, config.arms) is None
-    assert arm_tools.unsupported({"generic": adapters["generic"]}, config.arms) == (
-        "arm ok: " + _REFUSED.format(kind="cli") + " (harness generic)"
+    # Arguments alone are every command's to give, and an adapter that has a way takes servers.
+    assert arm_tools.unsupported(adapters, config(ok, quiet).arms) is None
+    # The harness's adapter is the one asked, whoever serves it.
+    assert arm_tools.unsupported({"claude": generic}, config(ok, quiet).arms) == (
+        "arm ok: " + _REFUSED.format(kind="cli") + " (harness claude)"
     )

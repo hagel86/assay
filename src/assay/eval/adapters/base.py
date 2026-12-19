@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
 
+from assay.config.errors import ConfigError
 from assay.config.redact import looks_like_credential
 from assay.eval.types import HarnessSpec, ToolsSpec
 
@@ -21,7 +22,8 @@ class TrialContext:
     workdir: str
     input_dir: str
     vars: Mapping[str, str]
-    # STUB: read from nowhere.
+    # The MCP servers, the hooks and the extra arguments the arm gives its harness: what the
+    # adapter is to give it beyond the harness's own command.
     tools: ToolsSpec = field(default_factory=ToolsSpec)
 
 
@@ -76,16 +78,28 @@ class HarnessAdapter(ABC):
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
 
-    def given_tools(
-        self, tools: ToolsSpec, input_dir: str
-    ) -> tuple[tuple[str, ...], Mapping[str, bytes]]:
-        """STUB: an arm's servers and hooks give an invocation nothing."""
-        _ = tools, input_dir
-        return (), {}
-
     def refused_tools(self) -> str | None:
-        """STUB: no adapter is refused."""
-        return None
+        """Why this adapter cannot give an arm's MCP servers and hooks to its harness, or None
+        where it can. An adapter that knows no way to pass them says so here; an arm naming any
+        is refused before a trial runs, and again at its invocation."""
+        return f"the {self.kind} adapter has no way to give a harness MCP servers or hooks"
+
+    def given_tools(
+        self, tools: ToolsSpec, render: Callable[[str], str], input_dir: str
+    ) -> tuple[tuple[str, ...], Mapping[str, bytes]]:
+        """What an invocation is given for the tools its arm names: arguments added to the
+        harness's command, and files written among the trial's inputs under ``input_dir``.
+        ``render`` fills a word's placeholders as the command's are filled.
+
+        The arguments alone are every command's to give. An MCP server and a hook are given as
+        the adapter knows its harness takes them: here there is no way, and an arm naming any
+        is refused, naming its harness. Nothing is silently left out."""
+        _ = render, input_dir
+        if tools.named:
+            refused = self.refused_tools()
+            if refused is not None:
+                raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
+        return (), {}
 
     def bundle_version(self, bundle: str) -> str | None:
         """The version of the harness in ``bundle``, the path of its bundle directory, where the

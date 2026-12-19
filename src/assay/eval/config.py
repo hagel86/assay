@@ -781,6 +781,7 @@ def _parse_arms(
             "params",
             "timeout",
             "declared_confound",
+            "tools",
         }
     )
     seen: set[str] = set()
@@ -833,6 +834,102 @@ def _parse_arms(
                 params=v.str_map(am.get("params", {}), f"{p}.params"),
                 timeout=timeout,
                 declared_confound=confound,
+                tools=_parse_tools(v, am.get("tools"), f"{p}.tools"),
             )
         )
     return tuple(out)
+
+
+def _words(v: _V, raw: object, path: str, *, non_empty: bool) -> tuple[str, ...]:
+    """A list of words, run as they are written: no credential in it, and no placeholder that
+    nothing fills."""
+    words = v.str_list(raw, path, non_empty=non_empty)
+    for at, word in enumerate(words):
+        v.placeholders(word, f"{path}[{at}]")
+        if looks_like_credential(word):
+            v.err(f"{path}[{at}]", "value looks like a credential")
+    return words
+
+
+def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
+    """The MCP servers of an arm's tools: each run by a command of its own or reached at a
+    url, and never both; no two of one name, for the harness tells them apart by it."""
+    from assay.eval.types import McpServer
+
+    if not isinstance(raw, list):
+        v.err(path, "expected a list")
+        return ()
+    out: list[Any] = []
+    named: set[str] = set()
+    for at, item in enumerate(raw):
+        where = f"{path}[{at}]"
+        sm = v.mapping(item, where, frozenset({"name", "command", "env", "url", "headers"}))
+        if sm is None:
+            continue
+        name = v.text(sm.get("name"), f"{where}.name") or ""
+        if name in named:
+            v.err(f"{where}.name", f"two servers are named {name}")
+        named.add(name)
+        command = _words(v, sm.get("command", []), f"{where}.command", non_empty=False)
+        url = v.text(sm.get("url", ""), f"{where}.url", allow_empty=True) or ""
+        if url and not url.startswith(("http://", "https://")):
+            v.err(f"{where}.url", "expected an http:// or https:// URL")
+        if command and url:
+            v.err(where, "a server is run by a command or reached at a url, not both")
+        elif not command and not url:
+            v.err(
+                where, "a server is run by a command or reached at a url, and this one is neither"
+            )
+        out.append(
+            McpServer(
+                name=name,
+                command=command,
+                env=v.str_map(sm.get("env", {}), f"{where}.env", check_placeholders=True),
+                url=url,
+                headers=v.str_map(
+                    sm.get("headers", {}), f"{where}.headers", check_placeholders=True
+                ),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_hooks(v: _V, raw: object, path: str) -> tuple[Any, ...]:
+    """The hooks of an arm's tools: each a command run when its event comes, for the tool its
+    matcher names where it names any."""
+    from assay.eval.types import Hook
+
+    if not isinstance(raw, list):
+        v.err(path, "expected a list")
+        return ()
+    out: list[Any] = []
+    for at, item in enumerate(raw):
+        where = f"{path}[{at}]"
+        hm = v.mapping(item, where, frozenset({"event", "matcher", "command"}))
+        if hm is None:
+            continue
+        out.append(
+            Hook(
+                event=v.text(hm.get("event"), f"{where}.event") or "",
+                command=_words(v, hm.get("command", []), f"{where}.command", non_empty=True),
+                matcher=v.text(hm.get("matcher", ""), f"{where}.matcher", allow_empty=True) or "",
+            )
+        )
+    return tuple(out)
+
+
+def _parse_tools(v: _V, raw: object, path: str) -> Any:
+    """An arm's tools: its MCP servers, its hooks and the arguments added to its command. The
+    types are imported here and not at the module's head, as `_parse_setup`'s are."""
+    from assay.eval.types import ToolsSpec
+
+    if raw is None:
+        return ToolsSpec()
+    m = v.mapping(raw, path, frozenset({"mcp_servers", "hooks", "args"}))
+    if m is None:
+        return ToolsSpec()
+    return ToolsSpec(
+        mcp_servers=_parse_servers(v, m.get("mcp_servers", []), f"{path}.mcp_servers"),
+        hooks=_parse_hooks(v, m.get("hooks", []), f"{path}.hooks"),
+        args=_words(v, m.get("args", []), f"{path}.args", non_empty=False),
+    )

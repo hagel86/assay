@@ -218,7 +218,8 @@ class ArmSpec:
     params: tuple[tuple[str, str], ...] = ()
     timeout: timedelta | None = None
     declared_confound: str | None = None
-    # STUB: read from nowhere.
+    # The MCP servers, the hooks and the extra arguments the arm gives its harness. In the
+    # canonical form and in the arm's fingerprint only where any is named.
     tools: ToolsSpec = field(default_factory=ToolsSpec, metadata={"where_set": True})
 
 
@@ -310,7 +311,7 @@ def arm_fingerprint(config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | No
     harness = config.harness_by_name(arm.harness)
     cred = config.credential_by_name(arm.credential) if arm.credential is not None else None
     effective_timeout = arm.timeout if arm.timeout is not None else config.sandbox.default_timeout
-    payload = {
+    payload: dict[str, Any] = {
         "harness": harness,
         "bundle_digest": bundle_digest,
         "model": arm.model,
@@ -328,6 +329,10 @@ def arm_fingerprint(config: EvalConfig, arm: ArmSpec, *, bundle_digest: str | No
         "timeout": effective_timeout,
         "backend": config.sandbox.backend,
     }
+    if arm.tools.args or arm.tools.named:
+        # Two arms which share a harness and a model and differ in their tools are two
+        # configurations, and are not to read as one.
+        payload["tools"] = arm.tools
     return _sha256_json(payload)
 
 

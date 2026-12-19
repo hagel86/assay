@@ -86,14 +86,21 @@ class CliAdapter(HarnessAdapter):
             "bundle_dir": ctx.vars.get("bundle_dir", "/opt/harness"),
         }
         params = dict(ctx.params)
-        argv = tuple(_render_template(arg, values, params) for arg in self.spec.command)
-        env = {k: _render_template(v, values, params) for k, v in self.spec.env}
+
+        def render(text: str) -> str:
+            return _render_template(text, values, params)
+
+        # What the arm's tools add: its arguments to the command, and what the adapter gives
+        # the harness for its servers and hooks.
+        given, files = self.given_tools(ctx.tools, render, ctx.input_dir)
+        argv = tuple(render(arg) for arg in (*self.spec.command, *ctx.tools.args, *given))
+        env = {k: render(v) for k, v in self.spec.env}
         stdin = ctx.prompt if self.spec.stdin == "prompt" else None
         return Invocation(
             argv=argv,
             env=env,
             stdin=stdin,
-            files={"prompt.txt": ctx.prompt.encode("utf-8")},
+            files={"prompt.txt": ctx.prompt.encode("utf-8"), **files},
         )
 
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
