@@ -47,6 +47,12 @@ def adf_to_text(value: Any) -> str:
     return _encode("\n\n".join(_blocks(value, 1)))
 
 
+def _deeper(depth: int) -> int:
+    """One level further from the root, at every recursion this reader makes: the one
+    place the walk's depth grows, so one pin holds the bound for every node kind."""
+    return depth + 1
+
+
 def _encode(text: str) -> str:
     """``text`` with every unpaired surrogate read as U+FFFD: what comes back encodes."""
     return "".join("\ufffd" if "\ud800" <= char <= "\udfff" else char for char in text)
@@ -71,10 +77,10 @@ def _blocks(value: Any, depth: int) -> list[str]:
     if kind == "listItem":
         return _item_lines(value, depth)
     if kind == "codeBlock":
-        return ["```\n" + _inline_of(value.get("content"), depth + 1) + "\n```"]
+        return ["```\n" + _inline_of(value.get("content"), _deeper(depth)) + "\n```"]
     if kind == "table":
         return _table_lines(value.get("content"), depth)
-    text = _inline_of(value.get("content"), depth + 1)
+    text = _inline_of(value.get("content"), _deeper(depth))
     return [text] if text else []  # a paragraph, a heading, or a type unknown to us
 
 
@@ -84,7 +90,7 @@ def _inline(value: Any, depth: int) -> str:
     if depth > _MAX_DEPTH:
         raise AdfDataError(f"the document nests more than {_MAX_DEPTH} levels deep")
     if isinstance(value, list):
-        return "".join(_inline(item, depth + 1) for item in value)
+        return "".join(_inline(item, _deeper(depth)) for item in value)
     if not isinstance(value, dict):
         return ""
     kind = value.get("type")
@@ -96,7 +102,7 @@ def _inline(value: Any, depth: int) -> str:
     elif kind in _ATTR_TEXT_TYPES:
         text = _attr_text(value.get("attrs"))
     else:
-        text = _inline_of(value.get("content"), depth + 1)
+        text = _inline_of(value.get("content"), _deeper(depth))
     return text + _link_suffixes(value.get("marks"))
 
 
@@ -130,7 +136,7 @@ def _list_lines(kind: Any, content: Any, depth: int) -> list[str]:
     lines: list[str] = []
     for place, entry in enumerate(_as_list(content), start=1):
         marker = f"{place}. " if kind == "orderedList" else "- "
-        lines.extend(_marked(marker, _item_lines(entry, depth + 1)))
+        lines.extend(_marked(marker, _item_lines(entry, _deeper(depth))))
     return ["\n".join(lines)] if lines else []
 
 
@@ -156,7 +162,7 @@ def _table_lines(content: Any, depth: int) -> list[str]:
     for row in _as_list(content):
         cells = _as_list(row.get("content")) if isinstance(row, dict) else []
         texts = [
-            _inline_of(cell.get("content"), depth + 1) if isinstance(cell, dict) else ""
+            _inline_of(cell.get("content"), _deeper(depth)) if isinstance(cell, dict) else ""
             for cell in cells
         ]
         line = " | ".join(texts)
@@ -169,13 +175,13 @@ def _blocks_of(content: Any, depth: int) -> list[str]:
     """The block lines of a node's content, in the order the content carries them."""
     lines: list[str] = []
     for item in _as_list(content):
-        lines.extend(_blocks(item, depth + 1))
+        lines.extend(_blocks(item, _deeper(depth)))
     return lines
 
 
 def _inline_of(content: Any, depth: int) -> str:
     """The inline text of a node's content, in the order the content carries it."""
-    return "".join(_inline(item, depth + 1) for item in _as_list(content))
+    return "".join(_inline(item, _deeper(depth)) for item in _as_list(content))
 
 
 def _as_list(value: Any) -> list[Any]:
