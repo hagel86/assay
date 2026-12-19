@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A run records, when it is planned, the rule its per-trial token cap is counted by:
+  `eval_runs.token_cap_rule`, the name of the rule — `cache_read_tenth`, where a token read from
+  the provider's cache counts as a tenth of one. The cap has been counted by two rules — until
+  PR #271 every token counted as one — and no run said which one it was planned under. A resume
+  writes nothing over what the run stored, and a run recorded before the column existed reads
+  none, which a page says as "rule not recorded (made before PR #271)": no rule is invented for
+  it, whatever rule it ran under. A run's page says the rule the run recorded where it said the
+  rule of the day of every run; it names a rule it knows no words of as that, and on the
+  OpenShell backend, which counts no tokens, it still says the cap is not enforced. The rule is
+  no field of the config: it stands in no blob and in no fingerprint, and moves no `config_hash`,
+  `prompt_hash` or `task_set_hash`.
 - A harness's version is read off its bundle where the config gives none. `HarnessAdapter` takes
   an optional hook, `bundle_version`, which gives the version of the harness in a bundle or
   `None`; the default gives `None`, and the generic `cli` adapter keeps it. The `claude_code`

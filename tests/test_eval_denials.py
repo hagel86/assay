@@ -166,6 +166,7 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
     old.execute("ALTER TABLE decisions DROP COLUMN logs")
     old.execute("ALTER TABLE decisions DROP COLUMN detail")
     old.execute("ALTER TABLE eval_trials DROP COLUMN statement_ref")
+    old.execute("ALTER TABLE eval_runs DROP COLUMN token_cap_rule")
     old.execute("DROP TABLE statement_edits")
     old.execute("PRAGMA user_version = 10")
     old.close()
@@ -175,7 +176,7 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
         (row,) = store.trials("run-1")
         assert (row.outcome, row.egress_denied) == ("passed", 2)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 15
     check.close()
 
 
