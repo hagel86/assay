@@ -95,7 +95,7 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
     # Each keeps what it found, if it found anything, as a part of the nightly run does: a
     # shard that failed after it wrote its result is to be seen by the job that reads them
     # all, and one that wrote nothing keeps nothing.
-    (kept,) = [step for step in shards["steps"] if step.get("uses") == "actions/upload-artifact@v4"]
+    (kept,) = [step for step in shards["steps"] if step.get("uses") == "actions/upload-artifact@v7"]
     assert kept["if"] == (
         "always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''"
     )
@@ -114,11 +114,11 @@ def test_a_pull_request_s_gate_is_planned_run_in_shards_and_read_together_by_one
     assert gate["runs-on"] == "ubuntu-latest"
     assert [step["uses"] for step in gate["steps"] if "uses" in step] == [
         "actions/checkout@v4",
-        "astral-sh/setup-uv@v6",
-        "actions/download-artifact@v4",
+        "astral-sh/setup-uv@v7",
+        "actions/download-artifact@v8",
     ]
     (fetched,) = [
-        step for step in gate["steps"] if step.get("uses") == "actions/download-artifact@v4"
+        step for step in gate["steps"] if step.get("uses") == "actions/download-artifact@v8"
     ]
     # What every attempt kept, each artifact in a directory of its own. A re-run of the failed
     # shards alone keeps what the others wrote before, and the reading goes by the newest
@@ -168,9 +168,9 @@ def test_a_change_with_nothing_to_mutate_skips_the_shards_and_the_run_passes_wit
     ], first
     assert [step.get("uses") for step in after] == [
         "actions/checkout@v4",
-        "astral-sh/setup-uv@v6",
+        "astral-sh/setup-uv@v7",
         None,
-        "actions/download-artifact@v4",
+        "actions/download-artifact@v8",
         None,
     ], after
 
@@ -224,7 +224,7 @@ def test_the_nightly_run_mutates_everything_in_as_many_parts_as_there_are_jobs()
     # Each part keeps what it found, if it found anything: a part that failed after it wrote
     # its result is to be seen by the job that reads them all, and one that wrote nothing
     # keeps nothing. With no file the upload makes no artifact (measured: run 47770944491).
-    (kept,) = [step for step in job["steps"] if step.get("uses") == "actions/upload-artifact@v4"]
+    (kept,) = [step for step in job["steps"] if step.get("uses") == "actions/upload-artifact@v7"]
     assert kept["if"] == (
         "always() && hashFiles(format('mutation-result-{0}.json', matrix.part)) != ''"
     )
@@ -269,11 +269,11 @@ def test_the_parts_are_read_against_the_baseline_by_one_more_job_once_every_part
     assert job["runs-on"] == "ubuntu-latest"
     assert [step["uses"] for step in job["steps"] if "uses" in step] == [
         "actions/checkout@v4",
-        "astral-sh/setup-uv@v6",
-        "actions/download-artifact@v4",
+        "astral-sh/setup-uv@v7",
+        "actions/download-artifact@v8",
     ]
     (fetched,) = [
-        step for step in job["steps"] if step.get("uses") == "actions/download-artifact@v4"
+        step for step in job["steps"] if step.get("uses") == "actions/download-artifact@v8"
     ]
     # Only what this attempt's parts kept. Of the parts a re-run of the failed jobs does not
     # run again, the last job then has nothing, and says so: a night read in part is not a
