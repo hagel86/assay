@@ -225,36 +225,38 @@ def _serve(
             AGENT,
             [("arm-a", f"github:acme/payments-core:{number + 1}", 0) for number in range(tasks)],
         )
+        measured_first: dict[str, object] = (
+            {
+                "input_tokens": 1200,
+                "output_tokens": 900,
+                "agent_log_ref": catalog.put_blob(
+                    b'{"total_cost_usd": 0.5}\n{"total_cost_usd": 0.5}'
+                ),
+            }
+            if measured
+            else {}
+        )
         store.finish_trial(
             planned[0].trial_id,
             Outcome.PASSED,
             agent_wall_seconds=30.0,
-            **(
+            **measured_first,  # type: ignore[arg-type]
+        )
+        if tasks > 1:
+            measured_second: dict[str, object] = (
                 {
-                    "input_tokens": 1200,
-                    "output_tokens": 900,
-                    "agent_log_ref": catalog.put_blob(
-                        b'{"total_cost_usd": 0.5}\n{"total_cost_usd": 0.5}'
-                    ),
+                    "input_tokens": 800,
+                    "output_tokens": 600,
+                    "agent_log_ref": catalog.put_blob(b'{"total_cost_usd": 0.25}'),
                 }
                 if measured
                 else {}
-            ),
-        )
-        if tasks > 1:
+            )
             store.finish_trial(
                 planned[1].trial_id,
                 Outcome.FAILED_TESTS,
                 agent_wall_seconds=45.0,
-                **(
-                    {
-                        "input_tokens": 800,
-                        "output_tokens": 600,
-                        "agent_log_ref": catalog.put_blob(b'{"total_cost_usd": 0.25}'),
-                    }
-                )
-                if measured
-                else {},
+                **measured_second,  # type: ignore[arg-type]
             )
         if measured:
             events = "\n".join(
