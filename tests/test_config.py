@@ -36,7 +36,7 @@ SPEC_EXAMPLE = """\
 schema_version: 1
 collector_version: 1.0.0                      # minimum collector build this config requires
 catalog: file:///var/lib/assay/catalog        # or postgres://… plus blob_store: s3://…
-concurrency: {sources: 4, candidates_per_source: 8}
+concurrency: {candidates_per_source: 8}
 flake_runs: 3                                 # 3 as in SWE-rebench V2 [CN-08]
 flake_policy: instance
 review: {required: true, mode: human, reviewers: 1}    # mode: human | auto
@@ -252,7 +252,7 @@ def test_spec_example_loads_both_sources(tmp_path: Path) -> None:
     )
     assert gl.acl_read == ("*",)
     assert gl.retention.on_remove is RemovePolicy.RETIRE
-    assert (config.concurrency.sources, config.concurrency.candidates_per_source) == (4, 8)
+    assert config.concurrency.candidates_per_source == 8
     assert config.flake_policy == "instance"
 
 
@@ -963,8 +963,10 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # ever read; how many test containers a run keeps at once is concurrency.containers, which
 # takes part in no source's digest.
 # Moved: each source's environment gained cache_volumes, empty by default, which takes part.
-GOLDEN_DOCUMENT_HASH = "sha256:0c17ca4c29e7a70ea45a614c6e404949c1b36b059a757cf49b350347b2b54a81"
-GOLDEN_NON_ASCII_HASH = "sha256:8f5b372e27c620e8e61c07259427396a58f47640d7180bb02e0b75d2ee5689c5"
+# Moved: concurrency lost sources, which took part in the document's digest and which nothing
+# ever read; no part of concurrency takes part in a source's digest.
+GOLDEN_DOCUMENT_HASH = "sha256:1fba23ab380878839d2fd0c886ca8ecd6f1ad47f461357cab424fba63db5d548"
+GOLDEN_NON_ASCII_HASH = "sha256:e5f507632d6ef2f7b34da28b2d6b55f18383ade368fe052beb5f15c54e0dbb96"
 GOLDEN_DOCS_SITE_HASH = "sha256:3ffdbec891ca76ef634120e9a2cd8218d5c7279c299eeb2bc57d17eba2f3b953"
 
 

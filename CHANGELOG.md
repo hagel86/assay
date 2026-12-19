@@ -323,6 +323,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `concurrency.sources` is refused, naming `concurrency.candidates_per_source` in its place:
+  nothing ever read it. A run takes its sources one after another, each inside the catalog's one
+  lease and on the thread that makes every write to the catalog and the journal; sources beside
+  each other would each need a lease, a thread that writes and a budget of test containers of
+  their own. The digest of every collector config changes once more, as `concurrency` lost a
+  field that took part in the document's digest and in no source's, so a run interrupted before
+  this version cannot be resumed after it.
 - The review app's raw report, on a run's page, and its raw comparison, on the compare page,
   stand in a closed `<details>` under a summary that names them — "What `assay eval report
   --json` prints" — where each stood open on the page.

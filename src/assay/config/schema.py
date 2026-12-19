@@ -159,7 +159,6 @@ class SourceConfig:
 
 @dataclass(frozen=True)
 class Concurrency:
-    sources: int = 4
     candidates_per_source: int = 8
     # How many test containers a run keeps going at once; None — left out — is one for every
     # two of the machine's processors.
@@ -955,10 +954,27 @@ def _sources(value: Any, path: str, r: _Collector) -> tuple[SourceConfig, ...]:
 # --- the document ----------------------------------------------------------------
 
 _CONCURRENCY_SPEC = (
-    _Field("sources", _integer(1), 4),
     _Field("candidates_per_source", _integer(1), 8),
     _Field("containers", _integer(1)),
 )
+
+
+def _concurrency(value: Any, path: str, r: _Collector) -> Concurrency | None:
+    """The ``concurrency`` block. ``sources`` is refused: it was read into the config from the
+    first version on, and nothing that collects ever read it."""
+    data = _mapping(value, path, r)
+    if data is None:
+        return None
+    if "sources" in data:
+        r.add(
+            _at(path, "sources"),
+            "no longer a setting: nothing ever read it; how many of a source's candidates are"
+            " taken at once is concurrency.candidates_per_source",
+        )
+        data = {key: item for key, item in data.items() if key != "sources"}
+    return Concurrency(**_fields(data, path, r, _CONCURRENCY_SPEC))
+
+
 _REVIEW_SPEC = (
     _Field("required", _boolean, True),
     _Field("mode", _one_of(REVIEW_MODES), "human"),
@@ -979,7 +995,7 @@ _DOCUMENT_SPEC = (
     _Field("schema_version", _schema_version, required=True),
     _Field("collector_version", _version, required=True),
     _Field("catalog", _catalog, required=True),
-    _Field("concurrency", _block(Concurrency, _CONCURRENCY_SPEC), Concurrency()),
+    _Field("concurrency", _concurrency, Concurrency()),
     _Field("flake_runs", _integer(1), 3),
     _Field("flake_policy", _one_of(FLAKE_POLICIES), "instance"),
     _Field("review", _block(ReviewConfig, _REVIEW_SPEC), ReviewConfig()),
