@@ -678,23 +678,24 @@ def test_a_command_that_ran_and_left_a_tree_that_cannot_be_read_is_said_to_have_
 def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outcome(
     tmp_path: Path,
 ) -> None:
-    # The base holds tests/generated/data.json, which the command writes over. The agent
-    # removes tests and puts a file where it stood: the base cannot be put back under a file,
-    # so that path is passed over and the tree is graded as the agent left it — as it is where
-    # no command ran — while the rest of what the command changed is put back.
+    # The base holds gen/data.json, which the command writes over, and three other paths the
+    # command changed, put back after it. The agent removes gen and puts a file where it
+    # stood: the base cannot be put back under a file, so that path is passed over and the
+    # tree is graded as the agent left it — as it is where no command ran — while the other
+    # paths the command changed are put back still.
     def writes_over(work: Path) -> None:
         _installs(work)
-        (work / "tests" / "generated" / "data.json").write_text("generated\n", encoding="utf-8")
+        (work / "gen" / "data.json").write_text("generated\n", encoding="utf-8")
 
-    def puts_a_file_where_the_tests_stood(work: Path) -> None:
-        shutil.rmtree(work / "tests")
-        (work / "tests").write_text("not a directory\n", encoding="utf-8")
+    def puts_a_file_where_the_directory_stood(work: Path) -> None:
+        shutil.rmtree(work / "gen")
+        (work / "gen").write_text("not a directory\n", encoding="utf-8")
         _fixes(work)
 
     agent = FakeExecStep(
-        ExecResult(0, False, "done\n", "", False, 0.2), puts_a_file_where_the_tests_stood
+        ExecResult(0, False, "done\n", "", False, 0.2), puts_a_file_where_the_directory_stood
     )
-    held = (("tests/generated/data.json", "before\n"),)
+    held = (("gen/data.json", "before\n"),)
     plain = _run(tmp_path / "plain", command=None, steps=[agent], in_the_base=held)
     command = FakeExecStep(ExecResult(0, False, "", "", False, 0.5), writes_over)
     ran = _run(tmp_path, steps=[command, agent], in_the_base=held)
@@ -705,7 +706,7 @@ def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outc
     # The agent's work and nothing of the command's: the patch is the one the same agent's
     # work gives where no command ran.
     assert ran.patch == plain.patch
-    assert "+not a directory" in ran.patch and "-def test_p2p():" in ran.patch
+    assert "+not a directory" in ran.patch and "-before" in ran.patch
     assert "+    return a + b" in ran.patch
     for name in ("deps", "pyproject.toml", "lock.json"):
         assert name not in ran.patch
@@ -713,10 +714,26 @@ def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outc
         SetupRecord(
             ran.outcome.trial.trial_id,
             0.5,
-            ("deps", "lock.json", "pyproject.toml", "tests/generated/data.json"),
+            ("deps", "gen/data.json", "lock.json", "pyproject.toml"),
         ),
     )
     assert _asked(ran.sandbox) == _WITH_SETUP
+
+
+def test_a_command_that_was_cut_off_and_whose_tree_cannot_be_brought_back_says_both(
+    tmp_path: Path,
+) -> None:
+    cut = FakeExecStep(ExecResult(None, True, "", "", True, 600.0))
+
+    ran = _run(tmp_path, steps=(), sandbox=_LosingTree(script=[cut, _agent()]))
+
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+    assert ran.log == (
+        "assay: the setup command was cut off at 0:10:00 after 600.00s\n"
+        f"assay: its tree could not be brought back: {_UNPACKED}\n"
+    )
+    assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 600.0, ()),)
+    assert ran.adapter.calls == []
 
 
 def test_the_time_of_a_command_that_could_not_run_is_kept_as_none(tmp_path: Path) -> None:
