@@ -181,7 +181,12 @@ def _calls_test(content: str) -> bool:
             before = index - 1
             while before >= 0 and content[before] in " \t":
                 before -= 1
-            if before < 0 or content[before] in ";{}":
+            if (
+                before < 0
+                or content[before] == ";"
+                or content[before] == "{"
+                or content[before] == "}"
+            ):
                 return True
             index = content.find(call, index + 1)
     return False
