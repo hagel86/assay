@@ -249,6 +249,8 @@ def test_record_baseline_writes_a_finished_human_run_and_its_trials(tmp_path: Pa
         assert run.config_hash_no_budget == config_hash_without_budget(config)
         assert run.budget_json == canonical_json(config.budget)
         assert run.config_blob is not None
+        # The blob is the config itself, as the run stored it, not some stand-in.
+        assert cat.get_blob(run.config_blob) == canonical_json(config).encode("utf-8")
         assert json.loads(json.dumps(baseline)) == baseline
         assert run.baseline_json == json.dumps(baseline, sort_keys=True)
         (arm,) = store.arms(run_id)
@@ -342,19 +344,35 @@ def test_a_label_of_more_than_500_characters_refuses_the_record(tmp_path: Path) 
         _record(tmp_path, label="x" * 501)
 
 
+def test_a_label_that_is_blank_or_no_text_at_all_is_refused(tmp_path: Path) -> None:
+    for label in ("   ", 5):
+        with pytest.raises(BaselineError, match=r"^say a label that survives a strip$"):
+            _record(tmp_path, label=label)
+
+
 def test_a_label_that_is_no_one_line_of_text_refuses_the_record(tmp_path: Path) -> None:
-    for mark in ("\t", "\n", "\x08", "\x85", "\u2028", "\u2029"):
-        with pytest.raises(BaselineError, match="one line"):
+    for mark in ("\t", "\n", "\x08", "\x7f", "\x85", "\x9f", "\u2028", "\u2029"):
+        with pytest.raises(BaselineError, match=r"^say a label that is one line"):
             _record(tmp_path, label=f"a {mark} b")
 
 
+def test_the_label_s_rule_refuses_the_controls_and_not_the_rest(tmp_path: Path) -> None:
+    # A no-break space, a capital X and an accented letter are letters of a label, not
+    # controls: the record takes them, and the label is read back as it was given.
+    for label in ("a\u00a0b", "xXx", "\u00c9migr\u00e9"):
+        run_id = _record(tmp_path, label=label)
+        run = _open(tmp_path / "cat").get_run(run_id)
+        assert run is not None
+        assert json.loads(run.baseline_json or "{}")["label"] == label
+
+
 def test_a_label_that_cannot_be_stored_as_text_refuses_the_record(tmp_path: Path) -> None:
-    with pytest.raises(BaselineError, match="cannot be stored"):
+    with pytest.raises(BaselineError, match=r"^the label cannot be stored as text$"):
         _record(tmp_path, label="label \ud800")
 
 
 def test_a_recorder_that_cannot_be_stored_as_text_refuses_the_record(tmp_path: Path) -> None:
-    with pytest.raises(BaselineError, match="cannot be stored"):
+    with pytest.raises(BaselineError, match=r"^the recorder cannot be stored as text$"):
         _record(tmp_path, label=LABEL, by="\ud800")
 
 
@@ -384,6 +402,47 @@ def test_the_file_of_the_right_shape_reads_as_entries(tmp_path: Path) -> None:
     ]
 
 
+def test_an_active_seconds_of_zero_or_of_a_fraction_is_a_time_of_at_least_zero(
+    tmp_path: Path,
+) -> None:
+    entries = read_results(
+        _write(
+            tmp_path,
+            [
+                {"task_id": T_A, "passed": True, "active_seconds": 0},
+                {"task_id": T_B, "passed": True, "active_seconds": 0.5},
+            ],
+        )
+    )
+    assert [one.active_seconds for one in entries] == [0.0, 0.5]
+
+
+def test_a_file_that_is_not_there_is_refused_saying_what_could_not_be_read(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(BaselineError, match="cannot read the results file"):
+        read_results(tmp_path / "no-such-results.json")
+
+
+def test_an_entry_that_is_no_object_is_refused_saying_so(tmp_path: Path) -> None:
+    path = tmp_path / "results.json"
+    path.write_text('{"results": [["t"]]}', encoding="utf-8")
+    with pytest.raises(BaselineError, match="is not an object"):
+        read_results(path)
+
+
+def test_an_entry_with_no_task_id_or_an_empty_one_is_refused_saying_so(
+    tmp_path: Path,
+) -> None:
+    for task_id in ("", 5, None):
+        path = tmp_path / "results.json"
+        path.write_text(
+            json.dumps({"results": [{"task_id": task_id, "passed": True}]}), encoding="utf-8"
+        )
+        with pytest.raises(BaselineError, match="names no task_id"):
+            read_results(path)
+
+
 def test_a_file_nested_too_deeply_is_refused_as_a_baseline_error(tmp_path: Path) -> None:
     path = tmp_path / "results.json"
     path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
@@ -397,7 +456,7 @@ def test_an_active_seconds_beyond_any_float_is_refused_as_a_baseline_error(
     path = tmp_path / "results.json"
     document = {"results": [{"task_id": T_A, "passed": True, "active_seconds": 10**400}]}
     path.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(BaselineError):
+    with pytest.raises(BaselineError, match="too big"):
         read_results(path)
 
 
