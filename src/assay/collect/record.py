@@ -244,12 +244,12 @@ def assemble(
     of the recipe's text when the environment was built from a Dockerfile, and None
     for a prebuilt image. ``gold_binaries`` is the gold side's binary content the pipeline
     fetched at the pull's head commit; its entries are stored as blobs beside the diff.
+    ``lock_digest`` is the dependency lock digest the image the candidate validated in was
+    overlaid for (COLLECTOR 5.4, reuse before rebuild); empty where no overlay ran.
     ``statement`` is what the pipeline made of a statement the pull's own text stands for
     under ``allow_pull_statement``: the rewrite and the rewriter when the source names one,
     and where the statement shows the fix (COLLECTOR section 7). None for every other
     statement. Such a record is never auto-admitted: it waits for review.
-    ``lock_digest`` is the dependency lock digest the image the candidate validated in was
-    overlaid for (COLLECTOR 5.4, reuse before rebuild); empty where no overlay ran.
     """
     if not pull.is_merged or pull.merged_at is None or pull.merge_commit_sha is None:
         raise ValueError("cannot assemble a task from a pull that is not merged")
