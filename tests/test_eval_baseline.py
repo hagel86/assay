@@ -400,6 +400,7 @@ def test_the_command_records_json_with_the_id_and_the_counts(tmp_path: Path) -> 
     said = json.loads(out.getvalue())
     assert set(said) == {"run_id", "tasks", "passed"}
     assert (said["tasks"], said["passed"]) == (2, 1)
+    assert out.getvalue() == json.dumps(said, indent=2) + "\n"
 
 
 @pytest.mark.parametrize(
@@ -494,7 +495,7 @@ def test_an_entry_for_a_task_the_selection_lacks_is_refused_naming_it(
 
 def test_show_says_what_the_baseline_holds(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, clock=FakeClock(NOW))
-    with FileCatalog(cat_dir) as cat:
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         entries = read_results(
             _write(
                 tmp_path,
@@ -514,9 +515,9 @@ def test_show_says_what_the_baseline_holds(tmp_path: Path) -> None:
     )
 
     assert code == 0
-    said = out.getvalue()
-    assert LABEL in said and BY in said
-    assert "tasks: 2" in said and "passed: 1" in said
+    assert out.getvalue() == (
+        f"label: {LABEL}\nby: {BY}\nat: {NOW.isoformat()}\ntasks: 2\npassed: 1\n"
+    )
 
 
 def test_show_json_carries_the_baseline(tmp_path: Path) -> None:
@@ -540,6 +541,7 @@ def test_show_json_carries_the_baseline(tmp_path: Path) -> None:
     said = json.loads(out.getvalue())
     assert said["label"] == LABEL and said["by"] == BY
     assert (said["tasks"], said["passed"]) == (1, 1)
+    assert out.getvalue() == json.dumps(said, indent=2) + "\n"
 
 
 def test_show_of_a_run_that_is_no_baseline_names_it(tmp_path: Path) -> None:
@@ -554,4 +556,80 @@ def test_show_of_a_run_that_is_no_baseline_names_it(tmp_path: Path) -> None:
     )
 
     assert code == 1
-    _ = out
+    assert out.getvalue() == ""
+
+
+def test_the_command_records_the_id_line_as_it_is_asked(tmp_path: Path) -> None:
+    """Without the json wish the command says the run's id alone, over the stream it was
+    given, and the record carries the label it was given."""
+    cat_dir = _seed(tmp_path, clock=FakeClock(NOW))
+    results = _write(tmp_path, [{"task_id": T_A, "passed": True}])
+    out = StringIO()
+
+    code = eval_run.run_baseline_record(
+        _cfg(cat_dir),
+        file=results,
+        label=LABEL,
+        by=BY,
+        stream=out,
+        catalog_factory=lambda root: FileCatalog(root, clock=FakeClock(NOW)),
+    )
+
+    assert code == 0
+    run_id = out.getvalue().strip()
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        baseline = json.loads(EvalStore(cat).get_run(run_id).baseline_json or "{}")
+    assert baseline["label"] == LABEL
+
+
+def test_show_names_its_refusals_exactly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run that is none, and a run that is no baseline, are each one line on stderr."""
+    cat_dir = _seed(tmp_path, clock=FakeClock(NOW))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+        agent = "an-agent-run"
+        store = EvalStore(cat)
+        store.create_run(
+            run_id=agent,
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+
+    for run_id, said in (
+        ("no-such-run", "assay: unknown eval run: 'no-such-run'"),
+        (agent, f"assay: run {agent!r} is no baseline run"),
+    ):
+        code = eval_run.run_baseline_show(
+            _cfg(cat_dir),
+            run_id,
+            catalog_factory=lambda root: FileCatalog(root),
+        )
+        assert code == 1
+        assert capsys.readouterr().err.strip() == said
+
+
+def test_show_says_nobody_where_no_recorder_was_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed(tmp_path, clock=FakeClock(NOW))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+        run_id = record_baseline(
+            EvalStore(cat), cat, _cfg(cat_dir), _selection(cat_dir), entries, label=LABEL
+        )
+    out = StringIO()
+
+    code = eval_run.run_baseline_show(
+        _cfg(cat_dir), run_id, stream=out, catalog_factory=lambda root: FileCatalog(root)
+    )
+
+    assert code == 0
+    assert f"by: nobody recorded\n" in out.getvalue()
