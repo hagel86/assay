@@ -172,6 +172,11 @@ Notes on this shape:
   installed; the container is committed, and the candidate validates in and pins the committed
   digest. `environment.setup_timeout` is that command's time box (10m by default).
   `environment.lockfiles` names further lockfile globs the reuse key covers.
+  `environment.freeze` is an optional command run after the install ended well, whose
+  output is stored once as a catalog blob and named by every record admitted under that
+  image (`assay catalog show TASK_ID --frozen-lock` prints it). `environment.mirror_prefix`
+  names an internal mirror the build gets as `ASSAY_MIRROR` and the setup and freeze
+  commands may fill as `{mirror}`.
 - A `private` or `held_out` source must name auth (see Security below). A `public` source
   may omit auth or use `{auth: {method: none}}`.
 - `catalog` is a `file://` URI with an absolute path and no host, or a path read against
