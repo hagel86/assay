@@ -76,7 +76,7 @@ from assay.eval.store import (
 )
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
 from assay.eval.trees import TreeCache, provider_for_collector_config
-from assay.eval.trial import TrialExecution, record_trial
+from assay.eval.trial import TrialExecution, execute_trial, record_trial
 from assay.eval.types import (
     ArmSpec,
     BudgetSpec,
@@ -462,10 +462,17 @@ def run_eval(
         ):
             if refusal is not None:
                 return not_started(refusal)
-        # Every trial runs through its arm's tools, and where a setup command is named through
-        # it too. A config that names no command keeps each trial's result as it always did.
-        run_trial = arm_tools.execute_trial
-        keep_trial = trial_setup.record_trial if config.setup else record_trial
+        # Where an arm names tools, every trial runs through them, and through the setup
+        # command too where one is named. A config that names no tools and no command runs each
+        # trial as it always did.
+        through_tools = any(a.tools.args or a.tools.named for a in config.arms)
+        if config.setup:
+            run_trial = arm_tools.execute_trial if through_tools else trial_setup.execute_trial
+            keep_trial = trial_setup.record_trial
+        elif through_tools:
+            run_trial, keep_trial = arm_tools.execute_trial, record_trial
+        else:
+            run_trial, keep_trial = execute_trial, record_trial
 
         if resume is not None:
             assert existing_run is not None
