@@ -1948,7 +1948,14 @@ def _trends_of(
     runs = chosen[1]
     found = trends(store, catalog, config, chosen[0], facet, held, superseded)
     if not found.series:
-        return _TIMELINE + _NO_POINTS
+        # no series: every run of the cohort left out, or none to begin with — the note on
+        # what was set aside stands where the timeline cannot
+        set_aside = () if superseded else tuple(one for one in runs if one.superseded)
+        return (
+            _TIMELINE
+            + _NO_POINTS
+            + _superseded_note(t, chosen[0], facet, held, len(set_aside), superseded)
+        )
     drawn = [
         (one, charts.Track(one.name, _steps_of(one.moments, facet, unreliable), key=one.name))
         for one in found.series
