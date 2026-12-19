@@ -587,6 +587,8 @@ assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁreport__mutmut_1@9a525c22: ctx is bound to a name nothing reads, as the CLI adapter's report binds it; what it is bound to cannot be told
 assay.eval.adapters.claude_code.x__objects__mutmut_3@779d1eca: whole is read only by whether it is a dict, and "" is as little one as None
 assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only by whether it is a dict once a line failed to parse, and "" is as little one as None
+assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_50@a4a7061f: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
+assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_79@b3bd71f4: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
 assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
 # eval.types: two defaults written out

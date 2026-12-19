@@ -91,7 +91,11 @@ class ClaudeCodeAdapter(CliAdapter):
             # reads them.
             return join([render(word) for word in words])
 
-        argv: list[str] = []
+        argv = (
+            ["--mcp-config", f"{input_dir}/assay-mcp.json", "--strict-mcp-config"]
+            if tools.mcp_servers
+            else []
+        )
         files: dict[str, bytes] = {}
         if tools.mcp_servers:
             servers: dict[str, dict[str, Any]] = {}
@@ -110,7 +114,6 @@ class ClaudeCodeAdapter(CliAdapter):
                         run["env"] = {render(k): render(v) for k, v in server.env}
                     servers[server.name] = run
             files["assay-mcp.json"] = json.dumps({"mcpServers": servers}).encode("utf-8")
-            argv += ["--mcp-config", f"{input_dir}/assay-mcp.json", "--strict-mcp-config"]
         if tools.hooks:
             # Each event's hooks in the order the arm names them; a hook's command is one line.
             events: dict[str, list[dict[str, Any]]] = {}
