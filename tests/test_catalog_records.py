@@ -154,6 +154,16 @@ def test_a_record_stored_before_the_split_ambiguous_flag_still_loads(
     assert from_json_dict(TaskRecord, doc) == task_record
 
 
+def test_a_record_s_inline_tests_are_sorted_without_repeats(task_record: TaskRecord) -> None:
+    with pytest.raises(ValueError, match=r"TaskRecord.inline_tests.*sorted, without repeats"):
+        replace(task_record, inline_tests=("src/b.py", "src/a.py"))
+
+
+def test_a_record_s_inline_tests_name_each_path_once(task_record: TaskRecord) -> None:
+    with pytest.raises(ValueError, match=r"TaskRecord.inline_tests.*sorted, without repeats"):
+        replace(task_record, inline_tests=("src/a.py", "src/a.py"))
+
+
 def test_admission_status_values_match_the_spec() -> None:
     assert {status.value for status in AdmissionStatus} == set(SPEC_STATUSES)
 
