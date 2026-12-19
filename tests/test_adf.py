@@ -71,8 +71,10 @@ def test_bullet_items_are_dashes_and_ordered_items_are_numbers() -> None:
 
 def test_a_nested_list_rides_its_item_indented_under_it() -> None:
     inner = {"type": "bulletList", "content": [item("inner")]}
-    outer = {"type": "bulletList", "content": [{"type": "listItem",
-                                                "content": [paragraph(text_run("top")), inner]}]}
+    outer = {
+        "type": "bulletList",
+        "content": [{"type": "listItem", "content": [paragraph(text_run("top")), inner]}],
+    }
     assert adf_to_text(outer) == "- top\n  - inner"
 
 
@@ -117,9 +119,12 @@ def test_an_emoji_without_text_reads_its_short_name() -> None:
 
 
 def test_a_rule_is_a_dash_line() -> None:
-    assert adf_to_text(
-        doc(paragraph(text_run("before")), {"type": "rule"}, paragraph(text_run("after")))
-    ) == "before\n\n---\n\nafter"
+    assert (
+        adf_to_text(
+            doc(paragraph(text_run("before")), {"type": "rule"}, paragraph(text_run("after")))
+        )
+        == "before\n\n---\n\nafter"
+    )
 
 
 def cell(kind: str, body: str) -> dict[str, Any]:
@@ -140,8 +145,11 @@ def test_a_table_is_one_line_a_row_with_cells_joined_by_pipes() -> None:
 def test_a_node_of_a_type_the_reader_does_not_know_is_the_text_of_its_content() -> None:
     strange: dict[str, Any] = {"type": "date", "attrs": {"timestamp": "1734567600000"}}
     assert adf_to_text(doc(paragraph(text_run("due "), strange))) == "due "
-    held = {"type": "layoutColumn", "attrs": {"width": 1.0},
-            "content": [paragraph(text_run("held text"))]}
+    held = {
+        "type": "layoutColumn",
+        "attrs": {"width": 1.0},
+        "content": [paragraph(text_run("held text"))],
+    }
     assert adf_to_text(doc(held)) == "held text"
 
 
@@ -169,15 +177,14 @@ def test_empty_and_odd_roots_give_empty_text(value: Any, expected: str) -> None:
 
 
 def test_an_empty_block_and_an_empty_paragraph_are_dropped() -> None:
-    assert adf_to_text(
-        doc(paragraph(text_run("a")), {"type": "paragraph"}, paragraph(text_run("b")))
-    ) == "a\n\nb"
+    assert (
+        adf_to_text(doc(paragraph(text_run("a")), {"type": "paragraph"}, paragraph(text_run("b"))))
+        == "a\n\nb"
+    )
 
 
 def test_non_string_text_leaves_render_nothing() -> None:
-    body = paragraph(
-        {"type": "text", "text": 42}, {"type": "text", "text": None}, text_run("kept")
-    )
+    body = paragraph({"type": "text", "text": 42}, {"type": "text", "text": None}, text_run("kept"))
     assert adf_to_text(doc(body)) == "kept"
 
 
@@ -258,25 +265,45 @@ def _depth_of(value: Any) -> int:
             },
             kind=st.sampled_from(
                 [
-                    "doc", "paragraph", "text", "heading", "bulletList", "orderedList",
-                    "listItem", "codeBlock", "hardBreak", "rule", "mention", "status",
-                    "emoji", "table", "tableRow", "tableCell", "blockquote", "panel",
-                    "expand", "nestedExpand", "date",
+                    "doc",
+                    "paragraph",
+                    "text",
+                    "heading",
+                    "bulletList",
+                    "orderedList",
+                    "listItem",
+                    "codeBlock",
+                    "hardBreak",
+                    "rule",
+                    "mention",
+                    "status",
+                    "emoji",
+                    "table",
+                    "tableRow",
+                    "tableCell",
+                    "blockquote",
+                    "panel",
+                    "expand",
+                    "nestedExpand",
+                    "date",
                 ]
             ),
             content=st.one_of(st.none(), st.lists(children, max_size=4)),
             node_text=st.one_of(st.none(), UTF8, st.just("\ud800"), st.integers()),
             attrs=st.one_of(
                 st.none(),
-                st.dictionaries(UTF8, st.one_of(UTF8, st.just("\ud800"), st.integers()),
-                                max_size=3),
+                st.dictionaries(
+                    UTF8, st.one_of(UTF8, st.just("\ud800"), st.integers()), max_size=3
+                ),
             ),
             marks=st.one_of(
                 st.none(),
                 st.lists(
                     st.fixed_dictionaries(
-                        {"type": st.sampled_from(["link", "strong"]),
-                         "attrs": st.dictionaries(st.just("href"), UTF8)}
+                        {
+                            "type": st.sampled_from(["link", "strong"]),
+                            "attrs": st.dictionaries(st.just("href"), UTF8),
+                        }
                     ),
                     max_size=2,
                 ),
@@ -285,8 +312,12 @@ def _depth_of(value: Any) -> int:
         max_leaves=25,
     )
 )
-@example({"type": "doc", "content": [{"type": "paragraph",
-                                      "content": [{"type": "text", "text": "\ud800"}]}]})
+@example(
+    {
+        "type": "doc",
+        "content": [{"type": "paragraph", "content": [{"type": "text", "text": "\ud800"}]}],
+    }
+)
 def test_any_json_value_is_answered_with_encodable_text_or_the_typed_refusal(value: Any) -> None:
     try:
         out = adf_to_text(value)
