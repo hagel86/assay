@@ -276,6 +276,8 @@ def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Sp
         gold_patch="".join(_block(file) for file in gold if not file.is_binary),
         gold_binaries=gold_binaries,
         ambiguous=tuple(
-            file.path for file in gold if not file.is_binary and _holds_inline_test(file)
+            dict.fromkeys(
+                file.path for file in gold if not file.is_binary and _holds_inline_test(file)
+            )
         ),
     )
