@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import string
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
@@ -17,7 +17,7 @@ from assay.eval.adapters.base import (
     TrialContext,
     Usage,
 )
-from assay.eval.types import ToolsSpec
+from assay.eval.types import McpServer, ToolsSpec
 
 
 def _render_template(text: str, values: dict[str, str], params: dict[str, str]) -> str:
@@ -70,6 +70,29 @@ def _extract_usage(stdout: str, mode: str) -> tuple[Usage | None, bool]:
     if inp < 0 or out < 0:
         return None, False
     return Usage(input_tokens=inp, output_tokens=out), True
+
+
+def _mcp_servers_file(servers: Sequence[McpServer], render: Callable[[str], str]) -> bytes:
+    """The arm's servers as one config file, in the shape most harnesses read: one object
+    under ``mcpServers``, each server run by a command of its own, with an environment, or
+    reached at an address, with the headers it is reached with. Each text is rendered as the
+    command's words are."""
+    given: dict[str, dict[str, Any]] = {}
+    for server in servers:
+        if server.url:
+            reached: dict[str, Any] = {"url": render(server.url)}
+            if server.headers:
+                reached["headers"] = {render(k): render(v) for k, v in server.headers}
+            given[server.name] = reached
+        else:
+            run: dict[str, Any] = {
+                "command": render(server.command[0]),
+                "args": [render(word) for word in server.command[1:]],
+            }
+            if server.env:
+                run["env"] = {render(k): render(v) for k, v in server.env}
+            given[server.name] = run
+    return json.dumps({"mcpServers": given}).encode("utf-8")
 
 
 class CliAdapter(HarnessAdapter):
@@ -140,26 +163,10 @@ class CliAdapter(HarnessAdapter):
         if not tools.mcp_servers:
             return (), {}
         path = f"{input_dir}/assay-mcp.json"
-        servers: dict[str, dict[str, Any]] = {}
-        for server in tools.mcp_servers:
-            if server.url:
-                reached: dict[str, Any] = {"url": render(server.url)}
-                if server.headers:
-                    reached["headers"] = {render(k): render(v) for k, v in server.headers}
-                servers[server.name] = reached
-            else:
-                run: dict[str, Any] = {
-                    "command": render(server.command[0]),
-                    "args": [render(word) for word in server.command[1:]],
-                }
-                if server.env:
-                    run["env"] = {render(k): render(v) for k, v in server.env}
-                servers[server.name] = run
-        file = json.dumps({"mcpServers": servers}).encode("utf-8")
         words = tuple(
             path if word == "{mcp_config}" else render(word) for word in self.spec.mcp_args
         )
-        return words, {"assay-mcp.json": file}
+        return words, {"assay-mcp.json": _mcp_servers_file(tools.mcp_servers, render)}
 
     def gives_arguments(self) -> bool:
         """The extra arguments are added to the command as they are written."""
