@@ -240,6 +240,17 @@ def test_record_baseline_writes_a_finished_human_run_and_its_trials(tmp_path: Pa
             "tasks": 2,
             "passed": 1,
         }
+        # The run carries the config's own hashes and blob, so it pairs with the runs of
+        # the same cohort, and its budget as the config holds it.
+        from assay.eval.config import config_hash_without_budget, eval_config_hash
+        from assay.eval.types import canonical_json
+
+        assert run.config_hash == eval_config_hash(config)
+        assert run.config_hash_no_budget == config_hash_without_budget(config)
+        assert run.budget_json == canonical_json(config.budget)
+        assert run.config_blob is not None
+        assert json.loads(json.dumps(baseline)) == baseline
+        assert run.baseline_json == json.dumps(baseline, sort_keys=True)
         (arm,) = store.arms(run_id)
         assert (arm.arm_id, arm.harness, arm.model) == ("human", "human", "human")
         assert arm.harness_version == ""

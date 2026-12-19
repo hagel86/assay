@@ -670,3 +670,9 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeho
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+# eval.baseline: a new file, judged whole
+assay.eval.baseline.x_arm_fingerprint_of__mutmut_5@44f64579: an arm's fingerprint hashes the harness, model, params, prompt and limits, and none of the arm's own id, so id=None reads as the same fingerprint
+assay.eval.baseline.x_record_baseline__mutmut_100@a0576c0a: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_103@bad54b0b: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_104@39a7f5fc: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_64@d1b8b197: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
