@@ -94,7 +94,6 @@ class HarnessAdapter(ABC):
         The arguments alone are every command's to give. An MCP server and a hook are given as
         the adapter knows its harness takes them: here there is no way, and an arm naming any
         is refused, naming its harness. Nothing is silently left out."""
-        _ = render, input_dir
         if tools.named:
             refused = self.refused_tools()
             if refused is not None:
