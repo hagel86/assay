@@ -102,6 +102,7 @@ def test_an_agent_s_closed_directory_leaves_the_trial_s_directory_taken_away(
     tmp_path: Path,
 ) -> None:
     with _plain(tmp_path) as (trees, task, cfg, work, trial):
+
         def closes(work_tree: Path) -> None:
             _closed(work_tree / "gen")
 
@@ -182,6 +183,7 @@ def test_a_tree_a_run_before_left_closed_is_taken_over(tmp_path: Path) -> None:
 
 def test_a_second_trial_of_the_same_attempt_succeeds(tmp_path: Path) -> None:
     with _plain(tmp_path) as (trees, task, cfg, work, trial):
+
         def closes(work_tree: Path) -> None:
             _closed(work_tree / "gen")
 
@@ -263,7 +265,18 @@ def test_what_cannot_be_opened_is_left_as_it_is(
         open_again(work)
     finally:
         monkeypatch.undo()
-        _reopen(work)
+        # Theirs is left as it is, as the opening left it: only what the trial owns is put
+        # back, so that a failure leaves nothing the temp root cannot take away.
+        if work.exists():
+            os.chmod(work, 0o700)
+            for root, dirs, _files in os.walk(work):
+                for name in dirs:
+                    if name == "theirs":
+                        continue
+                    try:
+                        os.chmod(os.path.join(root, name), 0o700)
+                    except OSError:
+                        pass
 
     assert stat.S_IMODE(work.stat().st_mode) == 0o700
     assert stat.S_IMODE((work / "theirs").stat().st_mode) == 0o755
