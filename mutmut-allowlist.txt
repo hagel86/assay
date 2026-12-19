@@ -405,9 +405,6 @@ assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run
 # collect.run._prepare
 assay.collect.run.x__prepare__mutmut_61@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
 
-# collect.run._prepare: a source with an image keeps no recipe
-assay.collect.run.x__prepare__mutmut_66@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
-
 # collect.run: the host's and the tracker's credentials
 assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
 assay.collect.run.x__host_token__mutmut_13@e75c19a4: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
@@ -682,5 +679,10 @@ assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_28@fd5a5d64: the by
 assay.collect.journal.x_find_journal__mutmut_15@3e894145: pathlib's glob over a non-directory yields nothing and raises nothing, so without the is_dir() guard the same empty list and the same JournalError follow
 assay.collect.journal.x_funnel__mutmut_4@00db96a8: any state that is not finished or aborted is recomputed before the return, so an initial empty string is rederived as None is
 assay.collect.journal.xǁRunJournalǁ__init____mutmut_16@fb32d753: _warned is read only by its truthiness in _warn and set True there, so None is as false as False
-assay.collect.journal.xǁRunJournalǁappend__mutmut_26@bc32e024: the journal line's key order is read by no reader: every reader parses the line as JSON, and the scrub re-walks the parsed event
+assay.collect.journal.xǁRunJournalǁappend__mutmut_26@4e83c6db: the journal line's key order is read by no reader: every reader parses the line as JSON, and the scrub re-walks the parsed event
 assay.collect.journal.xǁRunJournalǁclose__mutmut_2@17f1cf51: the gate's own session reaches no test of it, though tests/test_survivors_journal.py's reopen test catches the reset locally
+assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
+assay.collect.environment.x__content_ref__mutmut_5@ca243adc: a read of no bound swallows the file in one gulp and hashes the same bytes the capped loop does
+assay.collect.environment.xǁOverlayRejectedǁ__init____mutmut_1@9665f0a1: the message is the exception's own text, which no reader reads — the detail attribute carries what is said
+assay.docker.x_image_present__mutmut_19@cd2e2ca5: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
+assay.testing.fake_docker.xǁFakeDockerǁ__call____mutmut_7@876a51db: a command of no words routes to no verb either way, and the refusal names the call it had

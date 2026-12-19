@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from assay.collect.environment import Recipe, staged_recipe
+from assay.collect.environment import Recipe, context_digest, staged_recipe
 
 PIN = "sha256:" + "ca11" * 16
 
@@ -154,3 +154,21 @@ def test_a_recipe_written_as_bytes_the_lint_read_is_what_is_digested(tmp_path: P
 
     with staged_recipe(recipe) as (staged, digest):
         assert staged_files(staged) == [("env.Dockerfile", 0o644, f"FROM python@{PIN}\n".encode())]
+
+
+def test_a_symlink_is_skipped_and_the_files_named_after_it_are_digested(
+    tmp_path: Path,
+) -> None:
+    """The walk carries on past a symlink: the files named after it are digested all
+    the same, and the link itself is in no copy and no digest. Kills
+    ``assay.collect.environment.x_context_digest__mutmut_12`` — a break where a
+    continue stands would drop every file the link was named before."""
+    root = tmp_path / "tree"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "a_link").symlink_to(root / "nowhere")
+    (root / "pkg" / "z.py").write_bytes(b"Z = 2\n")
+    (root / "env.Dockerfile").write_text("FROM python\n", encoding="utf-8")
+
+    assert context_digest(root) == expected_digest(
+        [("env.Dockerfile", 0o644, b"FROM python\n"), ("pkg/z.py", 0o644, b"Z = 2\n")]
+    )

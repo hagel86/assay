@@ -327,8 +327,11 @@ def test_a_failing_overlay_on_a_recipe_source_rebuilds_and_tries_once_more(
     journal.close()
 
     assert record_of(catalog, 1).environment.image_digest == COMMITTED
-    kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
+    events = journal_of(tmp_path)
+    kinds = [str(event["kind"]) for event in events]
     assert "image_rebuilt" in kinds, kinds
+    rebuilt = next(event for event in events if event["kind"] == "image_rebuilt")
+    assert rebuilt["source"] == SOURCE_ID and rebuilt["digest"] == BUILT2, rebuilt
     # the rebuilt recipe image is stored under the recipe's key, beside the overlay's
     recipe_entry = images.get(
         image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"))
@@ -342,7 +345,8 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
 ) -> None:
     history.land(1)
     recipe = recipe_for(tmp_path)
-    fake = overlay_fake([FAILURE, FAILURE], builds=[BUILT2])
+    both = (1, "stdout wrote this", "and stderr wrote that")
+    fake = overlay_fake([FAILURE, both], builds=[BUILT2])
     runner = FakeTestRunner(good(1))
     journal = RunJournal(tmp_path / "journal", "run-1")
 
@@ -361,11 +365,45 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
     decision = decision_of(catalog, 1)
     assert decision.code == "env_install"
     assert decision.stage == "validate"
-    assert "ERROR: pip could not reach the mirror" in decision.detail
+    # the second failure's tail is one text of both streams, in order
+    assert "stdout wrote this\nand stderr wrote that" in decision.detail, decision.detail
     assert catalog.get_record("github:acme/payments-core:1") is None
     assert runner.calls == [], "no validation ran for a rejected candidate"
     kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
     assert kinds.count("image_rebuilt") == 1, kinds
+
+
+def test_the_journal_names_the_images_with_their_fields(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The journal's image events carry the source and the digest each names: an
+    argument dropped from an event call lands nowhere else."""
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    journal = RunJournal(tmp_path / "journal", "run-1")
+    fake = overlay_fake([OK], committed=[COMMITTED], builds=[BUILT2])
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, dockerfile=True, recipe=recipe, journal=journal
+    )
+    journal.close()
+
+    events = journal_of(tmp_path)
+    overlaid = next(event for event in events if event["kind"] == "image_overlaid")
+    assert overlaid["source"] == SOURCE_ID, overlaid
+    assert overlaid["digest"] == COMMITTED, overlaid
+    # the entry the overlay stored holds the command it ran and the lock it was made for
+    import json
+
+    stored = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((tmp_path / "images").glob("*.json"))
+    ]
+    overlay_entry = next(entry for entry in stored if entry["image"] == COMMITTED)
+    assert overlay_entry["command"] == list(SETUP), overlay_entry
+    assert overlay_entry["lock_digest"] == overlaid["lock"], overlay_entry
+    assert overlay_entry["how"] == "overlaid", overlay_entry
 
 
 def test_a_rebuild_stages_as_the_first_build_did(
