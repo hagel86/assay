@@ -288,6 +288,8 @@ def test_a_refused_dry_run_answers_with_the_counts_of_the_command(
         "backend": "docker",
         "message": mock.ANY,
     }
+    # The JSON is printed at two-space indent: a line of the body, and no more.
+    assert out.getvalue().startswith('{\n  "run_id": null,\n')
     _holds_no_run(cfg)
 
 
