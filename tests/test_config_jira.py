@@ -238,8 +238,10 @@ def test_a_jira_refusal_stands_beside_the_source_s_other_problems(tmp_path: Path
     with pytest.raises(ConfigError) as exc:
         load(tmp_path, data)
 
+    # The rules are read after the fields, so a cross-field refusal follows the
+    # per-field ones it stands beside.
     assert problems_of(exc) == [
+        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
         "sources[0].issue_tracker.host: expected the site's bare host name,"
         " and no scheme, path, userinfo, query, fragment or port",
-        "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
     ]
