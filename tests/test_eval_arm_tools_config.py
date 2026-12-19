@@ -569,25 +569,31 @@ def test_a_text_in_no_form_to_read_is_refused_and_the_loader_does_not_fail(
     assert _refused(tools) == (f"{path}: invalid placeholder syntax",)
 
 
-_PASTED = "ghp_0123456789abcdef"
-_PASTED_LONG = "xoxb-123456789012-1234567890123-abcdefabcdef"
+# Made-up values a user may paste where a placeholder's name stands: in the prefix of a
+# service's token, and in no shape of one.
+_GITHUB_SHAPED = "ghp_0123456789abcdef"
+_SLACK_SHAPED = "xoxb-not-a-real-token"
 
 
 @pytest.mark.parametrize(
     ("tools", "path"),
     [
         pytest.param(
-            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{" + _PASTED_LONG + "}"}}]},
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{" + _SLACK_SHAPED + "}"}}]},
             "arms[0].tools.mcp_servers[0].headers.X",
             id="a-server-s-headers",
         ),
         pytest.param(
-            {"mcp_servers": [{"name": "docs", "url": "https://e.com/mcp?token={" + _PASTED + "}"}]},
+            {
+                "mcp_servers": [
+                    {"name": "docs", "url": "https://e.com/mcp?token={" + _GITHUB_SHAPED + "}"}
+                ]
+            },
             "arms[0].tools.mcp_servers[0].url",
             id="a-server-s-address",
         ),
         pytest.param(
-            {"hooks": [{**_HOOK, "matcher": "{" + _PASTED + "}"}]},
+            {"hooks": [{**_HOOK, "matcher": "{" + _GITHUB_SHAPED + "}"}]},
             "arms[0].tools.hooks[0].matcher",
             id="a-hook-s-matcher",
         ),
@@ -603,7 +609,9 @@ def test_a_credential_written_where_a_placeholder_s_name_stands_is_not_echoed(
 
 def test_a_credential_written_where_a_harness_command_s_placeholder_stands_is_not_echoed() -> None:
     doc = _minimal_doc()
-    (doc["harnesses"]["fake_cli"]["command"],) = [["/opt/harness/bin/agent", "{" + _PASTED + "}"]]
+    (doc["harnesses"]["fake_cli"]["command"],) = [
+        ["/opt/harness/bin/agent", "{" + _GITHUB_SHAPED + "}"]
+    ]
 
     with pytest.raises(ConfigError) as refused:
         parse_eval_config(doc)
@@ -612,7 +620,7 @@ def test_a_credential_written_where_a_harness_command_s_placeholder_stands_is_no
 
 
 def test_two_servers_named_with_a_credential_are_refused_without_naming_it() -> None:
-    pasted = {"name": _PASTED, "url": "https://mcp.example.com/mcp"}
+    pasted = {"name": _GITHUB_SHAPED, "url": "https://mcp.example.com/mcp"}
 
     assert _refused({"mcp_servers": [pasted, pasted]}) == (
         "arms[0].tools.mcp_servers[1].name: two servers are named str",
