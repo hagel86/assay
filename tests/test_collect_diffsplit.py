@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -785,3 +786,16 @@ def test_a_line_of_a_million_characters_is_judged_quickly() -> None:
 
     assert isinstance(plain, Split) and plain.ambiguous == ()
     assert isinstance(test_at_the_end, Split) and test_at_the_end.ambiguous == ("src/a.py",)
+
+
+def test_a_line_dense_with_string_markers_is_judged_quickly() -> None:
+    # A line of alternating triple-quote markers is read in one pass, not one pass per
+    # marker (measured on this machine, 19 Dec 2026: reading it marker by marker took
+    # 2.0 s for this line).
+    dense = ('"""' + "'''") * 166_667
+    started = time.perf_counter()
+    result = split_diff([make_file("src/a.py", diff=f"@@ -1 +1 @@\n+{dense}\n")])
+    taken = time.perf_counter() - started
+
+    assert isinstance(result, Split) and result.ambiguous == ()
+    assert taken < 1.0, f"a marker-dense line of {len(dense)} characters took {taken:.3f}s"
