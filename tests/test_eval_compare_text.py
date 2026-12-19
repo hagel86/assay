@@ -115,6 +115,18 @@ def test_a_tie_the_sample_cannot_tell_says_so_with_the_coverage_of_an_incomplete
     ]
 
 
+def test_a_gap_as_large_as_the_mde_is_named_so_to_a_tenth_of_a_point() -> None:
+    # A gap as large as the MDE is no larger than it: the note says so, with the gap's own
+    # figure in points.
+    (*_, last, _, _) = _lines(_pair(verdict=TIE, better=None, delta=0.15, mde=0.15))
+
+    assert last == (
+        "  not detectable at this sample size: a 15.0-point gap is no larger than the MDE"
+        " (15.0 points) at discordance 60.0%. This is absence of evidence, not evidence of"
+        " no difference."
+    )
+
+
 def test_where_more_than_two_arms_are_asked_for_the_p_value_says_what_it_was_adjusted_over() -> (
     None
 ):
