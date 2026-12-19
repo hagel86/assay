@@ -148,6 +148,20 @@ def test_rejects_an_unknown_placeholder_nested_in_a_format_spec() -> None:
     assert any("prompt.template" in p and "{w}" in p for p in exc_info.value.problems)
 
 
+def test_a_harness_s_text_may_name_a_run_parameter_in_its_format_spec() -> None:
+    # A format spec is filled from the same names as the text it lays out. A harness's text
+    # may name a run parameter, in the spec as in the text; the prompt template's may not.
+    command = ["/opt/harness/bin/agent", "{param.effort:>{param.width}}"]
+    harness = {**_minimal_doc()["harnesses"]["fake_cli"], "command": command}
+
+    (read,) = parse_eval_config(_minimal_doc(harnesses={"fake_cli": harness})).harnesses
+
+    assert read.command == tuple(command)
+    with pytest.raises(ConfigError) as refused:
+        parse_eval_config(_minimal_doc(prompt={"template": "cd {workdir:>{param.width}}"}))
+    assert "prompt.template: unknown placeholder '{param.width}'" in refused.value.problems
+
+
 def test_the_prompt_template_may_lay_out_what_it_names() -> None:
     # A format spec that names nothing is the template's to use.
     template = "cd {workdir:>10}, then {problem_statement!s:>5}"
