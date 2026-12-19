@@ -24,7 +24,14 @@ from urllib.parse import urlsplit
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
 from assay.collect.clone_cache import clone_cache_dir, forget_stale_clone_caches
-from assay.collect.environment import DockerfileFinding, Recipe, linted_dockerfile, staged_recipe
+from assay.collect.environment import (
+    DockerfileFinding,
+    Recipe,
+    _freeze_said,
+    _with_mirror,
+    linted_dockerfile,
+    staged_recipe,
+)
 from assay.collect.gate import require_linker
 from assay.collect.image_cache import ImageCache, ImageEntry, image_cache_dir, image_key
 from assay.collect.journal import (
@@ -652,8 +659,6 @@ def _frozen_at_build(
         return cached.frozen_lock_ref
     if cached.frozen_lock_ref is not None:
         return cached.frozen_lock_ref
-    from assay.collect.environment import _freeze_said, _with_mirror
-
     prefix = entry.source.environment.mirror_prefix or ""
     freeze = _with_mirror(entry.source.environment.freeze, prefix)
     with tempfile.TemporaryDirectory(prefix="assay-freeze-") as empty:
