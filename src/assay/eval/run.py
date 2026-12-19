@@ -1049,9 +1049,9 @@ def run_cli_eval(
     limit: int | None = None,
     epochs: int | None = None,
     resume: str | None = None,
-    dry_run: bool = False,
+    dry_run: bool,
     include_held_out: bool = False,
-    keep_workdirs: bool = False,
+    keep_workdirs: bool,
     as_json: bool = False,
     stream: TextIO | None = None,
 ) -> int:

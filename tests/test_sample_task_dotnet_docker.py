@@ -254,7 +254,9 @@ def _run_arm(tmp_path: Path, image_ref: str, arm: str) -> _ArmResult:
     printed = io.StringIO()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(eval_run, "_CLI_TREES_FACTORY", _local_trees(tmp_path / "eval", repo))
-        exit_code = eval_run.run_cli_eval(config, as_json=True, stream=printed)
+        exit_code = eval_run.run_cli_eval(
+            config, dry_run=False, keep_workdirs=False, as_json=True, stream=printed
+        )
     payload = json.loads(printed.getvalue())
     assert exit_code == 0, payload["message"]
     assert payload["status"] == "finished", payload
