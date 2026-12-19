@@ -484,6 +484,18 @@ def test_the_flagged_paths_come_in_the_gold_patch_s_order() -> None:
     assert result.ambiguous == ("src/b.py", "src/a.py")
 
 
+def test_a_path_the_gold_patch_names_twice_is_flagged_once() -> None:
+    # No pull of a host can carry one path twice; the flag's comment says each once, and
+    # the split keeps that true for the input all the same.
+    result = split(
+        make_file("src/mod.py", diff=HUNK_WITH_TEST),
+        make_file("src/mod.py", diff=HUNK_WITH_TEST),
+        make_file("tests/test_x.py"),
+    )
+
+    assert result.ambiguous == ("src/mod.py",)
+
+
 def test_a_clean_pull_flags_nothing() -> None:
     result = split(make_file("src/a.py"), make_file("contest/a.py"), make_file("tests/test_a.py"))
 
