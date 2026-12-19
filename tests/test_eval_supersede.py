@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
@@ -209,19 +211,100 @@ def test_supersede_of_a_run_with_a_replacement_says_it_in_one_line(tmp_path: Pat
     assert marked.supersede_line == SAID
 
 
-def test_the_mark_is_said_at_the_instant_the_host_does_not_keep(tmp_path: Path) -> None:
-    """The stamp is the instant in UTC wherever the host keeps its own clock: an instant
-    given two hours ahead of UTC reads two hours earlier, and still says UTC."""
-    cat_dir = _seed(tmp_path, "run-1", "run-2")
-    store = _open(cat_dir)
-    marked = store.supersede(
-        "run-1",
-        reason=WHY,
-        by="run-2",
-        at=datetime(2026, 12, 18, 14, 0, tzinfo=timezone(timedelta(hours=2))),
-    )
+def test_the_mark_is_said_at_the_instant_the_host_does_not_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stamp is the instant in UTC wherever the host keeps its own clock: the host is
+    set to a zone ten hours behind UTC, and an instant given two hours ahead of it still
+    reads two hours earlier and says UTC."""
+    monkeypatch.setenv("TZ", "HST10")
+    time.tzset()
+    try:
+        assert time.tzname == ("HST", "HST")  # the zone is in force
+        cat_dir = _seed(tmp_path, "run-1", "run-2")
+        store = _open(cat_dir)
+        marked = store.supersede(
+            "run-1",
+            reason=WHY,
+            by="run-2",
+            at=datetime(2026, 12, 18, 14, 0, tzinfo=timezone(timedelta(hours=2))),
+        )
+    finally:
+        time.tzset()
 
     assert marked.supersede_line == (f"superseded by run-2 on 2026-12-18 12:00 UTC: {WHY}")
+
+
+def test_a_reason_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
+    """A reason the catalog cannot store is refused in words, not by the database's own
+    error: an invalid UTF-8 byte reaches the command as a lone surrogate."""
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="cannot be stored"):
+        store.supersede("run-1", reason="bad \ud800 day")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_by_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="cannot be stored"):
+        store.supersede("run-1", reason=WHY, by="\ud800")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_the_command_of_an_unencodable_reason_is_one_line_at_exit_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+
+    code = eval_run.run_supersede(
+        _cfg(cat_dir), "run-1", reason="bad \ud800 day", by="run-2", stream=StringIO()
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1, err
+    assert "assay:" in err
+
+
+def test_a_reason_holding_a_c1_control_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="one line"):
+        store.supersede("run-1", reason=f"first{chr(133)}second")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_reason_holding_a_unicode_line_separator_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="one line"):
+        store.supersede("run-1", reason=f"a{chr(0x2028)}b")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_reason_longer_than_the_bound_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="500"):
+        store.supersede("run-1", reason="x" * 501)
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
 
 
 @pytest.mark.parametrize(

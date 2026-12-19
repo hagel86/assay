@@ -367,9 +367,10 @@ out — a baseline is not a point in time of a harness — and say so.
 A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
 --config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces
 it where one is named, and why — and prints one line saying so (`--json` prints the mark's
-four keys). The reason is scrubbed of the config's resolved credential values. An unknown run,
-a run that is still running, a run named as its own replacement and an unknown replacement are
-refused at exit 1 with nothing written; a catalog that cannot be opened is exit 4; marking a
+four keys). The reason is scrubbed of the config's resolved credential values, is one line
+of at most 500 characters, and is refused otherwise. An unknown run, a run that is still
+running, a run named as its own replacement and an unknown replacement are refused at exit 1
+with nothing written; a catalog that cannot be opened is exit 4; marking a
 run again replaces the mark, and moves neither the run's status nor its `finished_at`. The
 mark says the run's results are not to be read: compare refuses an arm of a marked run,
 naming the run that replaces it, unless `--include-superseded` is given, and the trends leave

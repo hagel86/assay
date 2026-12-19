@@ -19,6 +19,19 @@ from assay.types import Outcome
 _RUN_STATUSES = frozenset({"running", "finished", "interrupted", "failed"})
 _ARTIFACT_KINDS = frozenset({"transcript", "agent_stdout", "agent_stderr"})
 _EXCLUDED_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.GRADER_ERROR})
+_REASON_LIMIT = 500  # the most characters a mark's reason may hold
+
+
+def _encodable(text: str) -> bool:
+    """Whether ``text`` can be stored as the catalog stores text: a lone surrogate —
+    what an invalid UTF-8 byte on a command line arrives as — is not."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 # The same outcomes by their stored spelling: the ones a resume runs again.
 RETRYABLE_OUTCOMES = frozenset(o.value for o in _EXCLUDED_OUTCOMES)
 _TRIAL_COLS = (
@@ -410,10 +423,15 @@ class EvalStore:
                 f"cannot supersede {run_id}: say why, in a reason that survives a strip"
             )
         stripped = reason.strip()
-        if any(ord(one) < 32 or ord(one) == 127 for one in stripped):
+        if len(stripped) > _REASON_LIMIT or any(
+            ord(one) < 32 or 127 <= ord(one) <= 159 or one in "\u2028\u2029" for one in stripped
+        ):
             raise EvalStoreError(
                 f"cannot supersede {run_id}: say why, in a reason that is one line"
+                f" of at most {_REASON_LIMIT} characters"
             )
+        if not _encodable(stripped):
+            raise EvalStoreError(f"cannot supersede {run_id}: the reason cannot be stored as text")
         if at is not None:
             require_aware(at, "at")
         marked_at = _iso(at if at is not None else self._catalog.clock())
@@ -423,6 +441,10 @@ class EvalStore:
                 raise EvalStoreError(f"cannot supersede {run_id}: it is running, not finished")
             if by == run_id:
                 raise EvalStoreError(f"cannot supersede {run_id}: it is its own replacement")
+            if by is not None and not _encodable(by):
+                raise EvalStoreError(
+                    f"cannot supersede {run_id}: the replacing run cannot be stored"
+                )
             if by is not None and (
                 conn.execute("SELECT 1 FROM eval_runs WHERE run_id = ?", (by,)).fetchone() is None
             ):
