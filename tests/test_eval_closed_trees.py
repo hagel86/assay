@@ -24,7 +24,7 @@ from test_eval_trial import _config, _make_repo_and_task, _pass_log, _setup_tria
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
 from assay.eval.grader import Grader
-from assay.eval.sandbox.base import ExecResult
+from assay.eval.sandbox.base import ExecResult, SandboxError
 from assay.eval.sandbox.openshell_backend import OpenShellBackend
 from assay.eval.trees import open_again
 from assay.eval.trial import TrialError, execute_trial
@@ -362,3 +362,27 @@ def test_a_plain_file_handed_over_is_left_alone(tmp_path: Path) -> None:
     open_again(file)
 
     assert stat.S_IMODE(file.stat().st_mode) == 0o644
+
+
+def test_a_landing_that_cannot_replace_says_where_it_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "out"
+    held = io.BytesIO()
+    with tarfile.open(fileobj=held, mode="w:") as tar:
+        said = b"tree\n"
+        one = tarfile.TarInfo("README.md")
+        one.size = len(said)
+        tar.addfile(one, io.BytesIO(said))
+
+    real_replace = Path.replace
+
+    def replace_that_fails(self: Path, target: Any) -> Path:
+        raise OSError(1, "Operation not permitted")
+
+    monkeypatch.setattr(Path, "replace", replace_that_fails)
+    with pytest.raises(SandboxError) as stuck:
+        OpenShellBackend._land(held.getvalue(), dest)
+
+    assert "cannot put the trial's tree where it goes" in str(stuck.value)
+    assert real_replace is not None
