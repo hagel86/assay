@@ -165,7 +165,13 @@ Notes on this shape:
 
 - `environment` needs exactly one of `dockerfile` or `image` (an `image` must be pinned
   `name@sha256:` + 64 hex digits), plus a `test_cmd` with at least one argument.
-  `log_parser` is optional.
+  `log_parser` is optional. A built recipe image is cached under the catalog and reused
+  while it stands, so a second run of an unchanged recipe builds nothing. `environment.setup`
+  is an optional command (a list of words) run once per candidate in a container of the
+  source's image over the base checkout, so a pull that adds a dependency of its own gets it
+  installed; the container is committed, and the candidate validates in and pins the committed
+  digest. `environment.setup_timeout` is that command's time box (10m by default).
+  `environment.lockfiles` names further lockfile globs the reuse key covers.
 - A `private` or `held_out` source must name auth (see Security below). A `public` source
   may omit auth or use `{auth: {method: none}}`.
 - `catalog` is a `file://` URI with an absolute path and no host, or a path read against
@@ -189,7 +195,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `sources[].visibility` | `public` \| `private` \| `held_out` | `private` and `held_out` require auth. |
 | `sources[].auth` | `{method: token, token_env: NAME}` | `token` also accepts `token_file` or `token_secret` instead of `token_env`; `basic` needs `username_env` + `token_env`; `{method: none}` for public. |
 | `sources[].issue_tracker` | `{type: none}` \| `{type: github_issues, ...}` | Tracker auth may set `use_source_auth: true` to reuse the host credential. |
-| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, an unpinned install by any supported package manager — pip, npm, Go, cargo, Maven, Gradle, .NET) refuse the source; some findings (a network fetch) are advisory warnings. |
+| `sources[].environment` | `dockerfile` xor `image`, `test_cmd` | `test_cmd` must have at least one argument. The recipe is linted: error findings (unpinned base image, an unpinned install by any supported package manager — pip, npm, Go, cargo, Maven, Gradle, .NET) refuse the source; some findings (a network fetch) are advisory warnings. `setup` (a command of at least one word, refused empty) runs once per candidate over the base checkout; `setup_timeout` is its box (10m default); `lockfiles` adds lockfile globs to the reuse key. |
 | `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
 | `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
 

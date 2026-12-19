@@ -622,10 +622,10 @@ def build_recipe(
     could be known: the any-depth test-directory and test-file-pattern removal is what
     carries the isolation, and per-candidate excludes remain an open call.
     """
-    with staged_context(recipe.path.parent, exclude=exclude, test_paths=test_paths) as staged:
-        staged_recipe = staged / recipe.path.name
-        staged_recipe.write_text(recipe.text, encoding="utf-8")
-        return build_image(staged_recipe, staged, tag, process=process, secrets=secrets)
+    with staged_recipe(recipe, exclude=exclude, test_paths=test_paths) as (staged, _digest):
+        return build_image(
+            staged / recipe.path.name, staged, tag, process=process, secrets=secrets
+        )
 
 
 # --- the context digest, the overlay and the reuse (COLLECTOR 5.4, reuse before rebuild)
@@ -679,13 +679,17 @@ _READ_BYTES = 1024 * 1024
 
 
 @contextlib.contextmanager
-def staged_recipe(recipe: Recipe, *, test_paths: Sequence[str] = ()) -> Iterator[tuple[Path, str]]:
+def staged_recipe(
+    recipe: Recipe, *, exclude: Sequence[str] = (), test_paths: Sequence[str] = ()
+) -> Iterator[tuple[Path, str]]:
     """The staged context with the recipe written in, and its digest.
 
     Yields ``(staged directory, digest)`` — the digest covers the recipe's text as the
-    lint read it, so whatever a ``COPY`` can name and the recipe itself are one key. The
-    staging is deleted on every exit, a raise included."""
-    with staged_context(recipe.path.parent, test_paths=test_paths) as staged:
+    lint read it, so whatever a ``COPY`` can name and the recipe itself are one key.
+    ``exclude`` removes further context-relative paths, as :func:`staged_context` does
+    (the run's own builds wire none; a caller that knows test files by name still can).
+    The staging is deleted on every exit, a raise included."""
+    with staged_context(recipe.path.parent, exclude=exclude, test_paths=test_paths) as staged:
         staged_recipe_path = staged / recipe.path.name
         staged_recipe_path.write_text(recipe.text, encoding="utf-8")
         yield staged, context_digest(staged)
