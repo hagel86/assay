@@ -763,8 +763,8 @@ def _in_the_address(url: str) -> bool:
     from urllib.parse import parse_qsl, unquote, urlsplit
 
     held = urlsplit(url)
-    bare = [part.partition("=")[0] for part in held.query.split("&")]
     values = [value for _, value in parse_qsl(held.query)]
+    bare = held.query.split("&")
     return held.password is not None or any(
         looks_like_credential(unquote(said)) for said in (held.username, *values, *bare) if said
     )
