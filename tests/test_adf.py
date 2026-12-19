@@ -4,7 +4,7 @@ text content survives in order."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hypothesis import example, given, settings
@@ -200,8 +200,9 @@ def nested(depth: int) -> dict[str, Any]:
 
 def test_a_document_nested_ten_thousand_deep_is_the_typed_error_not_a_crash() -> None:
     # The reader's own bound is what stops it: a RecursionError here would be a crash
-    # the collector cannot name, so the typed refusal must come first.
-    with pytest.raises(AdfDataError):
+    # the collector cannot name, so the typed refusal must come first - and name the
+    # bound it tripped, not nothing.
+    with pytest.raises(AdfDataError, match=r"nests more than 64 levels deep"):
         adf_to_text(doc(nested(9_999)))
 
 
@@ -214,11 +215,27 @@ def test_nesting_one_level_past_the_bound_is_the_typed_error() -> None:
         adf_to_text(doc(nested(63)))
 
 
+def test_a_code_block_at_the_reader_s_bound_reads_and_one_deeper_refuses() -> None:
+    # A code block's text is read one level further down than the block itself, so the
+    # block at the bound reads - and its text one past it is the typed refusal.
+    at_the_bound: dict[str, Any] = {"type": "codeBlock", "content": [text_run("x = 1")]}
+    for _ in range(60):
+        at_the_bound = {"type": "expand", "content": [at_the_bound]}
+    assert adf_to_text(doc(at_the_bound)) == "```\nx = 1\n```"
+
+    one_deeper: dict[str, Any] = {"type": "codeBlock", "content": [text_run("x = 1")]}
+    for _ in range(61):
+        one_deeper = {"type": "expand", "content": [one_deeper]}
+    with pytest.raises(AdfDataError, match=r"nests more than 64 levels deep"):
+        adf_to_text(doc(one_deeper))
+
+
 # --- the lone surrogate ----------------------------------------------------------
 
 
-def test_a_lone_surrogate_becomes_the_replacement_character() -> None:
-    out = adf_to_text(doc(paragraph(text_run("bad \ud800 char"))))
+@pytest.mark.parametrize("surrogate", ["\ud800", "\udfff"])
+def test_a_lone_surrogate_becomes_the_replacement_character(surrogate: str) -> None:
+    out = adf_to_text(doc(paragraph(text_run(f"bad {surrogate} char"))))
     assert out == "bad \ufffd char"
     out.encode("utf-8")  # the text a statement is built from must be encodable
 
@@ -349,3 +366,86 @@ def test_text_content_survives_in_order(bodies: list[str]) -> None:
         found = out.find(body, at)
         assert found >= 0, f"{body!r} is gone from {out!r}"
         at = found + len(body)
+
+
+# --- pins against the shapes the reader promises ---------------------------------
+
+
+def code_block(body: str) -> dict[str, Any]:
+    return {"type": "codeBlock", "content": [text_run(body)]}
+
+
+def test_a_list_at_the_root_reads_its_blocks() -> None:
+    # The content of a document is a list; a list that arrives where the document
+    # belongs reads as the blocks it holds.
+    assert adf_to_text([paragraph(text_run("a"))]) == "a"
+
+
+def test_a_list_at_an_inline_position_reads_its_items() -> None:
+    line = paragraph(text_run("a"), cast(Any, [text_run("b"), text_run("c")]))
+    assert adf_to_text(doc(line)) == "abc"
+
+
+def test_a_leaf_at_an_inline_position_reads_as_nothing() -> None:
+    line = paragraph(text_run("kept"), cast(Any, None))
+    assert adf_to_text(doc(line)) == "kept"
+
+
+def test_an_attribute_node_without_attributes_reads_as_nothing() -> None:
+    assert adf_to_text(doc(paragraph({"type": "mention"}, text_run("ok")))) == "ok"
+
+
+def test_an_emoji_without_a_short_name_reads_as_nothing() -> None:
+    line = paragraph({"type": "emoji", "attrs": {"text": 7}})
+    assert adf_to_text(doc(line)) == ""
+
+
+def test_marks_that_are_not_nodes_and_links_without_attributes_are_passed_over() -> None:
+    loud = paragraph(
+        text_run("plain", {"type": "strong"}, cast(Any, 7), {"type": "link", "attrs": 7})
+    )
+    assert adf_to_text(doc(loud)) == "plain"
+
+
+def test_one_target_a_mark() -> None:
+    twice = paragraph(text_run("here and", link("https://a/1"), text_run(" "), link("https://a/2")))
+    assert adf_to_text(doc(twice)) == "here and (https://a/1) (https://a/2)"
+
+
+def test_an_empty_list_beside_a_paragraph_adds_nothing() -> None:
+    assert adf_to_text(doc(paragraph(text_run("a")), {"type": "bulletList"})) == "a"
+
+
+def test_a_fenced_block_inside_an_item_is_indented_line_a_line() -> None:
+    outer = {
+        "type": "bulletList",
+        "content": [
+            {"type": "listItem", "content": [paragraph(text_run("top")), code_block("x = 1")]}
+        ],
+    }
+    assert adf_to_text(outer) == "- top\n  ```\n  x = 1\n  ```"
+
+
+def test_a_list_item_at_the_block_level_reads_its_blocks() -> None:
+    # A list item the document carries directly reads as the blocks it holds, each a
+    # block of its own - only an item inside a list carries the one-block join.
+    item = {"type": "listItem", "content": [code_block("x = 1")]}
+    assert adf_to_text(doc(item)) == "```\n\nx = 1\n\n```"
+
+
+def test_a_row_with_a_cell_that_is_no_cell_reads_an_empty_one() -> None:
+    row = {"type": "tableRow", "content": [7, cell("tableCell", "b")]}
+    assert adf_to_text(doc({"type": "table", "content": [row]})) == " | b"
+
+
+def test_an_empty_table_beside_a_paragraph_adds_nothing() -> None:
+    assert adf_to_text(doc(paragraph(text_run("a")), {"type": "table"})) == "a"
+
+
+def test_a_node_that_recurses_no_further_reads_at_the_reader_s_bound() -> None:
+    # A rule carries no content, so it stands at the deepest level the reader walks:
+    # one expansion more than the deepest paragraph that reads, and still a read.
+    deep_rule: dict[str, Any] = {"type": "rule"}
+    for _ in range(62):
+        deep_rule = {"type": "expand", "content": [deep_rule]}
+    assert adf_to_text(doc(deep_rule)) == "---"
