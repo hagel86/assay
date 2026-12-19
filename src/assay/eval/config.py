@@ -294,36 +294,45 @@ class _V:
         would stand empty there. Read as the harness's command is filled: a format spec or a
         conversion after the placeholder changes nothing, and a spec of its own may hold
         placeholders. A text in no form to read is refused as an invalid placeholder syntax
-        by :meth:`placeholders` before this reads it, and nothing more is read of it.
+        by :meth:`placeholders` before this reads it, and nothing more is read of it. A spec
+        is read in its turn and not inside the one before it: the call stack is no measure of
+        how far a text may be nested.
         """
-        try:
-            read = list(string.Formatter().parse(text))
-        except (ValueError, RecursionError):
-            return
-        for _, field, spec, _ in read:
-            if field in ("credential", "base_url"):
-                self.err(
-                    path,
-                    f"names {{{field}}}, which a sandbox gives after the trial's inputs"
-                    " are written",
-                )
-            if spec:
-                self._sandbox_gives(spec, path)
+        waiting = [text]
+        while waiting:
+            try:
+                read = list(string.Formatter().parse(waiting.pop()))
+            except ValueError:
+                return
+            for _, field, spec, _ in read:
+                if field in ("credential", "base_url"):
+                    self.err(
+                        path,
+                        f"names {{{field}}}, which a sandbox gives after the trial's inputs"
+                        " are written",
+                    )
+                if spec:
+                    waiting.append(spec)
 
     def _read_placeholders(
         self, text: str, path: str, known: frozenset[str], parameters: bool
     ) -> None:
-        # Each item is the literal text, the field, its format spec and its conversion.
-        for _, field, spec, _ in string.Formatter().parse(text):
-            if field is not None and not (
-                field in known or (parameters and _PARAM_FIELD.fullmatch(field))
-            ):
-                # The name is said as written only where it is a plain one: a token pasted
-                # where a name belongs is not told from a name by any prefix alone.
-                said = repr("{" + field + "}") if _a_name(field) else "str"
-                self.err(path, f"unknown placeholder {said}")
-            if spec:
-                self._read_placeholders(spec, path, known, parameters)
+        # Each item is the literal text, the field, its format spec and its conversion. A
+        # spec is a text of its own, read in its turn and not inside the one before it: the
+        # call stack is no measure of how far a text may be nested.
+        waiting = [text]
+        while waiting:
+            for _, field, spec, _ in string.Formatter().parse(waiting.pop()):
+                if field is not None and not (
+                    field in known or (parameters and _PARAM_FIELD.fullmatch(field))
+                ):
+                    # The name is said as written only where it is a plain one: a token
+                    # pasted where a name belongs is not told from a name by its prefix
+                    # alone.
+                    said = repr("{" + field + "}") if _a_name(field) else "str"
+                    self.err(path, f"unknown placeholder {said}")
+                if spec:
+                    waiting.append(spec)
 
     def tool(self, text: object, path: str, *, allow_empty: bool = False) -> str | None:
         """A text of a server's or of a hook's, written among the trial's inputs before any

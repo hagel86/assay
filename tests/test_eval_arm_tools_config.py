@@ -720,13 +720,38 @@ def test_a_key_that_looks_like_a_credential_is_not_echoed_in_the_path_of_a_probl
     assert all(_GITHUB_SHAPED not in one for one in refused.value.problems)
 
 
-def test_a_format_spec_nested_past_what_the_stack_holds_is_refused() -> None:
-    # Refused as a placeholder in no form to fill, and not a failure of the loader.
-    deep = "{a:" * 1200 + "}" * 1200
+@pytest.mark.parametrize(
+    ("doc", "path"),
+    [
+        pytest.param(
+            _doc(tools={"hooks": [{**_HOOK, "matcher": "{a:" * 1200 + "}" * 1200}]}),
+            "arms[0].tools.hooks[0].matcher",
+            id="a-hook-s-matcher",
+        ),
+        pytest.param(
+            _minimal_doc(
+                harnesses={
+                    "fake_cli": {
+                        **_minimal_doc()["harnesses"]["fake_cli"],
+                        "command": ["/opt/harness/bin/agent", "{a:" * 1200 + "}" * 1200],
+                    }
+                }
+            ),
+            "harnesses.fake_cli.command[1]",
+            id="a-harness-s-command",
+        ),
+    ],
+)
+def test_a_format_spec_nested_past_what_the_stack_holds_is_refused(
+    doc: dict[str, Any], path: str
+) -> None:
+    # Refused at every level as a placeholder nothing fills, and not a failure of the loader:
+    # each spec is read in its turn, and not inside the one before it.
+    with pytest.raises(ConfigError) as refused:
+        parse_eval_config(doc)
 
-    assert _refused({"hooks": [{**_HOOK, "matcher": deep}]})[-1] == (
-        "arms[0].tools.hooks[0].matcher: invalid placeholder syntax"
-    )
+    assert set(refused.value.problems) == {f"{path}: unknown placeholder '{{a}}'"}
+    assert len(refused.value.problems) == 1200
 
 
 @pytest.mark.parametrize(
