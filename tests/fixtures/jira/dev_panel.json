@@ -1,7 +1,10 @@
 {
   "detail": [
     {
-      "_instance": {"name": "GitHub", "baseUri": "https://github.com"},
+      "_instance": {
+        "name": "GitHub",
+        "baseUri": "https://github.com"
+      },
       "pullRequests": [
         {
           "id": 5,
@@ -12,7 +15,12 @@
         },
         {
           "name": "an entry the panel carries without an id or a url"
-        }
+        },
+        {
+          "id": 7,
+          "url": 9
+        },
+        "a pull request entry that is no object at all"
       ]
     }
   ]

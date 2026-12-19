@@ -60,7 +60,7 @@ PANEL_URL = (
 )
 COMMENTS_URL = f"{ROOT}/issue/PAY-12/comment"
 COMMENTS_PAGE_0 = f"{COMMENTS_URL}?orderBy=created&startAt=0&maxResults=100"
-COMMENTS_PAGE_2 = f"{COMMENTS_URL}?orderBy=created&startAt=2&maxResults=100"
+COMMENTS_PAGE_2 = f"{COMMENTS_URL}?orderBy=created&startAt=3&maxResults=100"
 TICKET_CREATED = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)  # the +0530 stamp's instant
 FIRST_COMMIT = datetime(2026, 11, 2, 10, 30, tzinfo=UTC)
 TICKET_BODY = "Charges time out, then refunds lag behind.\n\n- retry the refund"
@@ -102,6 +102,7 @@ def tracker(backend: ScriptedBackend, **overrides: Any) -> JiraCloud:
     )
     overrides.setdefault("username", USER)
     overrides.setdefault("token", TOKEN)
+    overrides.setdefault("source_host", "github.com")
     return JiraCloud(REPO, client, host=HOST, **overrides)
 
 
@@ -244,6 +245,8 @@ def test_resolve_maps_the_issue_endpoint_to_the_ticket() -> None:
         COMMENTS_PAGE_0,
         COMMENTS_PAGE_2,
     ]
+    assert [call[0] for call in backend.calls] == ["GET"] * 4
+    assert [call[2].get("Authorization") for call in backend.calls] == [basic_header()] * 4
     assert resolved.ticket.key == "PAY-12"
     assert resolved.ticket.title == "Refund lag after a timed-out charge"
     assert resolved.ticket.body == TICKET_BODY
@@ -360,11 +363,11 @@ def test_comments_come_from_both_pages_and_the_cut_and_the_ghost_hold() -> None:
     resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
 
     assert resolved is not None
-    assert [comment.id for comment in resolved.hints] == ["10001"]
-    assert [comment.author for comment in resolved.hints] == ["ghost"]
-    assert [comment.body for comment in resolved.hints] == ["Seen on the second gateway too."]
-    assert [comment.created_at for comment in resolved.hints] == [
-        datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
+    assert [comment.id for comment in resolved.hints] == ["10001", "10004"]
+    assert [comment.author for comment in resolved.hints] == ["ghost", "Reporter Ana"]
+    assert [comment.body for comment in resolved.hints] == [
+        "Seen on the second gateway too.",
+        "Named and early.",
     ]
 
 
@@ -443,6 +446,246 @@ def test_a_stamp_that_is_not_a_stamp_is_the_typed_error(created: Any) -> None:
 
     assert "/rest/api/3/issue/PAY-12" in str(raised.value)
     assert "created" in str(raised.value)
+
+
+@pytest.mark.parametrize("kind", ["list", "NoneType"])
+def test_an_issue_endpoint_of_another_shape_names_its_kind(kind: str) -> None:
+    body = json.dumps(["a list"]) if kind == "list" else b"null"
+    backend = ScriptedBackend(Response(200, {}, body))
+
+    with pytest.raises(
+        JiraDataError,
+        match=rf"^/rest/api/3/issue/PAY-12: the body is a JSON {kind}, not a dict$",
+    ):
+        resolved_of(backend)
+
+
+def test_an_issue_whose_fields_are_not_a_mapping_is_the_typed_error() -> None:
+    issue = served("issue")
+    issue["fields"] = []
+    backend = ScriptedBackend(page(issue))
+
+    with pytest.raises(
+        JiraDataError, match=r"^/rest/api/3/issue/PAY-12: fields is list, not a mapping$"
+    ):
+        resolved_of(backend)
+
+
+@pytest.mark.parametrize(
+    ("where", "message"),
+    [
+        ("id", "the object has no id field"),
+        ("summary", "the object has no summary field"),
+        ("status", "the object has no status field"),
+        ("created", "the object has no created field"),
+        ("project", "the object has no project field"),
+    ],
+)
+def test_an_issue_missing_a_field_is_the_typed_error_naming_the_field_and_the_path(
+    where: str, message: str
+) -> None:
+    issue = served("issue")
+    if where == "id":
+        del issue["id"]
+        backend = ScriptedBackend(page(issue))
+    else:
+        del issue["fields"][where]
+        backend = ScriptedBackend(page(issue), raw(404, b"{}"), page(one_comment_page([])))
+
+    with pytest.raises(JiraDataError, match=rf"^/rest/api/3/issue/PAY-12: {message}$"):
+        resolved_of(backend)
+
+
+def test_a_status_without_a_name_is_the_typed_error() -> None:
+    issue = served("issue")
+    issue["fields"]["status"] = {"statusCategory": {"key": "in-progress"}}
+    backend = ScriptedBackend(page(issue), raw(404, b"{}"), page(one_comment_page([])))
+
+    with pytest.raises(
+        JiraDataError, match=r"^/rest/api/3/issue/PAY-12: the object has no name field$"
+    ):
+        resolved_of(backend)
+
+
+@pytest.mark.parametrize("ending", ["Z", "z"])
+def test_a_stamp_ending_z_reads_as_its_instant_and_one_ending_z_is_refused(
+    ending: str,
+) -> None:
+    stamp = f"2026-11-01T15:30{ending}"
+    issue = served("issue")
+    issue["fields"]["created"] = stamp
+    backend = ScriptedBackend(page(issue), page(served("dev_panel")), page(one_comment_page([])))
+
+    if ending == "Z":
+        resolved = resolved_of(backend)
+        assert resolved is not None
+        assert resolved.ticket.created_at == datetime(2026, 11, 1, 15, 30, tzinfo=UTC)
+    else:
+        with pytest.raises(JiraDataError, match=r"created is '2026-11-01T15:30z', not a timestamp"):
+            resolved_of(backend)
+
+
+def test_a_key_with_a_slash_is_quoted_in_every_endpoint() -> None:
+    # A configured pattern may capture whatever it is given: the key rides the URL's
+    # path, so it is quoted, slash included.
+    backend = ScriptedBackend(
+        page(served("issue")),
+        raw(404, b"{}"),
+        page(one_comment_page([])),
+    )
+    reader = tracker(backend, link_patterns=(r"\b(X/Y-\d+)\b",))
+
+    resolved = reader.resolve(candidate(body="see X/Y-7", title=""))
+
+    assert resolved is not None  # the ticket reads; its key rides the URLs quoted
+    urls = [call[1] for call in backend.calls]
+    assert urls == [
+        f"{ROOT}/issue/X%2FY-7",
+        f"https://{HOST}/rest/dev-status/1.0/issue/detail"
+        "?issueId=10010&applicationType=GitHub&dataType=pullrequest",
+        f"{ROOT}/issue/X%2FY-7/comment?orderBy=created&startAt=0&maxResults=100",
+    ]
+
+
+def test_a_panel_pull_number_written_as_text_is_the_number() -> None:
+    panel = served("dev_panel_other")
+    pull = panel["detail"][0]["pullRequests"][0]
+    pull["id"] = "5"
+    pull["url"] = "https://github.com/acme/payments-core/pull/5"
+    backend = ScriptedBackend(page(served("issue")), page(panel), page(one_comment_page([])))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None
+    assert resolved.link_sources == (DEV_PANEL_SOURCE,)
+    assert resolved.ticket.dev_links == (
+        DevLink("pull", None, 5, "https://github.com/acme/payments-core/pull/5"),
+    )
+
+
+def test_the_panel_url_quotes_the_issue_id() -> None:
+    issue = served("issue")
+    issue["id"] = "1/2"
+    backend = ScriptedBackend(page(issue), raw(404, b"{}"), page(one_comment_page([])))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None  # the panel the id names cannot be read; the regex stands
+    assert backend.calls[1][1] == (
+        f"https://{HOST}/rest/dev-status/1.0/issue/detail"
+        "?issueId=1%2F2&applicationType=GitHub&dataType=pullrequest"
+    )
+
+
+def test_a_comment_page_that_is_not_json_is_the_typed_error() -> None:
+    backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), raw(200, b"<html>"))
+
+    with pytest.raises(
+        JiraDataError, match=r"^/rest/api/3/issue/PAY-12/comment: the body is not valid JSON"
+    ):
+        resolved_of(backend)
+
+
+def test_a_comment_that_is_not_an_object_is_the_typed_error() -> None:
+    page_body = {"startAt": 0, "maxResults": 100, "total": 1, "comments": ["junk"]}
+    backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), page(page_body))
+
+    with pytest.raises(
+        JiraDataError,
+        match=r"^/rest/api/3/issue/PAY-12/comment: a comment is a JSON str, not an object$",
+    ):
+        resolved_of(backend)
+
+
+@pytest.mark.parametrize(
+    ("breaks", "message"),
+    [
+        ({"id": None}, "the object has no id field"),
+        ({"author": {}}, "the object has no displayName field"),
+        ({"created": "yesterday"}, "created is 'yesterday', not a timestamp"),
+        ({"updated": 7}, "updated is 7, not a timestamp"),
+    ],
+)
+def test_a_comment_missing_its_shape_is_the_typed_error_naming_the_comment_path(
+    breaks: dict[str, Any], message: str
+) -> None:
+    comment = served("comments_page1")["comments"][0]
+    comment = (
+        {k: v for k, v in comment.items() if k != "id"}
+        if "id" in breaks
+        else {
+            **comment,
+            **breaks,
+        }
+    )
+    page_body = {"startAt": 0, "maxResults": 100, "total": 1, "comments": [comment]}
+    backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), page(page_body))
+
+    with pytest.raises(JiraDataError, match=rf"^/rest/api/3/issue/PAY-12/comment: {message}$"):
+        resolved_of(backend)
+
+
+def test_the_next_page_starts_where_the_page_says_its_window_ends() -> None:
+    # The page's own startAt is where its window begins, even when it is not the
+    # start this reader asked for.
+    page_body = {
+        "startAt": 100,
+        "maxResults": 100,
+        "total": 103,
+        "comments": served("comments_page1")["comments"][:2],
+    }
+    backend = ScriptedBackend(
+        page(served("issue")),
+        page(served("dev_panel")),
+        page(page_body),
+        page(one_comment_page([])),
+    )
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [
+        COMMENTS_PAGE_0,
+        f"{COMMENTS_URL}?orderBy=created&startAt=102&maxResults=100",
+    ]
+
+
+def test_a_page_without_its_own_window_reads_from_the_requested_start() -> None:
+    page_body = {
+        "maxResults": 100,
+        "total": 2,
+        "comments": served("comments_page1")["comments"][:1],
+    }
+    backend = ScriptedBackend(
+        page(served("issue")),
+        page(served("dev_panel")),
+        page(page_body),
+        page(one_comment_page([])),
+    )
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [
+        COMMENTS_PAGE_0,
+        f"{COMMENTS_URL}?orderBy=created&startAt=1&maxResults=100",
+    ]
+
+
+def test_a_page_saying_last_stops_even_when_its_total_is_far_above() -> None:
+    page_body = {
+        "startAt": 0,
+        "maxResults": 100,
+        "total": 500,
+        "isLast": True,
+        "comments": served("comments_page1")["comments"][:1],
+    }
+    backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), page(page_body))
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
 
 
 def test_a_comment_page_of_another_shape_is_the_typed_error() -> None:
@@ -680,7 +923,7 @@ def jira_tracker(backend: ScriptedBackend) -> JiraCloud:
         sleep=lambda seconds: None,
         rng=lambda: 0.5,
     )
-    return JiraCloud(REPO, client, host=HOST, username=USER, token=TOKEN)
+    return JiraCloud(REPO, client, host=HOST, username=USER, token=TOKEN, source_host="github.com")
 
 
 def test_a_jira_source_collects_its_ticket_and_its_hints(
@@ -722,7 +965,9 @@ def test_a_jira_source_collects_its_ticket_and_its_hints(
         "Refund lag after a timed-out charge", TICKET_BODY, catalog.canary_id
     ).encode("utf-8")
     assert record.hints_ref is not None
-    assert catalog.get_blob(record.hints_ref) == b"Seen on the second gateway too."
+    assert catalog.get_blob(record.hints_ref) == (
+        b"Seen on the second gateway too.\n\nNamed and early."
+    )
 
 
 def test_a_pull_linking_no_key_skips_and_never_reaches_the_host(
