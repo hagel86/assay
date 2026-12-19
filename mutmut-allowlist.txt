@@ -681,9 +681,7 @@ assay.collect.journal.x_funnel__mutmut_4@00db96a8: any state that is not finishe
 assay.collect.journal.xǁRunJournalǁ__init____mutmut_16@fb32d753: _warned is read only by its truthiness in _warn and set True there, so None is as false as False
 assay.collect.journal.xǁRunJournalǁappend__mutmut_26@4e83c6db: the journal line's key order is read by no reader: every reader parses the line as JSON, and the scrub re-walks the parsed event
 assay.collect.journal.xǁRunJournalǁclose__mutmut_2@17f1cf51: the gate's own session reaches no test of it, though tests/test_survivors_journal.py's reopen test catches the reset locally
-assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
-assay.collect.environment.x__content_ref__mutmut_5@ca243adc: a read of no bound swallows the file in one gulp and hashes the same bytes the capped loop does
-assay.collect.environment.xǁOverlayRejectedǁ__init____mutmut_1@9665f0a1: the message is the exception's own text, which no reader reads — the detail attribute carries what is said
+assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in a message the presence check swallows to answer False, and a readable record is the same answer either way
 assay.docker.x_image_present__mutmut_19@cd2e2ca5: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
 assay.testing.fake_docker.xǁFakeDockerǁ__call____mutmut_7@876a51db: a command of no words routes to no verb either way, and the refusal names the call it had
 assay.collect.environment.x_install_overlay__mutmut_93@06633552: the entry's lock digest is written for a reader that compares the command alone, so the lock it stores is asked of the run and not of the cache
