@@ -191,7 +191,6 @@ def test_a_setup_container_is_committed_and_a_container_of_the_committed_digest_
         built,
         tmp_path,
         ["sh", "-c", "printf from-setup > /made-by-setup.txt"],
-        "assay-overlay-committed",
         timeout=TIMEOUT,
     )
 

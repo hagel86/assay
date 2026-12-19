@@ -53,6 +53,7 @@ def make_effective(
     setup: Sequence[str] | None = None,
     *,
     dockerfile: bool = False,
+    lockfiles: Sequence[str] | None = None,
 ) -> EffectiveSourceConfig:
     """A source like the pipeline tests': with the overlay when ``setup`` is given."""
     environment = EnvironmentConfig(
@@ -60,6 +61,7 @@ def make_effective(
         log_parser="pytest_json",
         setup=cast("tuple[str, ...]", ()) if setup is None else tuple(setup),
         dockerfile="env/payments-core.Dockerfile" if dockerfile else None,
+        lockfiles=cast("tuple[str, ...]", ()) if lockfiles is None else tuple(lockfiles),
     )
     base = SourceConfig(
         id=SOURCE_ID,
@@ -152,12 +154,15 @@ def run_overlay_source(
     dockerfile: bool = False,
     recipe: Recipe | None = None,
     journal: RunJournal | None = None,
+    secrets: Sequence[str] = (),
+    dockerfile_ref: str | None = None,
+    lockfiles: Sequence[str] | None = None,
 ) -> tuple[CollectResult, ImageCache]:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
     images = ImageCache(tmp_path / "images")
     result = collect_source(
-        make_effective(setup, dockerfile=dockerfile),
+        make_effective(setup, dockerfile=dockerfile, lockfiles=lockfiles),
         history.source,
         catalog,
         runner,  # type: ignore[arg-type]
@@ -165,6 +170,8 @@ def run_overlay_source(
         workdir=workdir,
         holder="run-1",
         journal=journal,
+        secrets=secrets,
+        dockerfile_ref=dockerfile_ref,
         image_cache=images,
         docker_process=fake,
         recipe=recipe,
@@ -560,6 +567,84 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
     # the two trees are two lock trees, so two keys — and neither names the other's image
     assert entry_one is not None and entry_two is not None
     assert {entry_one.image, entry_two.image} == {first, second}
+
+
+def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    history.land(1)
+    fake = FakeDocker(
+        create_results=[OK],
+        start_results=[(1, "would send ghp_overlay-tail-secret to the registry", "")],
+        rm_results=[OK],
+    )
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
+        setup=SETUP,
+        secrets=("ghp_overlay-tail-secret",),
+    )
+
+    decision = decision_of(catalog, 1)
+    assert decision.code == "env_install"
+    assert "ghp_overlay-tail-secret" not in decision.detail
+    assert "***" in decision.detail
+
+
+def test_the_entry_of_a_dockerfile_source_keys_on_the_recipe_ref(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    fake = overlay_fake([OK], committed=[COMMITTED])
+    runner = FakeTestRunner(good(1))
+
+    _result, images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
+        dockerfile=True,
+        recipe=recipe,
+        dockerfile_ref=recipe.content_ref,
+    )
+
+    lock = ""  # the pulled tree holds no lock file
+    entry = images.get(image_key(SOURCE_ID, recipe.content_ref, lock))
+    assert entry is not None and entry.image == COMMITTED
+    assert images.get(image_key(SOURCE_ID, IMAGE, lock)) is None
+
+
+def test_a_lockfiles_glob_moves_the_lock_digest(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2])
+    runner = FakeTestRunner(good(1) + good(9))
+
+    history.land(1)
+    history.land(9, {"tests/test_n9.py": "def test_it(): ...\n", "vendor/conan.lock": "pkgs\n"})
+    _result, images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
+        setup=SETUP,
+        lockfiles=["vendor/*.lock"],
+    )
+
+    plain = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    extra = images.get(
+        image_key(SOURCE_ID, IMAGE, hand_lock_digest([("vendor/conan.lock", b"pkgs\n")]))
+    )
+    assert plain is not None and plain.image == COMMITTED
+    assert extra is not None and extra.image == COMMITTED2
 
 
 def test_a_hit_whose_stored_command_differs_is_not_reused(

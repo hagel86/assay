@@ -259,6 +259,7 @@ def test_a_matched_lock_file_nobody_can_read_is_skipped(tmp_path: Path) -> None:
     # the digest is over what could be read: a tree with a lock file nobody can read
     # digests as one without it
     assert lock_digest(tree) == expected_digest([("requirements.lock", b"one\n")])
+    os.chmod(tree / "Cargo.lock", 0o644)  # let the test's own cleanup take the tree away
 
 
 def test_a_lock_file_that_vanishes_before_the_read_is_skipped(
@@ -267,10 +268,11 @@ def test_a_lock_file_that_vanishes_before_the_read_is_skipped(
     tree = make_tree(tmp_path, [("a/requirements.lock", b"one\n"), ("b/Cargo.lock", b"two\n")])
     real_open = cast("Callable[..., object]", Path.open)
 
-    def flaky_open(path: Path, mode: str, buffering: int = -1) -> object:
+    def flaky_open(path: Path, *args: object, **kwargs: object) -> object:
         if path.name == "Cargo.lock":
+            # a lock file that has gone behaves like one that cannot be read
             raise FileNotFoundError(2, "No such file or directory")
-        return real_open(path, mode, buffering)
+        return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", flaky_open)
 
