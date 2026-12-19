@@ -7,6 +7,8 @@ container or uses the network."""
 
 from __future__ import annotations
 
+import os
+import stat
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -20,11 +22,13 @@ from assay.docker import DOCKER_EXIT
 from assay.eval.adapters.base import AgentProcessResult, AgentReport, Invocation, ReplayEvent, Usage
 from assay.eval.grader import Grader
 from assay.eval.sandbox.base import ExecResult, SandboxError, UsageMeter
+from assay.eval.setup import execute_trial as setup_execute_trial
 from assay.eval.trees import SourceTarget, TreeBuildError, TreeCache
 from assay.eval.trial import execute_trial
-from assay.eval.types import PatchSpec
+from assay.eval.types import PatchSpec, SourceSetup
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
+from assay.testing.fake_setup import FakeSetupBackend
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.types import EventKind, Outcome
 
@@ -557,3 +561,40 @@ def test_what_the_sandbox_said_of_the_provider_is_kept(tmp_path: Path) -> None:
 
     assert said.outcome is Outcome.PASSED
     assert said.provider_signal == "provider_said_something_new"
+
+
+def test_the_tree_of_the_sandbox_that_is_gone_is_opened_and_no_other_s(
+    tmp_path: Path,
+) -> None:
+    trees, task, cfg, work, trial = _trial_of(tmp_path)
+    cfg = replace(cfg, setup=(SourceSetup("src1", ("make", "deps")),))
+
+    def first_s_closes(work_tree: Path) -> None:
+        (work_tree / "gen").mkdir()
+        (work_tree / "gen" / "made.txt").write_text("made\n", encoding="utf-8")
+        os.chmod(work_tree / "gen", 0o000)
+
+    first = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 1.0), first_s_closes)
+    agent = FakeExecStep(ExecResult(0, False, "done\n", "", False, 0.2))
+    sandbox = FakeSetupBackend(script=[first, agent])
+    gen = work / "trials" / trial.trial_id / "attempt-0" / "work" / "gen"
+    try:
+        said = setup_execute_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step()]),
+            sandbox,
+            trees,
+            _RecordingGrader(),
+            cfg,
+            workdir=work,
+            keep_workdirs=True,
+        )
+
+        assert said.outcome is Outcome.PASSED
+        assert stat.S_IMODE(gen.stat().st_mode) & 0o700 == 0o700
+        assert sandbox.calls[-1][0] == "destroy"
+    finally:
+        if gen.exists():
+            os.chmod(gen, 0o700)
