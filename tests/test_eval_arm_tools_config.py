@@ -279,7 +279,7 @@ _SERVER_T = McpServer(
     "memory", ("node", "{bundle_dir}/memory/index.js"), (("MEMORY_DIR", "{workdir}/.memory"),)
 )
 _REMOTE_T = McpServer(
-    "docs", url="https://mcp.example.com", headers=(("Authorization", "Bearer {credential}"),)
+    "docs", url="https://mcp.example.com/mcp", headers=(("Authorization", "Bearer {credential}"),)
 )
 _HOOK_T = Hook("PreToolUse", ("python3", "{bundle_dir}/hooks/log.py"), "Write")
 _LOCAL = McpServer("memory", ("node", "x.js"))
@@ -344,6 +344,6 @@ def test_an_arm_whose_tools_block_names_nothing_hashes_as_an_arm_without_one() -
 
 def test_the_tools_stand_in_the_config_s_form_only_where_any_is_named() -> None:
     assert '"tools":' not in canonical_json(parse_eval_config(_minimal_doc()))
-    assert '"tools":{"args":["--quick"]}' in canonical_json(
+    assert '"tools":{"args":["--quiet"],"hooks":[],"mcp_servers":[]}' in canonical_json(
         parse_eval_config(_doc(tools={"args": ["--quiet"]}))
     )
