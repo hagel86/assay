@@ -1023,7 +1023,9 @@ def _reading_forever(backend: Any) -> None:
     with pytest.raises(JiraDataError, match=r"^/rest/api/3/issue/PAY-12/comment:"):
         reader.resolve(candidate(first_commit_at=FIRST_COMMIT))
 
-    assert len(backend.calls) < 50, len(backend.calls)
+    # the cap's own line: the refusal lands on the walk's fortieth page, the read's
+    # two other reads before it
+    assert len(backend.calls) == 42, len(backend.calls)
 
 
 def test_fresh_pages_without_a_total_end_before_the_sentinel() -> None:
