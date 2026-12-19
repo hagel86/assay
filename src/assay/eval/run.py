@@ -1181,6 +1181,34 @@ def run_compare(
     return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
 
 
+def run_baseline_record(
+    config: EvalConfig,
+    *,
+    file: Path,
+    label: str,
+    by: str | None = None,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """STUB: no baseline is recorded."""
+    _ = config, file, label, by, as_json, stream, catalog_factory
+    raise NotImplementedError
+
+
+def run_baseline_show(
+    config: EvalConfig,
+    run_id: str,
+    *,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """STUB: no baseline is said."""
+    _ = config, run_id, as_json, stream, catalog_factory
+    raise NotImplementedError
+
+
 def run_supersede(
     config: EvalConfig,
     run_id: str,

@@ -469,6 +469,51 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "--by", default=None, metavar="RUN_ID", help="the run that replaces it"
     )
     eval_supersede.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_baseline = eval_commands.add_parser(
+        "baseline", help="record and show a human baseline of the same tasks and scorer"
+    )
+    baseline_commands = eval_baseline.add_subparsers(
+        dest="baseline_command", metavar="<command>", required=True
+    )
+    baseline_record = baseline_commands.add_parser(
+        "record", help="record a person's results as a run of one arm"
+    )
+    baseline_record.add_argument(
+        "--config", required=True, metavar="FILE", help="assay-eval.yaml path"
+    )
+    baseline_record.add_argument(
+        "--file", required=True, dest="file", metavar="RESULTS.json", help="the person's results"
+    )
+    baseline_record.add_argument("--label", required=True, metavar="TEXT", help="what it is")
+    baseline_record.add_argument("--by", default=None, metavar="NAME", help="who recorded it")
+    baseline_record.add_argument("--json", dest="as_json", action="store_true")
+    baseline_show = baseline_commands.add_parser("show", help="what a baseline run holds")
+    baseline_show.add_argument("run_id", metavar="RUN_ID")
+    baseline_show.add_argument(
+        "--config", required=True, metavar="FILE", help="assay-eval.yaml path"
+    )
+    baseline_show.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_report.add_argument(
+        "--baseline",
+        dest="baseline",
+        default=None,
+        metavar="RUN_ID",
+        help="the baseline run the scorecard reads (default: the newest of the same task set)",
+    )
+    eval_report.add_argument(
+        "--no-baseline",
+        dest="no_baseline",
+        action="store_true",
+        help="print no Human column",
+    )
+    eval_compare.add_argument(
+        "--no-baseline",
+        dest="no_baseline",
+        action="store_true",
+        help="leave the matching baseline's arm out",
+    )
     return parser, collect
 
 
@@ -741,6 +786,16 @@ def main(argv: list[str] | None = None) -> int:
                     epoch=args.epoch,
                     as_json=args.as_json,
                 )
+            if args.eval_command == "baseline":
+                if args.baseline_command == "record":
+                    return eval_run.run_baseline_record(
+                        eval_config,
+                        file=Path(args.file),
+                        label=args.label,
+                        by=args.by,
+                        as_json=args.as_json,
+                    )
+                return eval_run.run_baseline_show(eval_config, args.run_id, as_json=args.as_json)
             if args.eval_command == "supersede":
                 return eval_run.run_supersede(
                     eval_config,

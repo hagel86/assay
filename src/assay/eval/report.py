@@ -477,6 +477,11 @@ def _arm_report(
     )
 
 
+def time_ratio(arm_seconds: float | None, human_seconds: float | None) -> str:
+    """STUB: no ratio is taken."""
+    raise NotImplementedError
+
+
 def build_report(
     store: EvalStore,
     run_id: str,
@@ -486,6 +491,7 @@ def build_report(
     max_excluded_share: float | None = None,
     bootstrap_resamples: int | None = None,
     costs: Mapping[str, float | None] | None = None,
+    baseline: str | bool | None = None,  # STUB: taken, and read nowhere
 ) -> Report:
     """Build a structured per-arm report for ``run_id`` from ``store``.
 

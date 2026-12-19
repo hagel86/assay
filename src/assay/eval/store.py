@@ -69,6 +69,9 @@ class EvalRun:
     superseded_at: datetime | None = None
     superseded_by: str | None = None
     supersede_reason: str | None = None
+    # What a baseline holds: its label, who recorded it, when, and the counts. None for a
+    # run an agent made. STUB: read from nowhere.
+    baseline_json: str | None = None
 
     @property
     def superseded(self) -> bool:

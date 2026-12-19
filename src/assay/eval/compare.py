@@ -17,6 +17,12 @@ from assay.eval.stats import dropped_tasks, task_scores, valid_trial_count
 from assay.eval.store import EvalRun, EvalStore, EvalStoreError, EvalTrial
 from assay.eval.types import EvalConfig
 
+
+def pair_matched(a: EvalRun, b: EvalRun) -> bool:
+    """STUB: no pair is matched by a law."""
+    raise NotImplementedError
+
+
 UNMATCHED = "unmatched"
 TIE = "tie"
 BETTER = "better"

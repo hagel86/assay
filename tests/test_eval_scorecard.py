@@ -1,0 +1,369 @@
+"""The scorecard of `assay eval report`: by suite — the whole set and each tier — one cell
+per arm and one `Human` column where a baseline is named, the paired difference against the
+human arm on the tasks both hold with its call, the ratio of the arm's working time to the
+human's active time, and the same numbers as JSON."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+import yaml
+from test_catalog_store import FakeClock
+
+from assay import cli
+from assay.catalog.records import (
+    AdmissionStatus,
+    Difficulty,
+    EnvironmentRef,
+    GateResults,
+    SourceInfo,
+    TaskRecord,
+    TrackerInfo,
+    Watermark,
+)
+from assay.catalog.store import FileCatalog
+from assay.eval.baseline import Entry
+from assay.eval.compare import compare
+from assay.eval.config import parse_eval_config
+from assay.eval.report import build_report, render_json, render_text
+from assay.eval.store import EvalArm, EvalStore
+from assay.eval.types import EvalConfig
+from assay.types import Outcome
+
+HASH = "sha256:" + "a" * 64
+NOW = datetime(2026, 12, 19, 9, 0, tzinfo=UTC)
+EASY = "under_15_min"
+HARD = "over_1_hr"
+# task: (tier, opus passed?, sonnet passed?, human passed?, human active seconds)
+TASKS: dict[str, tuple[str, bool, bool, bool | None, float | None]] = {
+    "github:acme/repo:301": (EASY, True, True, True, 60.0),
+    "github:acme/repo:302": (EASY, True, False, False, None),
+    "github:acme/repo:303": (EASY, False, True, None, None),
+    "github:acme/repo:304": (HARD, True, False, True, 120.0),
+    "github:acme/repo:305": (HARD, False, True, None, None),
+}
+WALLS = {"opus": 30.0, "sonnet": 45.0}  # a flat wall time per arm, so medians are by hand
+
+
+def read_results_text(text: str) -> tuple[Entry, ...]:
+    """The results document as entries, through the reader the command uses: a temp file is
+    made, for the reader reads a path."""
+    from assay.eval.baseline import read_results
+
+    with tempfile.TemporaryDirectory() as held:
+        path = Path(held) / "results.json"
+        path.write_text(text, encoding="utf-8")
+        return read_results(path)
+
+
+def _seed(tmp_path: Path) -> tuple[Path, str]:
+    """A catalog holding the agent run of two arms over five tasks and the human baseline
+    over three of them, with the eval config beside it; returns the catalog dir and the
+    baseline run's id."""
+    cat_dir = tmp_path / "cat"
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        now = NOW
+        ref = cat.put_blob(b"payload")
+        for name, (bucket, *_rest) in TASKS.items():
+            cat.upsert_unique_record(
+                TaskRecord(
+                    task_id=name,
+                    content_hash="sha256:" + hashlib.sha256(name.encode()).hexdigest(),
+                    source=SourceInfo(
+                        source_id="src1",
+                        provider="github",
+                        host="github.com",
+                        owner="acme",
+                        repo="repo",
+                        pull_id=1,
+                        base_commit="1" * 40,
+                        merge_commit="2" * 40,
+                        created_at=now,
+                        merged_at=now,
+                        first_commit_at=now,
+                    ),
+                    tracker=TrackerInfo("none", "", None, None, "pull_request", ()),
+                    environment=EnvironmentRef("e1", HASH, None, ("pytest",), "pytest_json"),
+                    problem_statement_ref=ref,
+                    hints_ref=None,
+                    test_patch_ref=ref,
+                    gold_patch_ref=ref,
+                    fail_to_pass=("tests/test_a.py::test_one",),
+                    pass_to_pass=("tests/test_a.py::test_two",),
+                    difficulty=Difficulty("s", bucket, 15, "estimated"),
+                    gates=GateResults(True, True, 3, "not_run", (), 0),
+                    admission_status=AdmissionStatus.ADMITTED,
+                    rejection_code=None,
+                    tenant="default",
+                    visibility="public",
+                    source_status="active",
+                    collector_version="0.1.0",
+                    config_hash=HASH,
+                    canary_id=cat.canary_id,
+                    watermark=Watermark(now, 1),
+                    flake_runs=3,
+                    collected_at=now,
+                    updated_at=now,
+                )
+            )
+        import yaml
+
+        (tmp_path / "assay-eval.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "catalog": f"file://{cat_dir}",
+                    "workdir": "/tmp/assay-scorecard-work",
+                    "epochs": 1,
+                    "stats": {"bootstrap": 50},
+                    "budget": {"max_trials": 50, "max_wall_hours": 1},
+                    "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+                    "arms": [
+                        {"id": "opus", "harness": "fake", "model": "m-big"},
+                        {"id": "sonnet", "harness": "fake", "model": "m-small"},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        config = parse_eval_config(
+            yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+        )
+        from assay.eval.baseline import record_baseline
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        store = EvalStore(cat)
+        store.create_run(
+            run_id="agent-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        for arm_id, model in (("opus", "m-big"), ("sonnet", "m-small")):
+            store.add_arm(
+                EvalArm("agent-run", arm_id, HASH, "fake", "1.0", None, None, model, "{}")
+            )
+        for arm_id in ARMS_OF():
+            for name, row in TASKS.items():
+                (trial,) = store.plan_trials("agent-run", [(arm_id, name, 0)])
+                passed = row[1] if arm_id == "opus" else row[2]
+                store.finish_trial(
+                    trial.trial_id, Outcome.PASSED if passed else Outcome.FAILED_TESTS
+                )
+        with cat.transaction() as c:
+            for arm_id, wall in WALLS.items():
+                c.execute(
+                    "UPDATE eval_trials SET agent_wall_seconds = ? WHERE arm_id = ?", (wall, arm_id)
+                )
+        store.set_run_status("agent-run", "finished")
+
+        entries = read_results_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "task_id": name,
+                            "passed": bool(row[3]),
+                            "active_seconds": row[4],
+                        }
+                        for name, row in TASKS.items()
+                        if row[3] is not None
+                    ]
+                }
+            )
+        )
+        baseline_run = record_baseline(
+            store, cat, config, select_tasks(cat, config), entries, label="a person"
+        )
+    return cat_dir, baseline_run
+
+
+def ARMS_OF() -> tuple[str, ...]:
+    return ("opus", "sonnet")
+
+
+def _cfg(tmp_path: Path) -> EvalConfig:
+    import yaml
+
+    return parse_eval_config(
+        yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+    )
+
+
+def test_the_scorecard_holds_the_hand_computed_numbers(tmp_path: Path) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        report = build_report(
+            EvalStore(cat), "agent-run", catalog=cat, config=_cfg(tmp_path), baseline=baseline
+        )
+
+    said = render_text(report)
+    assert "Scorecard" in said
+    # the whole set: opus passes t0, t1 and t3 — 3 of 5; sonnet t0, t2 and t4 — 3 of 5;
+    # the human passes t0 and t3 of the three it holds — 2 of 3
+    assert "opus: pass 3 of 5" in said
+    assert "sonnet: pass 3 of 5" in said
+    assert "human: pass 2 of 3" in said
+    # the tiers: easy t0..t2, hard t3..t4
+    assert "opus: pass 2 of 3" in said  # easy
+    assert "opus: pass 1 of 2" in said  # hard
+    # the paired difference of opus against the human on the tasks both hold: the human
+    # passes t0 and t3, opus passes all three, so mean(s_human - s_opus) = 1/3
+    with FileCatalog(cat_dir) as cat:
+        (comparison,) = [
+            one
+            for one in compare(
+                EvalStore(cat),
+                "agent-run:opus",
+                f"{baseline}:human",
+                catalog=cat,
+                config=_cfg(tmp_path),
+                include_superseded=True,
+            ).comparisons
+        ]
+    assert comparison.delta is not None
+    assert f"{comparison.delta * 100:+.1f} points" in said
+    assert comparison.verdict in said
+
+
+def test_the_scorecards_paired_difference_matches_the_comparison_verdict(
+    tmp_path: Path,
+) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        report = build_report(
+            EvalStore(cat), "agent-run", catalog=cat, config=_cfg(tmp_path), baseline=baseline
+        )
+        (comparison,) = [
+            one
+            for one in compare(
+                EvalStore(cat),
+                "agent-run:opus",
+                f"{baseline}:human",
+                catalog=cat,
+                config=_cfg(tmp_path),
+                include_superseded=True,
+            ).comparisons
+        ]
+    carried = json.loads(render_json(report))
+    paired = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["paired"]}
+    assert paired["opus"]["delta"] == comparison.delta
+    assert comparison.ci is not None
+    assert paired["opus"]["ci"] == list(comparison.ci)
+    assert paired["opus"]["call"] == "tie"
+
+
+def test_the_ratio_of_the_working_time_to_the_human_active_time(tmp_path: Path) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        report = build_report(
+            EvalStore(cat), "agent-run", catalog=cat, config=_cfg(tmp_path), baseline=baseline
+        )
+    said = render_text(report)
+    # on the tasks both hold, opus works 30 a trial (median 30) and the human 60 and 120
+    # (median 90): the ratio is 30/90 = 0.33; sonnet works 45: 45/90 = 0.50
+    assert "opus: time ratio 0.33" in said
+    assert "sonnet: time ratio 0.50" in said
+
+
+def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:
+    cat_dir, _ = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        report = build_report(
+            EvalStore(cat), "agent-run", catalog=cat, config=_cfg(tmp_path), baseline=False
+        )
+    said = render_text(report)
+    assert "no baseline asked for" in said
+    carried = json.loads(render_json(report))
+    assert carried["scorecard"]["baseline"] is None
+    assert all(one["arm_id"] != "human" for one in carried["scorecard"]["suites"][0]["cells"])
+
+
+def test_the_default_baseline_is_the_newest_of_the_same_task_set(tmp_path: Path) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        from assay.eval.baseline import record_baseline
+        from assay.eval.tasks import select_tasks
+
+        entries = read_results_text(
+            json.dumps({"results": [{"task_id": "github:acme/repo:301", "passed": False}]})
+        )
+        second = record_baseline(
+            EvalStore(cat),
+            cat,
+            _cfg(tmp_path),
+            select_tasks(cat, _cfg(tmp_path)),
+            entries,
+            label="another person",
+        )
+        report = build_report(EvalStore(cat), "agent-run", catalog=cat, config=_cfg(tmp_path))
+    carried = json.loads(render_json(report))
+    assert carried["scorecard"]["baseline"] == second
+    _ = baseline
+
+
+def test_a_run_that_is_a_baseline_prints_its_own_column_and_no_comparison(
+    tmp_path: Path,
+) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        report = build_report(EvalStore(cat), baseline, catalog=cat, config=_cfg(tmp_path))
+    said = render_text(report)
+    assert "human: pass" in said
+    assert "vs human" not in said
+    carried = json.loads(render_json(report))
+    assert all(one["paired"] == [] for one in carried["scorecard"]["suites"])
+
+
+def test_the_report_command_hands_run_report_the_baseline_wish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from assay.eval import run as eval_run
+
+    seen: dict[str, object] = {}
+
+    def fake_run_report(
+        config: EvalConfig, run_id: str, *, as_json: bool = False, baseline: object = None
+    ) -> int:
+        seen["run_id"] = run_id
+        seen["baseline"] = baseline
+        seen["as_json"] = as_json
+        return 0
+
+    monkeypatch.setattr(eval_run, "run_report", fake_run_report)
+    config = tmp_path / "assay-eval.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "catalog": "file:///tmp/assay-report-flag-cat",
+                "workdir": "/tmp/assay-report-flag-work",
+                "epochs": 1,
+                "budget": {"max_trials": 20, "max_wall_hours": 1},
+                "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+                "arms": [{"id": "arm-a", "harness": "fake", "model": "m1"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        cli.main(["eval", "report", "run-1", "--config", str(config), "--baseline", "the-baseline"])
+        == 0
+    )
+    assert seen == {"run_id": "run-1", "baseline": "the-baseline", "as_json": False}, seen
+    seen.clear()
+    assert cli.main(["eval", "report", "run-1", "--config", str(config), "--no-baseline"]) == 0
+    assert seen == {"run_id": "run-1", "baseline": False, "as_json": False}, seen
+    seen.clear()
+    assert cli.main(["eval", "report", "run-1", "--config", str(config)]) == 0
+    assert seen == {"run_id": "run-1", "baseline": None, "as_json": False}, seen
