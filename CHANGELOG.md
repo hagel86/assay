@@ -58,6 +58,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out by path, and by nothing else: the agent's changes under a path the command changed are
   not in the patch, so a setup command is to change no path the agent has work under. The
   `setup` block stands in the config's canonical form, so every config's hash moves.
+- A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
+  a hash of each setup command with its time, by source, over the sources the run's tasks are
+  from, or `none` where no task of the run is from a source the config names a command for
+  (migration 0017). `assay eval compare` ranks two arms together only where their runs' setup
+  is the same: a pair whose runs differ is reported as unmatched, naming setup with what each
+  run holds, as it names a differing task-set or prompt hash. A run that recorded no setup
+  pairs with one that recorded none, since it too ran with no setup command, and with no
+  other. A resume keeps what the run stored, and a run recorded before the column existed
+  reads unrecorded, with none invented for it. `assay eval report` says the setup a run
+  recorded or that none is recorded, and for each arm how long its setup commands took
+  together and over how many trials, and the paths they left out of the patch. Runs made
+  before a setup command existed were run with the agent unable to run the repository's own
+  tests, and are not comparable with runs that name a setup command.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no

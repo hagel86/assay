@@ -321,10 +321,10 @@ that reports no count is a crash. `adapter: cli` with `usage: anthropic_json` re
 that `--output-format json` prints, and keeps no transcript.
 Each arm of a comparison is named `RUN_ID:ARM_ID`, and the two need not be of one run: a
 rerun of one arm stands against an arm of the run it was repeated from, and is ranked with it
-when the two runs selected the same tasks and used the same prompt template. A pair whose
-runs differ is reported as unmatched, naming each field that differs with what each run
-holds, and no statistic is taken of it. An id that names no run or no arm, or is written some
-other way than `RUN:ARM`, is refused with the runs and the arms there are.
+when the two runs selected the same tasks, used the same prompt template and ran the same
+setup. A pair whose runs differ is reported as unmatched, naming each field that differs with
+what each run holds, and no statistic is taken of it. An id that names no run or no arm, or is
+written some other way than `RUN:ARM`, is refused with the runs and the arms there are.
 
 `assay eval report` gives an arm two intervals over its tasks. The Wilson one stands only where
 every task of it scores 0 or 1, since Wilson counts passes out of tasks that are each one yes or
@@ -350,7 +350,8 @@ creates or changes stays out of the patch, so the patch is the agent's alone. A 
 fails or times out ends the trial as an infra error (`setup_failed`) and the agent never runs.
 The agent's own edits under a path the command changed are left out too, so keep the command
 off the paths the agent has work under. A source with no command runs its trials as it always
-did ([docs/SPEC.md](docs/SPEC.md), section 4.10).
+did ([docs/SPEC.md](docs/SPEC.md), section 4.10). A run records a hash of the setup its
+trials ran, and `assay eval compare` does not rank arms of two runs whose setup differs.
 
 Trials run `max_parallel` at once. A number written in the config is that number, any integer
 of 1 or more, and the parser clamps nothing. Left out, a run takes one trial for every
