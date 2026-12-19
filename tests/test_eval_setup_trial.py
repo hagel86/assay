@@ -8,6 +8,7 @@ no command, the trial is as it always was."""
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -156,12 +157,17 @@ def _trial(
     command: Sequence[str] | None = _INSTALL,
     credential: str | None = None,
     behind: bool = True,
+    in_the_base: Sequence[tuple[str, str]] = (),
 ) -> Iterator[tuple[TreeCache, EvalTask, EvalConfig, EvalStore, FileCatalog, EvalTrial]]:
     """A trial of the first arm over the task, ready to be run: the trees, the task, the
     config, the store, its open catalog and the trial's row. The base tree holds a lock
-    file."""
+    file, and each file ``in_the_base`` names, with its text."""
     trees, task = _make_repo_and_task(tmp_path)
     (trees.base_tree(task) / "lock.json").write_text(_LOCKED, encoding="utf-8")
+    for held, text in in_the_base:
+        there = trees.base_tree(task) / held
+        there.parent.mkdir(parents=True, exist_ok=True)
+        there.write_text(text, encoding="utf-8")
     cfg = _config(tmp_path, command, credential, behind)
     with FileCatalog(tmp_path / "cat") as cat:
         store, trial = _setup_trial(cat)
@@ -198,6 +204,7 @@ def _run(
     attempts: int | None = None,
     credential: str | None = None,
     behind: bool = True,
+    in_the_base: Sequence[tuple[str, str]] = (),
 ) -> _Ran:
     """One trial of the first arm over the task, under the sandbox whose script is ``steps``
     where no ``sandbox`` is given: the setup command's step first where a command is named,
@@ -207,7 +214,14 @@ def _run(
     is given. A credential the config names is ``credential``'s, behind the arm where
     ``behind`` says so.
     """
-    with _trial(tmp_path, command, credential, behind) as (trees, task, cfg, store, cat, trial):
+    with _trial(tmp_path, command, credential, behind, in_the_base) as (
+        trees,
+        task,
+        cfg,
+        store,
+        cat,
+        trial,
+    ):
         sandbox = sandbox if sandbox is not None else FakeSetupBackend(script=list(steps))
         adapter = adapter if adapter is not None else FakeAdapter(script=[_step_ok()])
         what: dict[str, Any] = {} if defaults else {"keep_workdirs": keep, "secrets": secrets}
@@ -602,13 +616,104 @@ def test_a_command_whose_tree_cannot_be_brought_back_is_said_to_have_run_and_its
 
     assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
     assert ran.log == (
-        "assay: the setup command ended, but its tree could not be brought back: the tree the"
-        " sandbox handed back is not unpacked: './.venv/bin/python' is a link"
-        " after 12.50s\nmade a virtual environment\n"
+        "assay: the setup command ended after 12.50s\nmade a virtual environment\n"
+        "assay: its tree could not be brought back: the tree the sandbox handed back is not"
+        " unpacked: './.venv/bin/python' is a link\n"
     )
     assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 12.5, ()),)
     assert _asked(ran.sandbox) == ["create", "setup", "destroy"]
     assert ran.adapter.calls == []
+
+
+def test_a_command_that_failed_and_whose_tree_cannot_be_brought_back_says_both_scrubbed(
+    tmp_path: Path,
+) -> None:
+    # How the command ended is said as of any command that did not end well, and of the tree
+    # after it. What the command said and what the sandbox said of the tree are scrubbed.
+    canary = "sk-ant-api03-CanarySecret99887766"
+    failing = FakeExecStep(ExecResult(1, False, f"token {canary}\n", "", False, 3.0))
+    sandbox = _LosingTree(
+        script=[failing, _agent()],
+        said=f"the tree the sandbox handed back is not unpacked: './{canary}' is a link",
+    )
+
+    ran = _run(tmp_path, steps=(), sandbox=sandbox, secrets=(canary,))
+
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+    assert ran.log == (
+        "assay: the setup command exited 1 after 3.00s\ntoken ***\n"
+        "assay: its tree could not be brought back: the tree the sandbox handed back is not"
+        " unpacked: './***' is a link\n"
+    )
+    assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 3.0, ()),)
+    assert ran.adapter.calls == []
+
+
+def test_a_command_that_ran_and_left_a_tree_that_cannot_be_read_is_said_to_have_run(
+    tmp_path: Path,
+) -> None:
+    # Eight minutes of work, and then a tree the sandbox cannot read to say what it changed:
+    # the trial ends as a setup failure that says the command ran, for how long and what it
+    # said, and the agent never runs on a tree that is not there.
+    def blinds(work: Path) -> None:
+        os.chmod(work, 0o000)
+
+    blinding = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), blinds)
+
+    ran = _run(tmp_path, steps=[blinding, _agent()], keep=True)
+
+    attempt = ran.work / "trials" / ran.outcome.trial.trial_id / "attempt-0" / "work"
+    os.chmod(attempt, 0o700)
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+    assert ran.log == (
+        "assay: the setup command ended after 480.00s\ninstalled\n"
+        "assay: its tree could not be brought back: the tree the command left cannot be read:"
+        " cannot read the work tree\n"
+    )
+    assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 480.0, ()),)
+    assert _asked(ran.sandbox) == ["create", "setup", "destroy"]
+    assert ran.adapter.calls == []
+
+
+def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outcome(
+    tmp_path: Path,
+) -> None:
+    # The base holds tests/generated/data.json, which the command writes over. The agent
+    # removes tests and puts a file where it stood: the base cannot be put back under a file,
+    # so that path is passed over and the tree is graded as the agent left it — as it is where
+    # no command ran — while the rest of what the command changed is put back.
+    def writes_over(work: Path) -> None:
+        _installs(work)
+        (work / "tests" / "generated" / "data.json").write_text("generated\n", encoding="utf-8")
+
+    def puts_a_file_where_the_tests_stood(work: Path) -> None:
+        shutil.rmtree(work / "tests")
+        (work / "tests").write_text("not a directory\n", encoding="utf-8")
+        _fixes(work)
+
+    agent = FakeExecStep(
+        ExecResult(0, False, "done\n", "", False, 0.2), puts_a_file_where_the_tests_stood
+    )
+    held = (("tests/generated/data.json", "before\n"),)
+    plain = _run(tmp_path / "plain", command=None, steps=[agent], in_the_base=held)
+    command = FakeExecStep(ExecResult(0, False, "", "", False, 0.5), writes_over)
+    ran = _run(tmp_path, steps=[command, agent], in_the_base=held)
+
+    assert (plain.outcome.outcome, plain.outcome.score) == (Outcome.PASSED, 1)
+    assert (ran.outcome.outcome, ran.outcome.score) == (Outcome.PASSED, 1)
+    assert ran.patch is not None and plain.patch is not None
+    assert "+not a directory" in ran.patch and "-def test_p2p():" in ran.patch
+    assert "+    return a + b" in ran.patch
+    for name in ("deps", "pyproject.toml", "lock.json", "generated", "before"):
+        assert name not in ran.patch
+    assert ran.records == (
+        SetupRecord(
+            ran.outcome.trial.trial_id,
+            0.5,
+            ("deps", "lock.json", "pyproject.toml", "tests/generated/data.json"),
+        ),
+    )
+    assert _asked(ran.sandbox) == _WITH_SETUP
 
 
 def test_the_time_of_a_command_that_could_not_run_is_kept_as_none(tmp_path: Path) -> None:
@@ -638,9 +743,17 @@ class _Asked(FakeSetupBackend):
         return super().prepare(spec, argv, timeout=timeout, max_output_bytes=max_output_bytes)
 
 
+_UNPACKED = "the tree the sandbox handed back is not unpacked: './.venv/bin/python' is a link"
+
+
 class _LosingTree(FakeSetupBackend):
     """The fake backend as the OpenShell one is where the tree a command leaves cannot be
-    brought back: the command runs and ends, and the tree is refused on its way out."""
+    brought back: the command runs and ends, and the tree is refused on its way out, with
+    ``said`` of it."""
+
+    def __init__(self, script: Sequence[FakeExecStep], said: str = _UNPACKED) -> None:
+        super().__init__(script=list(script))
+        self.said = said
 
     def prepare(
         self,
@@ -655,10 +768,7 @@ class _LosingTree(FakeSetupBackend):
             result, _ = self.setup(handle, argv, timeout=timeout, max_output_bytes=max_output_bytes)
         finally:
             self.destroy(handle)
-        raise TreeNotBroughtBack(
-            "the tree the sandbox handed back is not unpacked: './.venv/bin/python' is a link",
-            result,
-        )
+        raise TreeNotBroughtBack(self.said, result)
 
 
 def test_where_the_source_names_no_command_nothing_is_kept_of_a_setup(tmp_path: Path) -> None:

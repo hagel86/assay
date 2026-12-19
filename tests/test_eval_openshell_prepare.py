@@ -290,6 +290,25 @@ def test_a_tree_that_cannot_be_listed_is_the_sandbox_s_own_failure_and_the_sandb
     assert cli.sandboxes == {}
 
 
+def test_where_the_listing_after_the_command_cannot_be_read_the_command_is_said_to_have_run(
+    tmp_path: Path,
+) -> None:
+    # The command ran and ended well; the tree it left cannot be listed to say what it
+    # changed. How the command ended goes back with the refusal, for the trial keeps the
+    # command's time; and the sandbox is gone.
+    cli = _Double([_BEFORE, CliResult(1, b"", b"find: cannot read ./x", False)])
+
+    with pytest.raises(SandboxError, match="cannot list the work tree") as refused:
+        _backend(cli).prepare(
+            _loaded(_tree(tmp_path / "w")), ["make"], timeout=_TIMEOUT, max_output_bytes=4096
+        )
+
+    assert isinstance(refused.value, TreeNotBroughtBack)
+    assert (refused.value.result.exit_code, refused.value.result.timed_out) == (0, False)
+    assert _said(cli)[-1] == "delete"
+    assert cli.sandboxes == {}
+
+
 def _archive_with_link() -> bytes:
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
