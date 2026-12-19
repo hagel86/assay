@@ -464,6 +464,12 @@ _LATE = "names {{{named}}}, which a sandbox gives after the trial's inputs are w
             "credential",
             id="a-spec-of-its-own-after-it",
         ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{workdir:{credential}}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            "credential",
+            id="in-the-spec-of-another",
+        ),
     ],
 )
 def test_a_server_s_or_a_hook_s_text_names_no_placeholder_a_sandbox_gives(
@@ -591,6 +597,9 @@ def test_a_credential_is_refused_and_the_names_after_it_are_read(held: str) -> N
             "https://github%5fpat%5f0123456789abcdefghij@mcp.example.com/mcp", id="another"
         ),
         pytest.param("https://mcp.example.com/mcp?ghp_0123456789abcdefghij", id="a-bare-query"),
+        pytest.param(
+            "https://mcp.example.com/mcp?a=1&ghp_0123456789abcdefghij&v=2", id="bare-in-the-query"
+        ),
         pytest.param(
             "https://mcp.example.com/mcp?token=ghp%5f0123456789abcdefghij", id="a-query-s-value"
         ),
