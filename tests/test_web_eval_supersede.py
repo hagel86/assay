@@ -207,8 +207,8 @@ def test_two_superseded_runs_of_one_cohort_are_said_in_the_plural_and_the_link(
     assert "facet=model" in page and "fixed=fake" in page
     cohort = quote_plus(f"{HASH}:{HASH}")
     assert (
-        f'href="/eval/trends?cohort={cohort}&facet=model&fixed=fake&superseded=1">'
-        "Draw superseded runs</a>"
+        f'href="/eval/trends?cohort={cohort}&amp;facet=model&amp;fixed=fake'
+        '&amp;superseded=1">Draw superseded runs</a>'
     ) in page
 
 
