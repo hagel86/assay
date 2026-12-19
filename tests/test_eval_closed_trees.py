@@ -337,3 +337,15 @@ def test_a_link_to_a_directory_outside_is_not_followed(tmp_path: Path) -> None:
     finally:
         os.chmod(work / "gen", 0o700)
         os.chmod(work, 0o700)
+
+
+def test_the_copy_of_the_base_tree_holds_its_links_as_links(tmp_path: Path) -> None:
+    trees, task = _make_repo_and_task(tmp_path)
+    (trees.base_tree(task) / "link").symlink_to("app.py")
+
+    dest = tmp_path / "work" / "copy"
+    trees.copy_for_trial(task, dest)
+
+    assert (dest / "link").is_symlink()
+    assert os.readlink(dest / "link") == "app.py"
+    assert (dest / "app.py").is_file()
