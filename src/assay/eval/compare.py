@@ -484,18 +484,26 @@ def _render_pair(cmp: Comparison, *, family: int | None) -> list[str]:
     if cmp.unmatched_reason is not None:
         reason = cmp.unmatched_reason
         # The two ran the same tasks under the same prompts where neither is named: what
-        # differs is the setup alone.
-        same_work = (
-            "task-set hashes differ" not in reason and "prompt-template hashes differ" not in reason
-        )
-        return [
-            head,
-            f"  verdict: {UNMATCHED} ({reason})",
-            "  The two arms ran under different setups, so they are not ranked."
-            if same_work
-            else "  The two arms did not run the same tasks under the same prompts,"
-            " so they are not ranked.",
-        ]
+        # differs is the setup alone. Where a run of them ran a command nobody recorded,
+        # whether the two ran under one setup is not known, and that is said in its place.
+        #
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside this function is as it was.
+        from assay.eval.setup import UNRECORDED_SETUP
+
+        if "task-set hashes differ" in reason or "prompt-template hashes differ" in reason:
+            said = (
+                "  The two arms did not run the same tasks under the same prompts,"
+                " so they are not ranked."
+            )
+        elif UNRECORDED_SETUP in reason:
+            said = (
+                "  The two arms did not run under setups known to be the same,"
+                " so they are not ranked."
+            )
+        else:
+            said = "  The two arms ran under different setups, so they are not ranked."
+        return [head, f"  verdict: {UNMATCHED} ({reason})", said]
     assert (
         cmp.delta is not None
         and cmp.ci is not None
