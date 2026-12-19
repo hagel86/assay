@@ -586,6 +586,7 @@ assay.web.eval_pages.x__trial_href__mutmut_5@7d85c7af: quote never escapes a let
 assay.web.eval_pages.x__trial_href__mutmut_10@f2abedde: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_href__mutmut_15@8be13296: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__run_row__mutmut_50@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_extra.x_runs_row__mutmut_24@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__run_path__mutmut_5@2f8d43cc: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__statement__mutmut_15@c8ae4003: quote never escapes a letter, so a safe set of letters adds nothing to one holding the colon alone
 assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
