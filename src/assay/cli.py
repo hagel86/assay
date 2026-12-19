@@ -465,9 +465,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     eval_supersede.add_argument(
         "--reason", required=True, metavar="TEXT", help="why the run is set aside"
     )
-    eval_supersede.add_argument(
-        "--by", default=None, metavar="RUN_ID", help="the run that replaces it"
-    )
+    eval_supersede.add_argument("--by", metavar="RUN_ID", help="the run that replaces it")
     eval_supersede.add_argument("--json", dest="as_json", action="store_true")
     return parser, collect
 
