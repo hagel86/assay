@@ -277,6 +277,14 @@ def test_spaces_and_non_ascii_letters_are_not_quoted() -> None:
     assert result.test_patch == modified_block("tests/caf\u00e9 test.py")
 
 
+def test_a_quoted_path_keeps_its_spaces_literal_beside_a_control_character() -> None:
+    # A space is quoted by nothing: it stays verbatim inside the quotes even when the
+    # path's control character is what brought the quoting on.
+    result = split(make_file("src/a b\x01c.py"), make_file("tests/test_a.py"))
+
+    assert 'diff --git "a/src/a b\\001c.py" "b/src/a b\\001c.py"' in result.gold_patch
+
+
 GIT_ENV = {
     **os.environ,
     "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -404,6 +412,7 @@ MARKERS = [
     # test) or TestX... (a capital after Test), followed by `(`
     ("def test_x():", True),
     ("test_x();", True),
+    ("test_x(a", True),
     ("    def test_x():", True),
     ("func TestX(t *testing.T) {", True),
     ("void testLogin() {", True),
