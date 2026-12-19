@@ -279,7 +279,7 @@ class _V:
 
 def parse_eval_config(data: object) -> EvalConfig:
     v = _V()
-    root = v.mapping(data, "", _TOP_KEYS)
+    root = v.mapping(data, "", _TOP_KEYS | {"setup"})
     if root is None:
         raise ConfigError(["config: root document must be a mapping"])
 
@@ -301,6 +301,7 @@ def parse_eval_config(data: object) -> EvalConfig:
     grading = _parse_grading(v, root.get("grading"))
     stats = _parse_stats(v, root.get("stats"))
     replay = _parse_replay(v, root.get("replay"))
+    setup = _parse_setup(v, root.get("setup"))
     creds = _parse_credentials(v, root.get("credentials"), sandbox.backend)
     cred_names = {c.name for c in creds}
     gateway = _parse_gateway(v, root.get("gateway"), cred_names)
@@ -335,6 +336,7 @@ def parse_eval_config(data: object) -> EvalConfig:
         gateway=gateway,
         stats=stats,
         replay=replay,
+        setup=setup,
         harnesses=harnesses,
         arms=arms,
     )
@@ -678,6 +680,48 @@ def _parse_replay(v: _V, raw: object) -> ReplaySpec:
         store=v.choice(m.get("store", "all"), "replay.store", ("all", "failures", "none"), "all"),
         max_mb=v.int_min(m.get("max_mb", 20), "replay.max_mb", 1, 20),
     )
+
+
+def _parse_setup(v: _V, raw: object) -> tuple[Any, ...]:
+    """The setup block: each task source's command and the time it is given, by source id in
+    order of it. A block left out names none, and so does one left to its settings.
+
+    The command is a list of words, run as it is written: nothing in it is filled in. A word
+    that looks like a credential is refused, as a harness's command's are.
+
+    The types are imported here and not at the module's head: a line there has the mutation
+    gate mutate the whole of this file, and what it holds beside this function is as it was.
+    """
+    from assay.eval.types import SETUP_TIMEOUT, SourceSetup
+
+    if raw is None:
+        return ()
+    block = v.mapping(raw, "setup", frozenset({"sources"}))
+    if block is None:
+        return ()
+    sources = v.mapping(block.get("sources", {}), "setup.sources")
+    if sources is None:
+        return ()
+    out: list[SourceSetup] = []
+    for source_id, entry in sorted(sources.items()):
+        if not source_id.strip():
+            v.err("setup.sources", "a source is named by its id, and an empty name is none")
+        path = f"setup.sources.{source_id}"
+        said = v.mapping(entry, path, frozenset({"command", "timeout"}))
+        if said is None:
+            continue
+        command = v.str_list(said.get("command"), f"{path}.command", non_empty=True)
+        for at, word in enumerate(command):
+            if looks_like_credential(word):
+                v.err(f"{path}.command[{at}]", "value looks like a credential")
+        out.append(
+            SourceSetup(
+                source_id=source_id,
+                command=command,
+                timeout=v.dur(said.get("timeout", "10m"), f"{path}.timeout", SETUP_TIMEOUT),
+            )
+        )
+    return tuple(out)
 
 
 def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:

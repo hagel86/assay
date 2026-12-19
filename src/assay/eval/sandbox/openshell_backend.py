@@ -493,6 +493,42 @@ class OpenShellBackend:
             wall_seconds=wall,
         )
 
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """Run the setup command ``argv`` on ``spec``'s work tree before any sandbox of the
+        agent's is made. The sandbox is made from the spec's image, limits and work tree alone:
+        with no provider, so no credential variable is in it, and under a policy with no
+        network in it, which refuses every connection as a trial without egress is refused.
+        The tree is the sandbox's own: the tree it hands back stands on the host in place of
+        the one sent, and the agent's sandbox is made of it. The sandbox is gone when this
+        returns, whatever came of the command."""
+        # Imported in the method and not at the module's head: a change there has the mutation
+        # gate judge the whole of this file, and what it holds beside this is as it was.
+        from assay.eval.sandbox.setup import TreeNotBroughtBack, bare_spec
+
+        bare = bare_spec(spec)
+        box = self.create(bare)
+        try:
+            result, moved = self.setup(
+                box, argv, timeout=timeout, max_output_bytes=max_output_bytes
+            )
+            try:
+                self._land(self._tree_of(self._standing(box)), spec.work_tree)
+            except SandboxError as error:
+                # The command ended, and the tree it left is refused on its way out: a link in
+                # it, or more than may be taken back. How the command ended goes with the
+                # refusal, for the trial keeps it as it keeps a command that did not end well.
+                raise TreeNotBroughtBack(str(error), result) from None
+        finally:
+            self.destroy(box)
+        return result, moved
+
     def setup(
         self,
         handle: SandboxHandle,
@@ -505,21 +541,37 @@ class OpenShellBackend:
         agent's is run. Said: how the run ended — the trial reads it — and the outermost paths
         the command created, changed or removed under the work tree. The tree is the sandbox's
         own, so it is listed before the command runs and once it has ended, and what the two
-        listings disagree on is what it changed. The command runs as the agent's does: in the
-        sandbox's own policy, which refuses it the network it refuses the agent, and with the
-        sandbox's credential variable present. What the policy refuses it is logged as the
-        agent's refusals are, and no trial tells one from the other: none runs a setup command.
+        listings disagree on is what it changed. The command runs as the agent's does, in the
+        work tree, and in no sandbox that has a provider or a network policy: there it could
+        reach the credential's host, with the sandbox's credential variable in its environment.
+        `prepare` makes such a sandbox for it; on any other this refuses and nothing runs.
         """
         # Imported in the methods and not at the module's head: a change there has the mutation
         # gate judge the whole of this file, and what it holds beside these is as it was.
         from assay.eval.sandbox.changes import changed, roots
+        from assay.eval.sandbox.setup import TreeNotBroughtBack
 
         box = self._standing(handle)
+        if box.spec.credentials:
+            # A credential is carried on this backend by a provider, and a sandbox with a
+            # provider is made under a policy with the credential's host in it. In such a one
+            # the command could reach that host, with the sandbox's credential variable in its
+            # environment. It runs in none: `prepare` makes the sandbox it runs in.
+            raise SandboxError(
+                "a setup command runs in a sandbox with no provider and no network policy: this"
+                " one has a provider"
+            )
         before = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
         result = self.exec(
             handle, argv, stdin=None, timeout=timeout, max_output_bytes=max_output_bytes
         )
-        after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        try:
+            after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        except SandboxError as error:
+            # The command ended, and the tree it left cannot be listed to say what it changed.
+            # How it ended goes back with the refusal, for the trial keeps the command's time
+            # and what it said.
+            raise TreeNotBroughtBack(str(error), result) from None
         return result, roots(changed(before, after))
 
     def _what_was_said(

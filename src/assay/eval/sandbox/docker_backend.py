@@ -555,6 +555,30 @@ class DockerBackend:
             session=session,
         )
 
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        """Run the setup command ``argv`` on ``spec``'s work tree before any sandbox of the
+        agent's is made: in a sandbox made from the spec's image, limits and work tree alone,
+        on no network and with no gateway, as ``setup`` runs one. The tree is the host's, so
+        what the command left in it is there for the agent's sandbox. Gone when this returns,
+        whatever came of the command."""
+        # Imported in the method and not at the module's head: a change there has the mutation
+        # gate judge the whole of this file, and what it holds beside this is as it was.
+        from assay.eval.sandbox.setup import bare_spec
+
+        bare = bare_spec(spec)
+        handle = self.create(bare)
+        try:
+            return self.setup(handle, argv, timeout=timeout, max_output_bytes=max_output_bytes)
+        finally:
+            self.destroy(handle)
+
     def setup(
         self,
         handle: SandboxHandle,
@@ -581,7 +605,16 @@ class DockerBackend:
             max_output_bytes=max_output_bytes,
             offline=True,
         )
-        return result, roots(changed(before, describe(work)))
+        try:
+            after = describe(work)
+        except SandboxError as error:
+            # The command ended, and the tree it left cannot be read to say what it changed.
+            # How it ended goes back with the refusal, for the trial keeps the command's time
+            # and what it said. Imported in the method, as `changes` is.
+            from assay.eval.sandbox.setup import TreeNotBroughtBack
+
+            raise TreeNotBroughtBack(str(error), result) from None
+        return result, roots(changed(before, after))
 
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""

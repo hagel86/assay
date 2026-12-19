@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import MISSING, Field, dataclass, field, fields, is_dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -144,6 +144,20 @@ class ReplaySpec:
     max_mb: int = 20
 
 
+# How long a setup command has where its source names no time for it.
+SETUP_TIMEOUT = timedelta(minutes=10)
+
+
+@dataclass(frozen=True)
+class SourceSetup:
+    """A task source's setup command, run in a trial's work tree before the agent's command.
+    ``source_id`` is the source's id as the catalog names it, so that repositories differ."""
+
+    source_id: str
+    command: tuple[str, ...]
+    timeout: timedelta = SETUP_TIMEOUT
+
+
 @dataclass(frozen=True)
 class HarnessSpec:
     name: str
@@ -189,6 +203,9 @@ class EvalConfig:
     gateway: GatewayConfig = GatewayConfig()
     stats: StatsSpec = StatsSpec()
     replay: ReplaySpec = ReplaySpec()
+    # In the canonical form only where it names a command: a config that names none hashes as
+    # it did before the block existed.
+    setup: tuple[SourceSetup, ...] = field(default=(), metadata={"where_set": True})
     # Where the config was read from, where it was read from a file, as the path was given. It
     # is no part of what the config says: it takes part in neither equality nor the canonical
     # form, so neither in a config's hash nor in what a run stores of it.
@@ -215,6 +232,14 @@ class EvalConfig:
                 return arm
         raise KeyError(arm_id)
 
+    def setup_for(self, source_id: str) -> SourceSetup | None:
+        """The setup command the config names for the tasks of source ``source_id``, or None
+        where it names none: their trials run as they always did."""
+        for setup in self.setup:
+            if setup.source_id == source_id:
+                return setup
+        return None
+
 
 def canonical_json(value: Any) -> str:
     return json.dumps(_plain(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
@@ -231,8 +256,22 @@ def _plain(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(k): _plain(v) for k, v in sorted(value.items())}
     if is_dataclass(value):
-        return {f.name: _plain(getattr(value, f.name)) for f in fields(value) if f.compare}
+        return {
+            f.name: _plain(getattr(value, f.name))
+            for f in fields(value)
+            if f.compare and _in_the_form(f, getattr(value, f.name))
+        }
     raise TypeError(f"cannot serialize {type(value).__name__}")
+
+
+def _in_the_form(one: Field[Any], held: object) -> bool:
+    """Whether a field's value stands in the canonical form. Every field's does but one that
+    is in it only where it is set (``metadata["where_set"]``) and is left at its default,
+    given or made anew."""
+    if not one.metadata.get("where_set"):
+        return True
+    was = one.default_factory() if one.default_factory is not MISSING else one.default
+    return held != was
 
 
 def _sha256_json(payload: Any) -> str:

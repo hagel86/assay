@@ -448,6 +448,20 @@ def run_eval(
             if refusal is not None:
                 return not_started(refusal)
 
+        # Imported here and not at the module's head: a line there has the mutation gate mutate
+        # the whole of this file, and what it holds beside this function is as it was.
+        from assay.eval import setup as trial_setup
+
+        trial_setup.note_unused(config, selection.tasks)
+        if config.setup:
+            refusal = trial_setup.unsupported(active_sandbox)
+            if refusal is not None:
+                return not_started(refusal)
+            run_trial, keep_trial = trial_setup.execute_trial, trial_setup.record_trial
+        else:
+            # A config that names no setup command runs each trial as it always did.
+            run_trial, keep_trial = execute_trial, record_trial
+
         if resume is not None:
             assert existing_run is not None
             done_now = sum(1 for r in existing_trials if r.status == "done")
@@ -643,7 +657,7 @@ def run_eval(
                     arm = arm_map[trial.arm_id]
                     task = task_map[trial.task_id]
                     try:
-                        execution = execute_trial(
+                        execution = run_trial(
                             trial,
                             task,
                             arm,
@@ -663,7 +677,7 @@ def run_eval(
                             error_code="worker_error",
                             agent_log=scrub(str(exc), secrets),
                         )
-                    record_trial(store, cat, execution, replay=config.replay)
+                    keep_trial(store, cat, execution, replay=config.replay)
                 except KeyboardInterrupt:
                     _put_back(store, run_id)
                     return by_user()
@@ -712,7 +726,7 @@ def run_eval(
                             arm = arm_map[trial.arm_id]
                             task = task_map[trial.task_id]
                             fut = pool.submit(
-                                execute_trial,
+                                run_trial,
                                 trial,
                                 task,
                                 arm,
@@ -749,7 +763,7 @@ def run_eval(
                                     agent_log=scrub(str(exc), secrets),
                                 )
                             del in_flight[fut]
-                            record_trial(store, cat, execution, replay=config.replay)
+                            keep_trial(store, cat, execution, replay=config.replay)
                             guard.record(execution)
                             if stopped_for is None:
                                 stopped_for = _stops_run(execution) or guard.may_start()
