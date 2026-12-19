@@ -40,6 +40,14 @@ def unsupported(adapters: Mapping[str, HarnessAdapter], arms: Sequence[ArmSpec])
         adapter = adapters.get(arm.harness)
         if adapter is None:
             continue
+        # A harness that names the words for an adapter that reads none is a configuration
+        # the run would keep silent about: the servers would never reach the command. Said
+        # before any trial, naming the harness and the adapter's kind.
+        if adapter.spec.mcp_args and not adapter.reads_mcp_args:
+            return (
+                f"arm {arm.id}: the {adapter.kind} adapter does not read mcp_args"
+                f" (harness {arm.harness})"
+            )
         if arm.tools.named:
             refused = adapter.refused_tools(arm.tools)
             if refused is not None:

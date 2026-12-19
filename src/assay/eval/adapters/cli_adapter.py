@@ -100,6 +100,10 @@ class CliAdapter(HarnessAdapter):
 
     kind: ClassVar[str] = "cli"
 
+    # The servers' file is this adapter's to name by the harness's words: it reads them, and
+    # so does every adapter built on it that does not say otherwise.
+    reads_mcp_args: ClassVar[bool] = True
+
     def invocation(self, ctx: TrialContext) -> Invocation:
         prompt_file = f"{ctx.input_dir.rstrip('/')}/prompt.txt"
         values = {
