@@ -164,6 +164,11 @@ def test_a_record_s_inline_tests_name_each_path_once(task_record: TaskRecord) ->
         replace(task_record, inline_tests=("src/a.py", "src/a.py"))
 
 
+def test_a_record_s_inline_tests_hold_no_path_that_is_blank(task_record: TaskRecord) -> None:
+    with pytest.raises(ValueError, match=r"TaskRecord.inline_tests.*hold no path that is blank"):
+        replace(task_record, inline_tests=("src/a.py", "  "))
+
+
 def test_admission_status_values_match_the_spec() -> None:
     assert {status.value for status in AdmissionStatus} == set(SPEC_STATUSES)
 
