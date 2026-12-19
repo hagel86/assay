@@ -151,16 +151,19 @@ def test_resources_become_a_runner_s_limits(
 
 
 class _Limiting(FakeTestRunner):
-    """A runner that can be given limits, as the Docker one can: it notes each, and answers
-    its script either way."""
+    """A runner that can be given limits, as the Docker one can: asked for them, it notes them
+    and answers with a runner of its own, of the same script, which keeps its own runs. It
+    makes none itself from then on, as a test can tell the one from the other."""
 
     def __init__(self, script: Sequence[tuple[int, str] | Exception]) -> None:
         super().__init__(script)
         self.limited_to: list[DockerLimits] = []
+        self.under: FakeTestRunner | None = None
 
-    def limited(self, limits: DockerLimits) -> _Limiting:
+    def limited(self, limits: DockerLimits) -> FakeTestRunner:
         self.limited_to.append(limits)
-        return self
+        self.under = FakeTestRunner(self.script)
+        return self.under
 
 
 def _with(resources: Resources) -> EffectiveSourceConfig:
@@ -201,11 +204,13 @@ def test_the_source_s_resources_are_given_to_the_runner_that_runs_its_tests(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
     # A source names four processors and 16 GiB: the runner that validates its candidates is
-    # asked once for those limits, and it is that runner, under them, that makes every run.
+    # asked once for those limits, and it is the runner it answered with, under them, that
+    # makes every run; the one asked makes none.
     runner = _limited(tmp_path, catalog, history, _with(Resources("4", "16Gi")))
 
     assert runner.limited_to == [DockerLimits(cpus=4.0, memory_mb=16384)]
-    assert runner.calls, "no test was run"
+    assert runner.under is not None and runner.under.calls
+    assert runner.calls == []
 
 
 def test_a_source_that_names_no_resources_gives_its_runner_none(
@@ -213,8 +218,9 @@ def test_a_source_that_names_no_resources_gives_its_runner_none(
 ) -> None:
     runner = _limited(tmp_path, catalog, history, _with(Resources()))
 
+    # Asked for none, it is the runner itself that makes every run.
     assert runner.limited_to == []
-    assert runner.calls
+    assert runner.under is None and runner.calls
 
 
 def test_a_source_that_names_resources_needs_a_runner_that_can_be_given_limits(
@@ -249,7 +255,8 @@ def test_a_runner_given_limits_for_a_source_is_another_and_the_one_it_came_from_
     bare = with_limits(_Limiting([]), _with(Resources()).source)
 
     assert first.limited_to == [DockerLimits(cpus=4.0, memory_mb=16384)]
-    assert given is first
+    assert given is not first
+    assert given is first.under
     assert bare.limited_to == []
 
 

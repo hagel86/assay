@@ -1,10 +1,11 @@
 """A sandbox backend that can run a setup command for a trial.
 
-``SandboxBackend`` is the six operations every backend offers a trial. ``SetupSandbox`` adds two
-that the Docker backend and the OpenShell backend both offer: ``setup``, a command run in the
-trial's sandbox before the agent's and answered with how it ended and with what it changed in
-the work tree, and a ``copy_out`` that leaves the paths it is given out of the copy. No trial
-runs a setup command: the eval config names none.
+``SandboxBackend`` is the six operations every backend offers a trial. ``SetupSandbox`` adds
+three that the Docker backend and the OpenShell backend both offer: ``setup``, a command run in
+the trial's sandbox before the agent's and answered with how it ended and with what it changed
+in the work tree; ``prepare``, which makes a sandbox of its own for such a command and takes it
+away again; and a ``copy_out`` that leaves the paths it is given out of the copy. A trial runs
+a setup command where the eval config names one for its task's source (`assay.eval.setup`).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from assay.eval.sandbox.base import (
     CredentialBinding,
     ExecResult,
     SandboxBackend,
+    SandboxError,
     SandboxHandle,
     SandboxLimits,
     SandboxSpec,
@@ -51,6 +53,15 @@ def bare_spec(spec: SandboxSpec) -> SandboxSpec:
     """:func:`setup_spec` for ``spec``: its image, limits and work tree, and of its credentials
     the variables' names alone."""
     return setup_spec(spec.name, spec.image, spec.work_tree, spec.limits, spec.credentials)
+
+
+class TreeNotBroughtBack(SandboxError):
+    """A setup command ran, and the tree it left in its sandbox could not be brought back to
+    the host. The sandbox's refusal is the message; ``result`` is how the command ended."""
+
+    def __init__(self, said: str, result: ExecResult) -> None:
+        super().__init__(said)
+        self.result = result
 
 
 @runtime_checkable
