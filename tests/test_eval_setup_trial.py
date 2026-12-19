@@ -291,8 +291,18 @@ def test_the_sandbox_the_command_runs_in_is_given_the_credential_s_variable_empt
 ) -> None:
     # The agent's sandbox carries the arm's credential. The command's carries none, and the
     # credential's variable is in it empty, over anything the image bakes in under its name.
-    ran = _run(tmp_path, steps=[_ran(), _agent()], credential="AGENT_API_KEY")
+    sandbox = _Asked(script=[_ran(), _agent()])
 
+    ran = _run(tmp_path, steps=(), sandbox=sandbox, credential="AGENT_API_KEY")
+
+    # What `prepare` is asked of: each credential with its host, as a trial's sandbox is given
+    # it, and nothing of the trial's environment, inputs or bundle.
+    (asked,) = sandbox.asked_of
+    assert [(one.name, one.env_var, one.hosts) for one in asked.credentials] == [
+        ("sub", "AGENT_API_KEY", ("api.example.com",))
+    ]
+    assert [(rule.host, rule.port) for rule in asked.egress] == [("api.example.com", 443)]
+    assert (asked.env, asked.input_files, asked.bundle) == ({}, {}, None)
     bare, agent = ran.sandbox.specs[:2]
     assert (bare.credentials, bare.egress, bare.env) == ((), (), {"AGENT_API_KEY": ""})
     assert [one.env_var for one in agent.credentials] == ["AGENT_API_KEY"]
@@ -439,12 +449,14 @@ def test_a_command_that_writes_a_test_file_sets_no_flag_and_no_test_of_its_is_in
 def test_a_link_the_agent_leaves_above_a_path_the_command_changed_is_invalid_as_it_always_was(
     tmp_path: Path,
 ) -> None:
-    # The command makes a directory of generated files; the agent puts a link where the
-    # directory above it stood. A trial is invalid for a link in its tree, and with a setup
-    # command it is the same trial: invalid for the link, with the command run once, and not an
-    # infra error run again.
+    # The command makes a directory of generated files and a dependency tree; the agent puts a
+    # link where the directory above the generated one stood. A trial is invalid for a link in
+    # its tree, and with a setup command it is the same trial: invalid for the link, with the
+    # command run once, and not an infra error run again.
 
     def generates(work: Path) -> None:
+        (work / "deps" / "pkg").mkdir(parents=True)
+        (work / "deps" / "pkg" / "index.js").write_text("module\n", encoding="utf-8")
         (work / "tests" / "generated").mkdir()
         (work / "tests" / "generated" / "data.json").write_text("{}\n", encoding="utf-8")
 
@@ -462,6 +474,9 @@ def test_a_link_the_agent_leaves_above_a_path_the_command_changed_is_invalid_as_
     assert (plain.outcome.outcome, plain.outcome.error_code) == (Outcome.INVALID, "symlink")
     assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INVALID, "symlink")
     assert _asked(ran.sandbox) == _WITH_SETUP
+    assert ran.records == (
+        SetupRecord(ran.outcome.trial.trial_id, 0.1, ("deps", "tests/generated")),
+    )
 
 
 # --- a command that does not end well -----------------------------------------------------------
@@ -524,14 +539,14 @@ def test_a_secret_the_end_of_the_say_would_cut_is_scrubbed_whole(tmp_path: Path)
     # The secret begins before the end of what is kept, and without its first words what is
     # kept of it looks like no credential: what the command said is scrubbed whole first.
     canary = "ghp_" + "A" * 20 + "9"
-    said = "x" * 3996 + canary + "z" * 3994
+    said = "x" * 3996 + canary + "z" * 3993 + "\n"
     failing = FakeExecStep(ExecResult(1, False, said, "", False, 0.5))
 
     ran = _run(tmp_path, steps=[failing, _agent()], secrets=(canary,))
 
     (first, kept) = ran.log.split("\n", 1)
     assert first == "assay: the setup command exited 1 after 0.50s"
-    assert set(kept) <= set("xz*\n") and kept.endswith("z" * 3994 + "\n")
+    assert set(kept) <= set("xz*\n") and kept.endswith("z" * 3993 + "\n")
 
 
 def test_the_end_of_what_the_command_said_is_kept_not_all_of_it(tmp_path: Path) -> None:
@@ -602,6 +617,25 @@ def test_the_time_of_a_command_that_could_not_run_is_kept_as_none(tmp_path: Path
     ran = _run(tmp_path, steps=[lost, _agent()])
 
     assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, None, ()),)
+
+
+class _Asked(FakeSetupBackend):
+    """The fake backend, keeping the spec each `prepare` was asked of."""
+
+    def __init__(self, script: Sequence[FakeExecStep]) -> None:
+        super().__init__(script=list(script))
+        self.asked_of: list[SandboxSpec] = []
+
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        self.asked_of.append(spec)
+        return super().prepare(spec, argv, timeout=timeout, max_output_bytes=max_output_bytes)
 
 
 class _LosingTree(FakeSetupBackend):

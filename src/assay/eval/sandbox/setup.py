@@ -1,10 +1,11 @@
 """A sandbox backend that can run a setup command for a trial.
 
-``SandboxBackend`` is the six operations every backend offers a trial. ``SetupSandbox`` adds two
-that the Docker backend and the OpenShell backend both offer: ``setup``, a command run in the
-trial's sandbox before the agent's and answered with how it ended and with what it changed in
-the work tree, and a ``copy_out`` that leaves the paths it is given out of the copy. No trial
-runs a setup command: the eval config names none.
+``SandboxBackend`` is the six operations every backend offers a trial. ``SetupSandbox`` adds
+three that the Docker backend and the OpenShell backend both offer: ``setup``, a command run in
+the trial's sandbox before the agent's and answered with how it ended and with what it changed
+in the work tree; ``prepare``, which makes a sandbox of its own for such a command and takes it
+away again; and a ``copy_out`` that leaves the paths it is given out of the copy. A trial runs
+a setup command where the eval config names one for its task's source (`assay.eval.setup`).
 """
 
 from __future__ import annotations

@@ -217,19 +217,26 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
             raise SandboxError(f"cannot put the base back under {path}: {error}") from None
 
 
-def _reached(tree: Path, path: str) -> Path:
-    """Where ``path`` is in ``tree``, reached through its directories alone. A link standing
-    above the path in the tree refuses: the tree is not read for links until the patch is made
-    of it, and under a link lies what is no part of the tree."""
-    parts = path.split("/")
+def under_a_link(tree: Path, path: str) -> bool:
+    """Whether a link stands in ``tree`` above ``path``, named from the tree's root: in one of
+    the directories that reach it, and not at the path itself. The tree is not read for links
+    until the patch is made of it, and under a link lies what is no part of the tree."""
     reached = tree
-    for part in parts[:-1]:
+    for part in path.split("/")[:-1]:
         reached = reached / part
         if reached.is_symlink():
-            raise SandboxError(
-                f"cannot put the base back under {path}: a link stands above it in the tree"
-            )
-    return reached / parts[-1]
+            return True
+    return False
+
+
+def _reached(tree: Path, path: str) -> Path:
+    """Where ``path`` is in ``tree``, reached through its directories alone. A link standing
+    above the path in the tree refuses (:func:`under_a_link`)."""
+    if under_a_link(tree, path):
+        raise SandboxError(
+            f"cannot put the base back under {path}: a link stands above it in the tree"
+        )
+    return tree / path
 
 
 def _take_away(path: Path) -> None:

@@ -34,7 +34,9 @@ from assay.eval.adapters.base import HarnessAdapter
 from assay.eval.grader import Grader
 from assay.eval.sandbox.base import (
     BackendUnsupported,
+    CredentialBinding,
     EgressDenials,
+    EgressRule,
     ExecResult,
     SandboxBackend,
     SandboxError,
@@ -42,8 +44,8 @@ from assay.eval.sandbox.base import (
     SandboxLimits,
     SandboxSpec,
 )
-from assay.eval.sandbox.changes import as_before
-from assay.eval.sandbox.setup import SetupSandbox, setup_spec
+from assay.eval.sandbox.changes import as_before, under_a_link
+from assay.eval.sandbox.setup import SetupSandbox, TreeNotBroughtBack, setup_spec
 from assay.eval.store import EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
@@ -77,18 +79,39 @@ class WithSetup(TrialExecution):
         return cls(**said, setup=setup)
 
 
+def _the_say_of(result: ExecResult, secrets: Sequence[str]) -> str:
+    """How long a run took, and the end of what the command said. What it said is scrubbed
+    whole before its end is taken: a secret the end would cut is taken out whole, and not
+    left in part."""
+    said = scrub(result.stdout + result.stderr, secrets)
+    return f" after {result.wall_seconds:.2f}s\n{said[-TAIL:]}"
+
+
 def _why_it_failed(result: ExecResult, command: SourceSetup, secrets: Sequence[str]) -> str | None:
     """The trial's agent log for a setup command that did not end as it should: what came of
-    the run, how long it took, and the end of what the command said, scrubbed. None where the
-    command ended as it should."""
+    the run, and what :func:`_the_say_of` keeps of it. None where the command ended as it
+    should."""
     if result.timed_out:
         head = f"assay: the setup command was cut off at {command.timeout}"
     elif result.exit_code == 0:
         return None
     else:
         head = f"assay: the setup command exited {result.exit_code}"
-    took = f" after {result.wall_seconds:.2f}s"
-    return f"{head}{took}\n{scrub((result.stdout + result.stderr)[-TAIL:], secrets)}"
+    return f"{head}{_the_say_of(result, secrets)}"
+
+
+def _credentials(
+    config: EvalConfig,
+) -> tuple[tuple[EgressRule, ...], tuple[CredentialBinding, ...]]:
+    """Each credential the config names with the rules that let its hosts be reached, as a
+    trial's sandbox is given them. The spec a setup command's ``prepare`` is asked of carries
+    them and nothing else of a trial's, and what every backend makes of it is the command's
+    sandbox: the image, the limits and the work tree alone, with each one's variable empty over
+    anything the image bakes in under its name and no credential in it. The command is no
+    arm's, and reads none of them whatever arm is to work in the tree."""
+    bindings = tuple(CredentialBinding(**dataclasses.asdict(one)) for one in config.credentials)
+    rules = tuple(EgressRule(host=host) for one in bindings for host in one.hosts)
+    return rules, bindings
 
 
 @dataclass
@@ -106,6 +129,10 @@ class _Tree:
     # The most the command may say, as the agent's command's.
     cap: int
     secrets: Sequence[str]
+    # Each credential the config names with the rules for its hosts, as the spec given to
+    # `prepare` carries them: the command's sandbox is made with each variable empty.
+    egress: tuple[EgressRule, ...] = ()
+    credentials: tuple[CredentialBinding, ...] = ()
     # Of each copy the command ran on: the base tree it was made of, and what was kept of the
     # command on it.
     ran: dict[Path, tuple[Path, SetupRecord]] = field(default_factory=dict)
@@ -123,7 +150,14 @@ class _Tree:
         name = f"assay-eval-{self.trial_id}-setup-{self.copies}"
         self.copies += 1
         base = self.base_tree(task)
-        spec = setup_spec(name, self.image, dest, self.limits)
+        # The spec carries the config's credentials as a trial's does, and none of its
+        # environment: `prepare` makes the command's sandbox from its image, limits and work
+        # tree alone, each credential's variable in it empty.
+        spec = dataclasses.replace(
+            setup_spec(name, self.image, dest, self.limits),
+            egress=self.egress,
+            credentials=self.credentials,
+        )
         try:
             result, moved = self.sandbox.prepare(
                 spec,
@@ -131,6 +165,16 @@ class _Tree:
                 timeout=self.command.timeout,
                 max_output_bytes=self.cap,
             )
+        except TreeNotBroughtBack as not_brought:
+            # The command ended, and the tree it left is not here for the agent's sandbox, so
+            # nothing is kept for any copy of it: the time is the trial's, as a command's that
+            # did not end well is, and nothing is held.
+            ran = not_brought.result
+            self.kept = SetupRecord(self.trial_id, ran.wall_seconds, ())
+            raise SetupFailed(
+                "assay: the setup command ended, but its tree could not be brought back:"
+                f" {scrub(str(not_brought), self.secrets)}{_the_say_of(ran, self.secrets)}"
+            ) from None
         except SandboxError as error:
             # Nothing is kept of a run that did not begin: the trial ends with none, and says so.
             said = scrub(str(error), self.secrets)
@@ -190,7 +234,12 @@ class _AfterSetup:
         (work,) = [tree for made, tree in self._made if made is handle]
         base, kept = self._tree.ran[work]
         self._sandbox.copy_out(handle, dest, exclude=kept.held)
-        as_before(base, dest, kept.held)
+        # Where the agent left a link above a path the command changed, nothing is put back:
+        # the tree is as the agent left it, and the patch made of it is refused for the link,
+        # as it is where no command ran. It is the agent's doing, and not an infra error to be
+        # run again.
+        if not any(under_a_link(dest, path) for path in kept.held):
+            as_before(base, dest, kept.held)
 
     def denials(self, handle: SandboxHandle) -> EgressDenials:
         return self._sandbox.denials(handle)
@@ -259,6 +308,7 @@ def execute_trial(
         ),
         config.sandbox.max_log_mb * 1024 * 1024,
         secrets,
+        *_credentials(config),
     )
     try:
         # Each stands in for what it wraps, as far as `execute_trial` reads it.
