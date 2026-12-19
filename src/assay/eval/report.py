@@ -152,6 +152,8 @@ class ArmReport:
     setup_trials: int = 0
     setup_mean_seconds: float | None = None
     setup_held: tuple[str, ...] = ()
+    # STUB: the tools the arm named, read from nowhere.
+    tools: Any = None
 
 
 @dataclass(frozen=True)

@@ -683,6 +683,15 @@ class EvalStore:
             ).fetchall()
         return tuple(SetupRecord(row[0], row[1], tuple(json.loads(row[2]))) for row in rows)
 
+    def note_tools(self, run_id: str, tools: Mapping[str, str]) -> None:
+        """STUB: taken, and written nowhere."""
+        _ = run_id, tools
+
+    def arm_tools(self, run_id: str) -> dict[str, str]:
+        """STUB: no arm's tools are kept, and this says none were."""
+        _ = run_id
+        return {}
+
     def put_artifact(
         self,
         trial_id: str,
