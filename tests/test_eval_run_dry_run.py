@@ -13,6 +13,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from test_eval_run import _adapter_factory, _seed_env
@@ -59,7 +60,7 @@ def test_a_dry_run_refuses_an_arm_its_harness_has_no_way_to_take(
     cfg = replace(plain, harnesses=(harness,), arms=(_arm({"mcp_servers": [_SERVER]}),))
 
     said = io.StringIO()
-    code = run_cli_eval(cfg, dry_run=True, stream=said)
+    code = run_cli_eval(cfg, keep_workdirs=False, dry_run=True, stream=said)
 
     assert code == 1
     assert "status: failed  planned: 4  completed: 0  backend: docker" in said.getvalue()
@@ -78,12 +79,13 @@ def test_a_dry_run_refuses_arguments_where_no_adapter_gives_them(
     cfg = replace(plain, arms=(_arm({"args": ["--quiet"]}),))
     monkeypatch.setattr(run_module, "_CLI_ADAPTER_FACTORY", _adapter_factory(0))
 
-    said = io.StringIO()
-    code = run_cli_eval(cfg, dry_run=True, stream=said)
+    code = run_cli_eval(cfg, keep_workdirs=False, dry_run=True)
 
     assert code == 1
+    read = capsys.readouterr()
+    assert "status: failed  planned: 2  completed: 0  backend: docker" in read.out
     assert "arm one: the fake adapter gives a command no extra arguments (harness fake)" in (
-        capsys.readouterr().err
+        read.err
     )
     _holds_no_run(cfg)
 
@@ -100,7 +102,7 @@ def test_a_dry_run_refuses_a_setup_its_backend_cannot_run(
     monkeypatch.setattr(run_module, "backend_for", lambda name, config: FakeBackend())
 
     said = io.StringIO()
-    code = run_cli_eval(cfg, dry_run=True, stream=said)
+    code = run_cli_eval(cfg, keep_workdirs=False, dry_run=True, stream=said)
 
     assert code == 1
     assert "the fake backend cannot run a setup command" in capsys.readouterr().err
@@ -115,7 +117,7 @@ def test_a_dry_run_of_a_good_config_answers_dry_run_at_exit_zero(
     monkeypatch.setattr(run_module, "_CLI_SANDBOX_FACTORY", lambda cfg: sandbox)
 
     said = io.StringIO()
-    code = run_cli_eval(plain, dry_run=True, stream=said)
+    code = run_cli_eval(plain, keep_workdirs=False, dry_run=True, stream=said)
 
     assert code == 0
     assert "status: dry_run  planned: 8  completed: 0  backend: docker" in said.getvalue()
@@ -149,7 +151,7 @@ def test_a_resume_s_dry_run_is_refused_the_same_way(
         store.plan_trials("run-1", [("one", "github:org/repo:1", 0)])
 
     said = io.StringIO()
-    code = run_cli_eval(cfg, resume="run-1", dry_run=True, stream=said)
+    code = run_cli_eval(cfg, resume="run-1", keep_workdirs=False, dry_run=True, stream=said)
 
     assert code == 1
     assert "run_id: run-1" in said.getvalue()
@@ -170,7 +172,7 @@ def test_an_adapter_of_no_name_is_said_in_a_dry_run_too(tmp_path: Path) -> None:
     cfg = replace(plain, harnesses=(harness,))
 
     with pytest.raises(ConfigError) as said:
-        run_cli_eval(cfg, dry_run=True, stream=io.StringIO())
+        run_cli_eval(cfg, keep_workdirs=False, dry_run=True, stream=io.StringIO())
 
     assert "unknown adapter" in str(said.value)
 
@@ -204,7 +206,7 @@ def test_a_dry_run_asks_only_about_the_arms_its_command_would_plan(
     cfg = replace(plain, harnesses=(harness, other), arms=(lost,))
 
     said = io.StringIO()
-    code = run_cli_eval(cfg, arms=["lost"], dry_run=True, stream=said)
+    code = run_cli_eval(cfg, arms=["lost"], keep_workdirs=False, dry_run=True, stream=said)
     assert code == 1
     assert "arm lost:" in capsys.readouterr().err
 
@@ -212,7 +214,7 @@ def test_a_dry_run_asks_only_about_the_arms_its_command_would_plan(
     cfg = replace(plain, harnesses=(harness, other), arms=(kept, lost))
 
     said = io.StringIO()
-    code = run_cli_eval(cfg, arms=["kept"], dry_run=True, stream=said)
+    code = run_cli_eval(cfg, arms=["kept"], keep_workdirs=False, dry_run=True, stream=said)
     assert code == 0
     assert "status: dry_run" in said.getvalue()
     _holds_no_run(cfg)
@@ -227,7 +229,7 @@ def test_a_dry_run_asks_the_backend_of_its_setup_where_one_is_named(
     monkeypatch.setattr(run_module, "backend_for", lambda name, config: FakeBackend())
 
     said = io.StringIO()
-    code = run_cli_eval(plain, dry_run=True, stream=said)
+    code = run_cli_eval(plain, keep_workdirs=False, dry_run=True, stream=said)
 
     assert code == 0
     assert "status: dry_run" in said.getvalue()
@@ -247,28 +249,45 @@ def test_a_refused_dry_run_answers_with_the_counts_of_the_command(
 
     # The held-out task is not planned: one task, two epochs, two arms.
     said = io.StringIO()
-    assert run_cli_eval(cfg, dry_run=True, stream=said) == 1
+    assert run_cli_eval(cfg, keep_workdirs=False, dry_run=True, stream=said) == 1
     assert "planned: 4  completed: 0" in said.getvalue()
 
     said = io.StringIO()
-    assert run_cli_eval(cfg, include_held_out=True, dry_run=True, stream=said) == 1
+    assert (
+        run_cli_eval(cfg, include_held_out=True, keep_workdirs=False, dry_run=True, stream=said)
+        == 1
+    )
     assert "planned: 8  completed: 0" in said.getvalue()
 
     said = io.StringIO()
-    assert run_cli_eval(cfg, epochs=1, dry_run=True, stream=said) == 1
+    assert run_cli_eval(cfg, epochs=1, keep_workdirs=False, dry_run=True, stream=said) == 1
     assert "planned: 2  completed: 0" in said.getvalue()
 
     said = io.StringIO()
-    assert run_cli_eval(cfg, include_held_out=True, limit=1, dry_run=True, stream=said) == 1
+    assert (
+        run_cli_eval(
+            cfg, include_held_out=True, limit=1, keep_workdirs=False, dry_run=True, stream=said
+        )
+        == 1
+    )
     assert "planned: 4  completed: 0" in said.getvalue()
 
     out = io.StringIO()
-    assert run_cli_eval(cfg, arms=["one"], dry_run=True, as_json=True, stream=out) == 1
+    assert (
+        run_cli_eval(cfg, arms=["one"], keep_workdirs=False, dry_run=True, as_json=True, stream=out)
+        == 1
+    )
     said_json = json.loads(out.getvalue())
-    assert said_json["arms"] == ["one"]
-    assert said_json["planned_trials"] == 2
-    assert said_json["status"] == "failed"
-    assert said_json["run_id"] is None
+    assert said_json == {
+        "run_id": None,
+        "status": "failed",
+        "exit_code": 1,
+        "planned_trials": 2,
+        "completed_trials": 0,
+        "arms": ["one"],
+        "backend": "docker",
+        "message": mock.ANY,
+    }
     _holds_no_run(cfg)
 
 
@@ -337,3 +356,103 @@ def test_the_command_hands_the_run_what_was_asked(
     assert asked["grader"] is grader
     assert asked["egress_preflight"] is not None
     assert asked["secrets"] == ("the token the gateway holds",)
+
+
+def test_the_command_hands_a_refusing_non_dry_run_to_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, arms=(_arm({"mcp_servers": [_SERVER]}),))
+    asked: dict[str, Any] = {}
+
+    def recorder(config: Any, **kwargs: Any) -> Any:
+        asked.update(kwargs)
+        return RunOutcome(
+            exit_code=1,
+            run_id=None,
+            status="failed",
+            planned_trials=2,
+            completed_trials=0,
+            arms=tuple(arm.id for arm in config.arms),
+            backend=config.sandbox.backend,
+            message="arm one: refused as a run refuses it",
+        )
+
+    monkeypatch.setattr(run_module, "run_eval", recorder)
+    monkeypatch.setattr(run_module, "_CLI_ADAPTER_FACTORY", _adapter_factory(0))
+    monkeypatch.setattr(run_module, "_CLI_TREES_FACTORY", lambda config: object())
+    monkeypatch.setattr(run_module, "_CLI_GRADER_FACTORY", lambda config: object())
+
+    code = run_cli_eval(cfg, keep_workdirs=False, dry_run=False)
+
+    assert code == 1
+    assert "arm one: refused as a run refuses it" in capsys.readouterr().err
+    # The run itself was handed what the command was given, whatever it refuses.
+    assert asked["dry_run"] is False
+    assert asked["resume"] is None
+    assert asked["arms"] is None
+    _holds_no_run(cfg)
+
+
+def test_the_command_hands_a_resume_its_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    asked: dict[str, Any] = {}
+
+    def recorder(config: Any, **kwargs: Any) -> Any:
+        asked.update(kwargs)
+        return RunOutcome(
+            exit_code=0,
+            run_id="run-1",
+            status="finished",
+            planned_trials=2,
+            completed_trials=2,
+            arms=("one",),
+            backend="docker",
+        )
+
+    monkeypatch.setattr(run_module, "run_eval", recorder)
+    monkeypatch.setattr(run_module, "_CLI_TREES_FACTORY", lambda config: object())
+    monkeypatch.setattr(run_module, "_CLI_GRADER_FACTORY", lambda config: object())
+
+    said = io.StringIO()
+    code = run_cli_eval(
+        plain,
+        resume="run-1",
+        keep_workdirs=False,
+        dry_run=False,
+        stream=said,
+    )
+
+    assert code == 0
+    assert asked["resume"] == "run-1"
+    assert "run_id: run-1" in said.getvalue()
+    assert asked["arms"] is None and asked["limit"] is None and asked["epochs"] is None
+
+
+def test_the_grader_is_built_of_the_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    built: list[Any] = []
+
+    def _grader_factory(config: Any) -> Any:
+        built.append(config)
+        return object()
+
+    def recorder(config: Any, **kwargs: Any) -> Any:
+        return RunOutcome(
+            exit_code=0,
+            run_id="run-x",
+            status="finished",
+            planned_trials=2,
+            completed_trials=2,
+            arms=("one",),
+            backend="docker",
+        )
+
+    monkeypatch.setattr(run_module, "run_eval", recorder)
+    monkeypatch.setattr(run_module, "_CLI_TREES_FACTORY", lambda config: object())
+    monkeypatch.setattr(run_module, "_CLI_GRADER_FACTORY", _grader_factory)
+
+    code = run_cli_eval(plain, keep_workdirs=False, dry_run=False)
+
+    assert code == 0
+    assert built == [plain]
