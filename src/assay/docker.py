@@ -769,23 +769,22 @@ def overlay_install(
     One ``docker create`` of the image *by digest* — the tree mounted at ``/work``, the
     command words as written, the scrubbed child environment, no credential, the network
     the image's build had (an install step needs it) — then one ``docker start -a`` under
-    ``timeout``. A container that exits 0 is committed under a tag of this call's own and
-    the tag's ``Id`` is pinned through the check every image is pinned by: that digest is
-    what the candidate's validation runs in and its record pins. The tag is unique to
-    this call, so two overlays of one source running beside each other each read their
-    own commit back, and it is removed after the read, so the tags a run leaves behind
-    are none. The container is removed on every exit, a raise included; no failure of
-    the removal replaces the error that got us here. A non-zero exit, a time box
-    overrun, a container that cannot start, and a commit or an inspect that fails raise
-    :class:`RunnerInstallError` — the cheap path failing — whose message carries the
-    tail of what was printed, the last 40 lines and at most the last 4096 characters,
+    ``timeout``. A container that exits 0 is committed untagged: ``docker commit``
+    answers the image's own ``sha256:`` Id, pinned through the same check every image is
+    pinned by — that digest is what the candidate's validation runs in and its record
+    pins, and the read-back depends on no name another overlay of the same source
+    running beside this one could move. The container is removed on every exit, a raise
+    included; no failure of the removal replaces the error that got us here. A non-zero
+    exit, a time box overrun, a container that cannot start, and a commit or an inspect
+    that fails raise :class:`RunnerInstallError` — the cheap path failing — whose
+    message carries the tail of what was printed, the last 40 lines and at most the
+    last 4096 characters,
     scrubbed of ``secrets``."""
     ref, _digest = _pinned(image_digest)
     if not tree.is_absolute() or ":" in str(tree):
         # A relative tree becomes a docker named volume; a ':' breaks the mount spec.
         raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
     name = f"assay-{uuid.uuid4()}"
-    tag = f"assay-overlay-{uuid.uuid4().hex[:12]}"
     env = _child_env()
     try:
         _overlay_step(
@@ -815,41 +814,21 @@ def overlay_install(
             timeout.total_seconds(),
             f"start {name}",
         )
-        _overlay_step(
-            process,
-            env,
-            secrets,
-            ["docker", "commit", name, tag],
-            _COMMIT_TIMEOUT_SECONDS,
-            f"commit {tag}",
-        )
         _code, stdout, _stderr = _overlay_step(
             process,
             env,
             secrets,
-            ["docker", "image", "inspect", tag],
-            INSPECT_TIMEOUT_SECONDS,
-            f"image inspect {tag}",
+            ["docker", "commit", name],
+            _COMMIT_TIMEOUT_SECONDS,
+            f"commit {name}",
         )
-        ident = _inspect_id(stdout, tag)
-        try:  # the read-back Id must survive the same pin a configured image is pinned by
-            _, digest = _pinned(ident)
+        try:  # the commit's own Id must survive the same pin a configured image is pinned by
+            _, digest = _pinned(stdout.strip())
         except ValueError as error:
-            raise RunnerInstallError(f"docker image inspect {tag} pins nothing: {error}") from None
+            raise RunnerInstallError(f"docker commit {name} pins nothing: {error}") from None
         return digest
     finally:
         _remove_quietly(process, name, env)
-        _untag_quietly(process, tag, env)
-
-
-def _untag_quietly(process: ProcessRunner, tag: str, env: Mapping[str, str]) -> None:
-    """``docker rmi`` the tag this call committed under, best effort: the digest is
-    what was kept, and no failure of the cleanup is a second error on top of the one
-    that got us here."""
-    try:
-        process(["docker", "rmi", tag], env, _KILL_TIMEOUT_SECONDS)
-    except Exception:  # noqa: BLE001 - whatever the cleanup raised, the answer stands
-        pass
 
 
 # An overlay's create and inspect are quick, its commit writes the tree as a layer, and

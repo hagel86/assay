@@ -130,18 +130,17 @@ def overlay_fake(
     """A fake daemon scripted for the overlay calls a run makes, in order.
 
     ``start_answers`` answers the ``docker start -a`` calls (one per attempt);
-    ``committed`` answers the post-commit inspects, ``builds`` the post-build ones and
+    ``committed`` answers the ``docker commit`` calls with the digest each commit
+    produced (the daemon's answer IS the pin), ``builds`` the post-build inspects and
     ``presence`` the checks the cache makes of a stored digest.
     """
     attempts = len(start_answers)
     return FakeDocker(
         build_results=[(0, "", "")] * len(builds),
-        inspect_results=[
-            (0, inspect_record(digest), "") for digest in (*builds, *committed, *presence)
-        ],
+        inspect_results=[(0, inspect_record(digest), "") for digest in (*builds, *presence)],
         create_results=[OK] * attempts,
         start_results=list(start_answers),
-        commit_results=[OK] * len(committed),
+        commit_results=[(0, digest, "") for digest in committed],
         rm_results=[OK] * attempts,
         on_call=on_call,
     )
@@ -388,7 +387,7 @@ def test_a_failing_overlay_on_a_prebuilt_image_rejects_at_once(
     assert decision.stage == "validate"
     assert "ERROR: pip could not reach the mirror" in decision.detail
     assert catalog.get_record("github:acme/payments-core:1") is None
-    assert [call.argv[1] for call in fake.calls] == ["create", "start", "rm", "rmi"], fake.calls
+    assert [call.argv[1] for call in fake.calls] == ["create", "start", "rm"], fake.calls
 
 
 # --- what the catalog says of the environment ----------------------------------------
@@ -500,12 +499,17 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
 
 
 def freeze_fake(committed: str, *, frozen: str = "", fail: bool = False) -> FakeDocker:
-    """A fake daemon for one install and the freeze in the committed image after it."""
+    """A fake daemon for one install and the freeze in the committed image after it.
+
+    The setup's commit answers the image's own ``Id`` — the pin is the commit's own
+    answer — and the one inspect is the presence check a second candidate's cache hit
+    makes of the stored digest.
+    """
     frozen_answer = (1, "pip: cannot freeze", "") if fail else (0, frozen, "")
     return FakeDocker(
         create_results=[OK, OK],
         start_results=[OK, frozen_answer],
-        commit_results=[OK],
+        commit_results=[(0, committed, "")],
         inspect_results=[(0, inspect_record(committed), "")],
         rm_results=[OK, OK],
     )
@@ -531,9 +535,8 @@ def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
     assert record.environment.frozen_lock_ref == entry.frozen_lock_ref
     assert record.environment.mirror_prefix == ""
     # the freeze's create mounts the tree and runs in the committed digest: the calls
-    # are the setup's create, start, commit, the inspect that pins, the setup's rm, the
-    # setup's rmi, then the freeze's create
-    freeze_create = fake.calls[6]
+    # are the setup's create, start, commit, rm, then the freeze's create
+    freeze_create = fake.calls[4]
     assert freeze_create.argv[1] == "create"
     assert COMMITTED in freeze_create.argv
 
@@ -544,7 +547,6 @@ def test_two_candidates_with_one_lock_digest_freeze_once(
     history.land(1)
     history.land(2)
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
-    fake._inspect = [(0, inspect_record(COMMITTED), ""), (0, inspect_record(COMMITTED), "")]
     runner = FakeTestRunner(good(1) + good(2))
 
     _result, _images = run_overlay_source(
@@ -593,7 +595,6 @@ def test_the_record_carries_the_mirror_prefix(
     history.land(1)
     mirror = "https://mirror.example.invalid/"
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
-    fake._create = [OK, OK]
     runner = FakeTestRunner(good(1))
 
     _result, _images = run_overlay_source(
@@ -613,8 +614,9 @@ def test_the_record_carries_the_mirror_prefix(
     setup_create = fake.calls[0]
     assert "--index-url" in setup_create.argv
     assert setup_create.argv[setup_create.argv.index("--index-url") + 1] == mirror
-    # and in the freeze's words
-    freeze_create = fake.calls[6]
+    # and in the freeze's words (the calls are the setup's create, start, commit, rm,
+    # then the freeze's create)
+    freeze_create = fake.calls[4]
     assert freeze_create.argv[1] == "create"
 
 
@@ -699,10 +701,9 @@ def write_show_config(tmp_path: Path) -> Path:
 
 
 class _RacingDaemon:
-    """A fake daemon whose inspect reads whichever commit last moved the tag."""
+    """A fake daemon whose untagged commits each answer a digest of their own."""
 
     def __init__(self) -> None:
-        self.tags: dict[str, str] = {}
         self.commits: list[str] = []
         self.start_answers = [(0, "", ""), (0, "", "")]
 
@@ -715,14 +716,9 @@ class _RacingDaemon:
         if head == "start":
             return self.start_answers.pop(0)
         if head == "commit":
-            tag = argv[3]
             digest = "sha256:" + f"{len(self.commits):064x}"
             self.commits.append(digest)
-            self.tags[tag] = digest
-            return 0, "", ""
-        if head == "image":
-            ref = argv[3]
-            return 0, inspect_record(self.tags.get(ref, "sha256:" + "0" * 64)), ""
+            return 0, digest, ""
         if head == "rm":
             return 0, "", ""
         raise AssertionError(list(argv))
@@ -767,7 +763,7 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
     assert not any(thread.is_alive() for thread in threads)
 
     first, second = results["one"], results["two"]
-    assert first != second, (first, second, daemon.tags)
+    assert first != second, (first, second, daemon.commits)
     lock_one = hand_lock_digest([("requirements.lock", b"requests==1.0\n")])
     lock_two = hand_lock_digest([("requirements.lock", b"requests==2.0\n")])
     entry_one = images.get(image_key(SOURCE_ID, IMAGE, lock_one))

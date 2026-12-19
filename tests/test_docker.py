@@ -608,8 +608,7 @@ def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_wri
         [
             (0, "", ""),  # create
             (0, "", ""),  # start -a
-            (0, "", ""),  # commit
-            (0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), ""),  # inspect
+            (0, OTHER, ""),  # commit answers the image's own Id
             (0, "", ""),  # rm
         ]
     )
@@ -617,10 +616,8 @@ def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_wri
     digest = overlay(fake)
 
     assert digest == OTHER
-    assert len(fake.calls) == 6, (
-        f"expected create, start, commit, inspect, rm, rmi, got {fake.calls}"
-    )
-    create, start, commit, inspect, remove, untag = fake.calls
+    assert len(fake.calls) == 4, f"expected create, start, commit, rm, got {fake.calls}"
+    create, start, commit, remove = fake.calls
     name = create.argv[create.argv.index("--name") + 1]
     assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
     assert list(create.argv) == [
@@ -640,11 +637,8 @@ def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_wri
     ]
     assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
     assert list(start.argv) == ["docker", "start", "-a", name]
-    tag = commit.argv[3]
-    assert re.fullmatch(r"assay-overlay-[0-9a-f]{12}", tag), commit.argv
-    assert list(inspect.argv) == ["docker", "image", "inspect", tag]
+    assert list(commit.argv) == ["docker", "commit", name]  # untagged: no name to move
     assert list(remove.argv) == ["docker", "rm", "-f", name]
-    assert list(untag.argv) == ["docker", "rmi", tag]
 
 
 def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
@@ -652,22 +646,18 @@ def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
         [
             (0, "", ""),
             (0, "", ""),
-            (0, "", ""),
-            (0, inspect_stdout("python", OTHER), ""),
-            (0, "", ""),
+            (0, OTHER, ""),
             (0, "", ""),
         ]
     )
 
     overlay(fake, timeout=timedelta(minutes=10))
 
-    create, start, commit, inspect, remove, untag = fake.calls
+    create, start, commit, remove = fake.calls
     assert create.timeout == 60.0
     assert start.timeout == 600.0  # the caller's box, in seconds
     assert commit.timeout == 1800.0
-    assert inspect.timeout == 60.0
     assert remove.timeout == 10.0
-    assert untag.timeout == 10.0
 
 
 @pytest.mark.parametrize(
@@ -687,11 +677,11 @@ def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
             "commit exits non-zero",
         ),
         (
-            [(0, "", ""), (0, "", ""), (0, "", ""), (0, "[]", ""), (1, "", "gone")],
-            "the inspect answers no readable Id",
+            [(0, "", ""), (0, "", ""), (0, "[]", ""), (1, "", "gone")],
+            "the commit answers no readable Id",
         ),
     ],
-    ids=["start-exit-1", "start-timeout", "start-no-cli", "commit-exit-1", "inspect-no-id"],
+    ids=["start-exit-1", "start-timeout", "start-no-cli", "commit-exit-1", "commit-no-id"],
 )
 def test_a_failed_overlay_removes_the_container_and_raises_the_install_error(
     script: list[object], where: str
@@ -699,14 +689,12 @@ def test_a_failed_overlay_removes_the_container_and_raises_the_install_error(
     # The tail the error carries is what the failing call printed; the removal alone
     # follows it, and nothing else runs.
     answers = [cast("tuple[int, str, str] | Exception", item) for item in script]
-    answers.append((0, "", ""))  # the rmi that follows the removal
     fake = FakeProcess(answers)
 
     error = raised(lambda: overlay(fake), RunnerInstallError)
 
-    assert len(fake.calls) == len(script) + 1, f"{where}: {fake.calls}"
-    assert fake.calls[-2].argv[:3] == ("docker", "rm", "-f"), f"{where}: {fake.calls[-2].argv}"
-    assert fake.calls[-1].argv[:2] == ("docker", "rmi"), f"{where}: {fake.calls[-1].argv}"
+    assert len(fake.calls) == len(script), f"{where}: {fake.calls}"
+    assert fake.calls[-1].argv[:3] == ("docker", "rm", "-f"), f"{where}: {fake.calls[-1].argv}"
     assert error is not None
 
 
@@ -743,29 +731,19 @@ def test_an_exception_between_the_overlay_s_calls_still_removes_the_container() 
             (0, "", ""),
             cast("tuple[int, str, str] | Exception", error),
             (0, "", ""),
-            (0, "", ""),
         ]
     )
 
     raised(lambda: overlay(fake), RuntimeError)
 
-    assert len(fake.calls) == 5, f"expected create, start, commit, rm, rmi, got {fake.calls}"
-    assert fake.calls[-2].argv[:2] == ("docker", "rm")
-    assert fake.calls[-1].argv[:2] == ("docker", "rmi")
+    assert len(fake.calls) == 4, f"expected create, start, commit, rm, got {fake.calls}"
+    assert fake.calls[-1].argv[:2] == ("docker", "rm")
 
 
-def test_a_container_that_started_and_exited_zero_is_committed_under_the_tag() -> None:
-    # Success: the digest is the Id the inspect read back, pushed through the pin check.
-    fake = FakeProcess(
-        [
-            (0, "", ""),
-            (0, "", ""),
-            (0, "", ""),
-            (0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), ""),
-            (0, "", ""),
-            (0, "", ""),
-        ]
-    )
+def test_a_container_that_started_and_exited_zero_is_committed_and_the_digest_is_pinned() -> None:
+    # Success: the digest is the Id the commit itself answered, pushed through the pin
+    # check.
+    fake = FakeProcess([(0, "", ""), (0, "", ""), (0, OTHER, ""), (0, "", "")])
 
     assert overlay(fake) == OTHER
 
@@ -919,7 +897,6 @@ def test_a_timeout_tail_names_the_step_carries_the_output_and_scrubs_it() -> Non
             (0, "", ""),
             expired,
             (0, "", ""),
-            (0, "", ""),
         ]
     )
 
@@ -949,7 +926,6 @@ def test_a_failed_create_names_the_step_and_scrubs_the_tail() -> None:
         [
             (1, "would send ghp_create-tail-secret to the registry", ""),
             (0, "", ""),
-            (0, "", ""),
         ]
     )
 
@@ -971,14 +947,12 @@ def test_a_failed_create_names_the_step_and_scrubs_the_tail() -> None:
     assert "***" in said, said
 
 
-def test_a_failed_inspect_names_the_step_and_scrubs_the_tail() -> None:
+def test_a_failed_commit_names_the_step_and_scrubs_the_tail() -> None:
     fake = FakeProcess(
         [
             (0, "", ""),
             (0, "", ""),
-            (0, "", ""),
-            (1, "", "would pull ghp_inspect-tail-secret"),
-            (0, "", ""),
+            (1, "", "would pull ghp_commit-tail-secret"),
             (0, "", ""),
         ]
     )
@@ -990,30 +964,28 @@ def test_a_failed_inspect_names_the_step_and_scrubs_the_tail() -> None:
             OVERLAY,
             timeout=TIMEOUT,
             process=fake,
-            secrets=("ghp_inspect-tail-secret",),
+            secrets=("ghp_commit-tail-secret",),
         ),
         RunnerInstallError,
     )
 
     said = str(error)
-    assert "docker image inspect" in said, said
-    assert "ghp_inspect-tail-secret" not in said, said
+    assert "docker commit" in said, said
+    assert "ghp_commit-tail-secret" not in said, said
     assert "***" in said, said
 
 
-def test_a_no_id_inspect_names_the_tag_and_the_cli_cannot_start_names_the_error() -> None:
+def test_a_no_id_commit_names_the_container_and_the_cli_cannot_start_names_the_error() -> None:
     fake = FakeProcess(
         [
             (0, "", ""),
             (0, "", ""),
-            (0, "", ""),
             (0, "[]", ""),
-            (0, "", ""),
             (0, "", ""),
         ]
     )
     error = raised(lambda: overlay(fake), RunnerInstallError)
-    assert "assay-overlay-" in str(error), str(error)
+    assert "assay-" in str(error), str(error)
 
     cannot_start = FakeProcess([(0, "", ""), OSError("docker: not found"), (0, "", "")])
     error = raised(lambda: overlay(cannot_start), RunnerInstallError)
@@ -1025,7 +997,6 @@ def test_a_nonzero_start_tail_is_joined_from_both_streams() -> None:
         [
             (0, "", ""),
             (1, "from stdout: ghp_join-tail-secret", "from stderr"),
-            (1, "", "gone"),
             (0, "", ""),
         ]
     )

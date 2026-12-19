@@ -875,22 +875,17 @@ def _rebuilt_recipe_image(
     """The recipe's image built again — the cache bypassed for the build, the new digest
     stored under the recipe's key — as ``(digest, key)``. The staging is the recipe's
     own directory minus every test path, exactly as the first build staged it. The build
-    runs under a tag of this call's own, removed after the read-back, and the mirror
-    stands over the rebuild as it stood over the first build, so two candidates
-    rebuilding beside each other cannot hand one the other's image."""
+    runs under a tag of this call's own, so two candidates rebuilding beside each other
+    cannot hand one the other's read-back; the tag stays, naming the digest the cache
+    stores, and the mirror stands over the rebuild as it stood over the first build."""
     tag = f"assay-rebuild-{uuid.uuid4().hex[:12]}"
-    try:
-        with staged_recipe(recipe, test_paths=source.test_paths) as (staged, context):
-            digest = build_image(
-                staged / recipe.path.name,
-                staged,
-                tag,
-                mirror=mirror,
-                process=process,
-                secrets=secrets,
-            )
-        return digest, image_key(source.id, recipe.content_ref, context, mirror=mirror)
-    finally:
-        from assay.docker import _untag_quietly  # deferred: the docker module owns tags
-
-        _untag_quietly(process, tag, {})
+    with staged_recipe(recipe, test_paths=source.test_paths) as (staged, context):
+        digest = build_image(
+            staged / recipe.path.name,
+            staged,
+            tag,
+            mirror=mirror,
+            process=process,
+            secrets=secrets,
+        )
+    return digest, image_key(source.id, recipe.content_ref, context, mirror=mirror)
