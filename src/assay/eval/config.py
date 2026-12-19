@@ -250,48 +250,6 @@ class _V:
                 self._sandbox_gives(word, f"{path}[{at}]")
         return words
 
-    def _sandbox_gives(self, text: str, path: str) -> None:
-        """Refuse in ``text`` a placeholder a sandbox gives, the gateway's address and the
-        session's placeholder: written among the trial's inputs before any sandbox is made, it
-        would stand empty there."""
-        for named in ("credential", "base_url"):
-            if "{" + named + "}" in text:
-                self.err(
-                    path,
-                    f"names {{{named}}}, which a sandbox gives after the trial's inputs"
-                    " are written",
-                )
-
-    def tool(self, text: object, path: str, *, allow_empty: bool = False) -> str | None:
-        """A text of a server's or of a hook's, written among the trial's inputs before any
-        sandbox is made: a string, naming no placeholder that nothing fills and none that a
-        sandbox gives after (:meth:`_sandbox_gives`). Said and kept where it names one, for the
-        rest of the block is read."""
-        said = self.text(text, path, allow_empty=allow_empty)
-        if said is not None:
-            self.placeholders(said, path)
-            self._sandbox_gives(said, path)
-        return said
-
-    def tool_map(self, raw: object, path: str) -> tuple[tuple[str, str], ...]:
-        """A map of a server's strings — its environment, or the headers it is reached with —
-        each name and each value as :meth:`tool` reads one. A value that looks like a credential
-        is refused, as :meth:`str_map` refuses one."""
-        m = self.mapping(raw, path)
-        if m is None:
-            return ()
-        out: list[tuple[str, str]] = []
-        for key, value in sorted(m.items()):
-            named = self.tool(key, f"{path}.{key}")
-            said = self.tool(value, f"{path}.{key}", allow_empty=True)
-            if named is None or said is None:
-                continue
-            if looks_like_credential(said):
-                self.err(f"{path}.{key}", "value looks like a credential")
-                continue
-            out.append((named, said))
-        return tuple(out)
-
     def placeholders(
         self,
         text: str,
@@ -312,6 +270,18 @@ class _V:
             self.err(path, "invalid placeholder syntax")
             return
 
+    def _sandbox_gives(self, text: str, path: str) -> None:
+        """Refuse in ``text`` a placeholder a sandbox gives, the gateway's address and the
+        session's placeholder: written among the trial's inputs before any sandbox is made, it
+        would stand empty there."""
+        for named in ("credential", "base_url"):
+            if "{" + named + "}" in text:
+                self.err(
+                    path,
+                    f"names {{{named}}}, which a sandbox gives after the trial's inputs"
+                    " are written",
+                )
+
     def _read_placeholders(
         self, text: str, path: str, known: frozenset[str], parameters: bool
     ) -> None:
@@ -324,6 +294,17 @@ class _V:
             if spec:
                 self._read_placeholders(spec, path, known, parameters)
 
+    def tool(self, text: object, path: str, *, allow_empty: bool = False) -> str | None:
+        """A text of a server's or of a hook's, written among the trial's inputs before any
+        sandbox is made: a string, naming no placeholder that nothing fills and none that a
+        sandbox gives after (:meth:`_sandbox_gives`). Said and kept where it names one, for the
+        rest of the block is read."""
+        said = self.text(text, path, allow_empty=allow_empty)
+        if said is not None:
+            self.placeholders(said, path)
+            self._sandbox_gives(said, path)
+        return said
+
     def ref_name(self, v: object, path: str, pattern: re.Pattern[str], label: str) -> str | None:
         s = self.text(v, path)
         if s is None:
@@ -332,6 +313,25 @@ class _V:
             self.err(path, f"expected a {label} name, not a value")
             return None
         return s
+
+    def tool_map(self, raw: object, path: str) -> tuple[tuple[str, str], ...]:
+        """A map of a server's strings — its environment, or the headers it is reached with —
+        each name and each value as :meth:`tool` reads one. A value that looks like a credential
+        is refused, as :meth:`str_map` refuses one."""
+        m = self.mapping(raw, path)
+        if m is None:
+            return ()
+        out: list[tuple[str, str]] = []
+        for key, value in sorted(m.items()):
+            named = self.tool(key, f"{path}.{key}")
+            said = self.tool(value, f"{path}.{key}", allow_empty=True)
+            if named is None or said is None:
+                continue
+            if looks_like_credential(said):
+                self.err(f"{path}.{key}", "value looks like a credential")
+                continue
+            out.append((named, said))
+        return tuple(out)
 
 
 def parse_eval_config(data: object) -> EvalConfig:
@@ -739,6 +739,19 @@ def _parse_replay(v: _V, raw: object) -> ReplaySpec:
     )
 
 
+def _in_the_address(url: str) -> bool:
+    """Whether ``url`` holds a credential in it: a password in its user information, or a user's
+    name or a value of its query that looks like one. An address is kept with the run and
+    written into the sandbox as it is, and is refused where a word holding one is."""
+    from urllib.parse import parse_qsl, urlsplit
+
+    held = urlsplit(url)
+    return held.password is not None or any(
+        looks_like_credential(said)
+        for said in (held.username or "", *(value for _, value in parse_qsl(held.query)))
+    )
+
+
 def _parse_setup(v: _V, raw: object) -> tuple[Any, ...]:
     """The setup block: each task source's command and the time it is given, by source id in
     order of it. A block left out names none, and so does one left to its settings.
@@ -847,19 +860,6 @@ def _parse_harnesses(v: _V, raw: object) -> tuple[HarnessSpec, ...]:
             )
         )
     return tuple(out)
-
-
-def _in_the_address(url: str) -> bool:
-    """Whether ``url`` holds a credential in it: a password in its user information, or a user's
-    name or a value of its query that looks like one. An address is kept with the run and
-    written into the sandbox as it is, and is refused where a word holding one is."""
-    from urllib.parse import parse_qsl, urlsplit
-
-    held = urlsplit(url)
-    return held.password is not None or any(
-        looks_like_credential(said)
-        for said in (held.username or "", *(value for _, value in parse_qsl(held.query)))
-    )
 
 
 def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
