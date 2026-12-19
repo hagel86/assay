@@ -348,19 +348,22 @@ required and boolean, and `active_seconds`, the person's active time, is optiona
 finite number of at least zero. An entry for a task the config does not select, a duplicate
 task, a missing or non-boolean `passed`, a bad time, a file that is not JSON of that shape
 and an empty file are refused at exit 1 with one line naming the first problem, and nothing
-is written. The baseline run is finished, on the `human` backend, with the config's own blob
+is written. The label is one line of at most 500 characters that can be stored as text, and
+a label or `--by` name that cannot be stored as text is refused, as a mark's reason is. The baseline run is finished, on the `human` backend, with the config's own blob
 and hashes, so it pairs with the runs of the same cohort; a human arm pairs with an agent arm
 on the task-set hash alone — a person is given neither the prompt nor the setup, and the
-comparison says so. `assay eval compare` stands the newest baseline of the same task set in
-the comparison with the arms named, unless `--no-baseline` is given. `assay eval report` (and
+comparison says so. `assay eval compare` stands the newest standing
+baseline of the same task set in the comparison with the arms named, unless `--no-baseline`
+is given — a baseline that was set aside stands down, as every marked run does. `assay eval report` (and
 the run's page) prints a scorecard by suite — the whole task set and each tier — one cell per
 arm and one `Human` column where a baseline is named: the pass rate with its interval and n,
 the crash-adjusted rate, the regressions, the working time's median, the tokens and the cost
 the harness measured, and the tool calls; beside each arm's cell, its paired difference
 against the human on the tasks both hold with its call — better, worse, tie, insufficient —
 and the ratio of the arm's working time to the human's active time, NA where either is not
-measured. `--baseline RUN_ID` names the baseline; without it the newest baseline of the same
-task set is read; `--no-baseline` prints no Human column. A baseline's own page says its
+measured; an arm that holds no task the baseline holds is named unmatched, its difference
+and ratio NA. `--baseline RUN_ID` names the baseline; without it the newest standing
+baseline of the same task set is read; `--no-baseline` prints no Human column. A baseline's own page says its
 label, who recorded it, when, and how many tasks it holds; the trends leave the baselines
 out — a baseline is not a point in time of a harness — and say so.
 

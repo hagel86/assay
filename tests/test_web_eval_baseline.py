@@ -164,7 +164,6 @@ def baseline_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[
     from test_web_eval_pages import review_app
 
     with served(review_app(tmp_path, load_eval_config(config_path))) as running:
-        _ = monkeypatch
         yield running
 
 
@@ -182,8 +181,6 @@ def _read_results(entries: list[dict[str, object]]) -> tuple[Entry, ...]:
         path.write_text(json.dumps({"results": entries}), encoding="utf-8")
         return read_results(path)
 
-
-_ = _read_results
 
 
 def _serve(
@@ -288,7 +285,6 @@ def _serve(
     from test_web_eval_pages import review_app
 
     with served(review_app(tmp_path, load_eval_config(config_path))) as running:
-        _ = monkeypatch
         yield running
 
 

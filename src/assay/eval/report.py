@@ -551,7 +551,7 @@ def build_report(
     max_excluded_share: float | None = None,
     bootstrap_resamples: int | None = None,
     costs: Mapping[str, float | None] | None = None,
-    baseline: str | bool | None = None,  # STUB: taken, and read nowhere
+    baseline: str | bool | None = None,  # named, refused, or asked for by default
 ) -> Report:
     """Build a structured per-arm report for ``run_id`` from ``store``.
 
@@ -614,7 +614,6 @@ def build_report(
         baseline=baseline,
         bootstrap=boot,
     )
-    _ = scorecard
     incomplete = run.status != "finished" or any(
         a.finished_trials < a.planned_trials for a in arm_reports
     )
@@ -761,6 +760,9 @@ def _cell_of(
     costs: Mapping[str, float | None],
     catalog: FileCatalog | None,
     store: EvalStore,
+    *,
+    bootstrap: int,
+    seed: int,
 ) -> ScorecardCell:
     """One arm's cell over one suite: its pass rate with the interval and n, the
     crash-adjusted rate, the regressions, the working time's median, the tokens and the
@@ -780,7 +782,7 @@ def _cell_of(
     n = len(scores)
     rate: float | None = sum(scores.values()) / n if n else None
     ci: tuple[float, float] | None = (
-        cluster_bootstrap_ci(scores, resamples=10000, seed=11) if n else None
+        cluster_bootstrap_ci(scores, resamples=bootstrap, seed=seed) if n else None
     )
     crash = [one for one in valid if one.outcome != Outcome.HARNESS_CRASH.value]
     crash_by: dict[str, list[float]] = {}
@@ -850,10 +852,20 @@ def _scorecard(
         arm_ids = sorted({one.arm_id for one in all_trials})
         for arm_id in arm_ids:
             trials = _suite_of(tuple(one for one in all_trials if one.arm_id == arm_id), tasks)
-            cells.append(_cell_of(arm_id, trials, costs, catalog, store))
+            cells.append(
+                _cell_of(arm_id, trials, costs, catalog, store, bootstrap=bootstrap, seed=seed)
+            )
         if baseline_run is not None:
             human_trials_all = store.trials(baseline_run.run_id)
-            human_cell = _cell_of("human", _suite_of(human_trials_all, tasks), {}, catalog, store)
+            human_cell = _cell_of(
+                "human",
+                _suite_of(human_trials_all, tasks),
+                {},
+                catalog,
+                store,
+                bootstrap=bootstrap,
+                seed=seed,
+            )
             cells.append(human_cell)
             for arm_id in arm_ids:
                 paired.append(
