@@ -175,21 +175,15 @@ assay.collect.record.x__has_unclosed_comment__mutmut_24@9ea76764: a cut three ch
 assay.collect.record.x_content_hash__mutmut_5@6d79c1ac: a codec's name is case-insensitive
 assay.collect.record.x_content_hash__mutmut_11@836502e5: to_bytes writes big-endian by default
 assay.collect.record.x__patch_lines__mutmut_8@4ee54ef1: _patch_lines has one caller, _count_patch, where a line counts only inside a hunk; the empty element left at the end arrives once the last hunk is spent, and the counts are not read again
-assay.collect.record.x_assemble__mutmut_2@6aa62c97: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
-assay.collect.record.x_assemble__mutmut_93@96b720e6: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_125@ae184b03: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_137@0e96839e: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_377@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_381@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_382@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_383@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_384@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_385@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_386@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_3@fffd1bc1: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
+assay.collect.record.x_assemble__mutmut_94@8c51e8b9: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_126@fcdfed58: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_151@8dce7146: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_184@7e4be1a4: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_224@ec2a73f1: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_382@0d292432: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_386@49b0d24c: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_391@53a5a57f: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
 
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
