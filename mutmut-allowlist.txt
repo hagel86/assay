@@ -660,3 +660,4 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_13@b3d87b46: the place
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeholder of 'XXXX' exempts only the word 'XXXX', which looks as little like a credential as anything
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
