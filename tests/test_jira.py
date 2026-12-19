@@ -570,6 +570,23 @@ def test_the_tracker_request_carries_the_username_of_username_env(
     assert (request.token, request.token_name) == (TOKEN, "ASSAY_JIRA_TOKEN")
 
 
+def test_an_unset_tracker_reference_is_reported_by_the_dry_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An absent username_env is reported the way an unset token_env is: the run's
+    # dry run answers no, by the reference's path, and resolves no value.
+    monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
+    monkeypatch.delenv("ASSAY_JIRA_USER", raising=False)
+    config = write_config(tmp_path, [jira_source_entry("a", "acme/a")])
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "a: credentials: no" in out
+    assert USER not in out
+
+
 def request_of(tmp_path: Path, backend: ScriptedBackend, **source_extra: Any) -> Any:
     """A ProviderRequest as a run builds it for a jira source, from a written config."""
     loaded = load_config(write_config(tmp_path, [jira_source_entry("a", REPO, **source_extra)]))
