@@ -37,7 +37,7 @@ from assay.eval.sandbox.setup import TreeNotBroughtBack, bare_spec
 from assay.eval.store import EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeBuildError, TreeCache
-from assay.eval.trial import TrialError, TrialOutcome, render_prompt
+from assay.eval.trial import TrialOutcome, render_prompt
 from assay.eval.types import EvalConfig, ReplaySpec, prompt_hash
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
@@ -796,33 +796,21 @@ def test_a_command_that_ends_well_and_leaves_a_directory_closed_has_the_director
     tmp_path: Path,
 ) -> None:
     # A directory the command left unreadable under a root that can be read is named in the
-    # listing, as on the Docker backend, and refused nowhere: the agent runs, and the tree
-    # cannot be taken back from its sandbox. The copy is opened again once that sandbox is
-    # gone, so the trial's directory is taken away after it, and the trial's next run finds
-    # nothing closed where it makes its copy.
+    # listing, as on the Docker backend, and refused nowhere: the agent's sandbox is made over
+    # the tree. The copy is opened again once that sandbox is gone, so the trial's directory is
+    # taken away after it, and the trial's next run finds nothing closed where it makes its copy.
     def closes(work: Path) -> None:
         (work / "gen" / "sub").mkdir(parents=True)
         (work / "gen" / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
         os.chmod(work / "gen" / "sub", 0o000)
 
     closing = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), closes)
-    with _trial(tmp_path) as (trees, task, cfg, _store, _cat, trial):
-        where = tmp_path / "work" / "trials" / trial.trial_id
+    sandbox = FakeSetupBackend(script=[closing, _agent()])
 
-        with pytest.raises(TrialError):
-            setup.execute_trial(
-                trial,
-                task,
-                cfg.arms[0],
-                FakeAdapter(script=[_step_ok()]),
-                FakeSetupBackend(script=[closing, _agent()]),
-                trees,
-                Grader(FakeTestRunner([(0, _pass_log())])),
-                cfg,
-                workdir=tmp_path / "work",
-            )
+    ran = _run(tmp_path, steps=[], sandbox=sandbox)
 
-        assert not where.exists()
+    assert _asked(ran.sandbox) == _WITH_SETUP
+    assert not (ran.work / "trials" / ran.outcome.trial.trial_id).exists()
 
 
 def test_a_directory_a_run_before_left_closed_is_opened_again_where_the_copy_is_made(
