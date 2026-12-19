@@ -703,3 +703,20 @@ assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede alway
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.web.eval_pages.x__trends_of__mutmut_63@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
 assay.web.eval_pages.x__trends_of__mutmut_103@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
+# eval.baseline on the page: what the record always carries, and what no quoting escapes
+assay.web.eval_extra.x_baseline_note__mutmut_4@2130c0a3: the piece is written only of a run whose baseline blob is there, so the fallback of the or is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_24@7d025457: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_26@e9870210: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_29@90604f0b: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_39@3e2afb50: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_41@77a926a2: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_44@d8fd27bb: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_48@c63b0ce8: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_50@f52561a1: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_53@911b1e53: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_57@5aae8851: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_59@9ed9942d: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_baseline_note__mutmut_62@234b082b: the record always carries the key, so the default of the get is read nowhere
+assay.web.eval_extra.x_runs_row__mutmut_24@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
+assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
+assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
