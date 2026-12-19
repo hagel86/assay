@@ -304,3 +304,36 @@ def test_a_staging_whose_directory_a_run_before_left_closed_is_taken_away(tmp_pa
         assert not staging.exists()
     finally:
         _reopen(dest.parent)
+
+
+def test_each_branch_of_a_closed_tree_is_opened_whichever_is_read_first(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    _closed(work / "first")
+    _closed(work / "second")
+
+    open_again(work)
+
+    assert stat.S_IMODE((work / "first").stat().st_mode) & 0o700 == 0o700
+    assert stat.S_IMODE((work / "second").stat().st_mode) & 0o700 == 0o700
+
+
+def test_a_link_to_a_directory_outside_is_not_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("kept\n", encoding="utf-8")
+    os.chmod(outside, 0o500)
+    work = tmp_path / "work"
+    (work / "gen").mkdir(parents=True)
+    (work / "gen" / "made.txt").write_text("made\n", encoding="utf-8")
+    os.chmod(work / "gen", 0o000)
+    (work / "elsewhere").symlink_to(outside, target_is_directory=True)
+    try:
+        open_again(work)
+
+        assert stat.S_IMODE(work.stat().st_mode) & 0o700 == 0o700
+        assert stat.S_IMODE((work / "gen").stat().st_mode) & 0o700 == 0o700
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+        assert [one.name for one in outside.iterdir()] == ["kept.txt"]
+    finally:
+        os.chmod(work / "gen", 0o700)
+        os.chmod(work, 0o700)
