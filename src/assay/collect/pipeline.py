@@ -535,6 +535,7 @@ def _take_pull(
         first_commit_at = min((commit.author_at for commit in commits), default=None)
     assembled = assemble(
         catalog,
+        inline_tests=split.ambiguous,
         effective=effective,
         pull=pull,
         base_commit=base_commit,
@@ -556,9 +557,15 @@ def _take_pull(
         return None, decisions
     if journal is not None:
         # A flake-pruned record (E7), one with a test excused from B by a build failure,
-        # and one whose statement the pull's own text stood for never auto-admit: each
-        # waits for review, and the funnel counts it there rather than among the admitted.
-        waits = validation.flake_pruned or bool(validation.excused_tests) or statement is not None
+        # one whose statement the pull's own text stood for, and one whose gold patch
+        # holds a test (5.3) never auto-admit: each waits for review, and the funnel
+        # counts it there rather than among the admitted.
+        waits = (
+            validation.flake_pruned
+            or bool(validation.excused_tests)
+            or statement is not None
+            or bool(assembled.inline_tests)
+        )
         outcome = "review" if waits else "admitted"
         journal.candidate_finished(source.id, assembled.task_id, outcome, None, None)
     return assembled.task_id, decisions

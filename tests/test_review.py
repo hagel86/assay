@@ -296,6 +296,14 @@ def test_an_unknown_leak_flag_rates_nothing_by_itself(tmp_path: Path) -> None:
         assert queue.item_severity(stored(catalog, 1)) == 0
 
 
+def test_an_item_whose_gold_patch_holds_a_test_rates_severity_1(tmp_path: Path) -> None:
+    # COLLECTOR 12: the test the grader runs may be the agent's to write.
+    with FileCatalog(tmp_path) as catalog:
+        store_pending(catalog, 1, inline_tests=("src/mod.py",))
+
+        assert queue.item_severity(stored(catalog, 1)) == 1
+
+
 def test_the_cli_reports_the_severity_of_the_queue_and_one_item(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -310,6 +318,49 @@ def test_the_cli_reports_the_severity_of_the_queue_and_one_item(
     assert main(["review", "show", pending_id(1), "--config", str(config), "--json"]) == 0
     view = json.loads(capsys.readouterr().out)
     assert view["severity"] == 2
+
+
+def test_review_show_names_the_tests_inside_the_gold_patch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1, inline_tests=("src/refund.py", "src/gateway.py"))
+
+    assert main(["review", "show", pending_id(1), "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "tests inside the gold patch: src/refund.py, src/gateway.py" in out
+
+    capsys.readouterr()
+    assert main(["review", "show", pending_id(1), "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view.get("inline_tests") == ["src/refund.py", "src/gateway.py"]
+
+
+def test_review_show_says_the_gold_patch_holds_no_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1)
+
+    assert main(["review", "show", pending_id(1), "--config", str(config)]) == 0
+    assert "tests inside the gold patch: -" in capsys.readouterr().out
+
+
+def test_an_item_whose_gold_patch_holds_a_test_needs_a_bucket_and_a_brief(tmp_path: Path) -> None:
+    # Severity 1 approves only with a bucket and a brief, as for any flag above zero.
+    with FileCatalog(tmp_path) as catalog:
+        task_id = store_pending(catalog, 1, inline_tests=("src/mod.py",))
+
+        with pytest.raises(ApprovalRequirements) as excinfo:
+            queue.approve(catalog, task_id, reviewer=REVIEWER, decided_at=DECIDED)
+        assert "severity 1" in str(excinfo.value)
+
+        admitted = queue.approve(
+            catalog, task_id, reviewer=REVIEWER, bucket="1_4_h", brief=BRIEF, decided_at=DECIDED
+        )
+        assert admitted.admission_status is AdmissionStatus.ADMITTED
 
 
 # --- reject and request-changes: verdicts and their audit rows -----------------------------------

@@ -529,6 +529,39 @@ def test_show_of_an_unknown_id_exits_1_with_a_clear_message(
     assert f"no record is stored for {tid(9999)}" in capsys.readouterr().err
 
 
+def test_show_names_the_tests_inside_the_gold_patch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821, inline_tests=("src/refund.py", "src/gateway.py"))
+
+    assert main(["catalog", "show", tid(4821), "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "tests inside the gold patch: src/refund.py, src/gateway.py" in out
+
+    capsys.readouterr()
+    assert main(["catalog", "show", tid(4821), "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["gates"].get("inline_tests") == ["src/refund.py", "src/gateway.py"]
+
+
+def test_show_of_a_clean_record_says_the_gold_patch_holds_no_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store(catalog, 4821)
+
+    assert main(["catalog", "show", tid(4821), "--config", str(config)]) == 0
+    assert "tests inside the gold patch: -" in capsys.readouterr().out
+
+    capsys.readouterr()
+    assert main(["catalog", "show", tid(4821), "--config", str(config), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["gates"].get("inline_tests") == []
+
+
 def test_show_json_names_the_gates_verdicts_tier_and_blob_references(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
