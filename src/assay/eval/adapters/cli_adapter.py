@@ -182,5 +182,7 @@ class CliAdapter(HarnessAdapter):
         failed_exit = (
             result.exit_code is not None and result.exit_code != 0 and not result.timed_out
         )
-        crashed = failed_exit or (self.spec.usage != "none" and not ok)
+        # A harness that names no usage never crashes for its output: what it reads of the
+        # count is whether the output could be read at all, and that is all `crashed` reads.
+        crashed = failed_exit or not ok
         return AgentReport(usage=usage, events=(), crashed=crashed)
