@@ -226,7 +226,9 @@ assay.collect.validation.x__validate__mutmut_204@79689c0d: at_base is read only 
 # collect.diffsplit
 assay.collect.diffsplit.x__calls_test__mutmut_37@85ec5154: occurrences of test( and describe( cannot overlap (the call text is no suffix of itself at one offset), so searching from index + 2 skips what index + 1 searched, nothing
 assay.collect.diffsplit.x__declares_test__mutmut_42@a7ea7ab1: a parenthesis at the index the scan skips can open no name (the character before it is a parenthesis, so the identifier it would name is empty), and no walk back reads it, so searching from index + 2 skips what index + 1 searched, nothing
-assay.collect.diffsplit.x__strings_after__mutmut_24@60f49d16: two different three-quote markers cannot begin at the same index, so <= reads what < reads
+assay.collect.diffsplit.x__strings_after__mutmut_1@640996b3: str.find reads a None start as "from the beginning", the scan position 0 gives
+assay.collect.diffsplit.x__strings_after__mutmut_2@62a758da: every line the heuristic reads leads with its diff marker (+, -, a space, @@ or \), so a three-quote marker can never begin at index 0 and find from 1 reads what find from 0 reads
+assay.collect.diffsplit.x__strings_after__mutmut_32@60f49d16: two different three-quote markers cannot begin at the same index, so <= reads what < reads
 
 # review.queue
 assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
