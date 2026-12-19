@@ -204,3 +204,98 @@ class _Raising(_Echo):
 def test_an_adapter_that_cannot_report_on_output_that_says_nothing_is_refused(on: str) -> None:
     with pytest.raises(ValueError, match="cannot read"):
         check_adapter_contract(_Raising(on), _ctx_of())
+
+
+class _Writer(HarnessAdapter):
+    """An adapter whose invocation is the echo's, with files of the trial's inputs of its own."""
+
+    kind: ClassVar[str] = "writer"
+
+    def __init__(self, spec: HarnessSpec | None = None, *, files: dict[str, bytes]) -> None:
+        super().__init__(spec or HarnessSpec(name="writer", adapter="writer"))
+        self.files = files
+
+    def invocation(self, ctx: TrialContext) -> Invocation:
+        return Invocation(argv=("/bin/agent",), env={}, stdin=None, files=dict(self.files))
+
+    def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
+        return _SURE
+
+
+def test_an_adapter_that_writes_the_placeholder_into_a_file_of_the_trial_s_inputs_is_refused() -> (
+    None
+):
+    # The files are written before any sandbox is made, so the placeholder is nowhere to be
+    # filled there: written into one, the credential's stand-in is kept with the trial.
+    ctx = _ctx_of(credential=_PLACEHOLDER)
+    adapter = _Writer(files={"assay-mcp.json": f'{{"K": "{_PLACEHOLDER}"}}'.encode("utf-8")})
+
+    with pytest.raises(AssertionError) as refused:
+        check_adapter_contract(adapter, ctx)
+
+    assert "embedded a credential" in str(refused.value)
+    assert "assay-mcp.json" in str(refused.value)
+
+
+def test_an_adapter_that_leaves_a_sandbox_s_word_unfilled_in_a_file_is_refused() -> None:
+    ctx = _ctx_of(credential=_PLACEHOLDER)
+    adapter = _Writer(files={"assay-mcp.json": b'{"K": "{credential}"}'})
+
+    with pytest.raises(AssertionError) as refused:
+        check_adapter_contract(adapter, ctx)
+
+    assert "{credential}" in str(refused.value)
+
+
+def test_an_adapter_that_leaves_the_address_unfilled_in_a_file_is_refused() -> None:
+    ctx = _ctx_of(credential=_PLACEHOLDER)
+    adapter = _Writer(files={"assay-mcp.json": b'{"url": "{base_url}"}'})
+
+    with pytest.raises(AssertionError) as refused:
+        check_adapter_contract(adapter, ctx)
+
+    assert "{base_url}" in str(refused.value)
+
+
+def test_the_cli_adapter_s_servers_file_is_held_to_the_contract() -> None:
+    # A server's environment value naming what a sandbox gives after the trial's inputs are
+    # written is refused at the config; built in code it reaches the file, and the contract
+    # is what says it.
+    from dataclasses import replace as replace_dataclass
+
+    from assay.eval.adapters.cli_adapter import CliAdapter
+    from assay.eval.types import McpServer, ToolsSpec
+
+    ctx = _ctx_of(credential=_PLACEHOLDER)
+    harness = HarnessSpec(
+        name="a",
+        adapter="cli",
+        command=("/bin/x",),
+        mcp_args=("--mcp-config", "{mcp_config}"),
+    )
+    ctx = replace_dataclass(
+        ctx, tools=ToolsSpec(mcp_servers=(McpServer("m", ("x",), (("K", "{credential}"),)),))
+    )
+
+    with pytest.raises(AssertionError) as refused:
+        check_adapter_contract(CliAdapter(harness), ctx)
+
+    assert "assay-mcp.json" in str(refused.value)
+
+
+def test_the_claude_code_adapter_s_servers_file_is_held_to_the_contract() -> None:
+    from dataclasses import replace as replace_dataclass
+
+    from assay.eval.adapters.claude_code import ClaudeCodeAdapter
+    from assay.eval.types import McpServer, ToolsSpec
+
+    ctx = _ctx_of(credential=_PLACEHOLDER)
+    harness = HarnessSpec(name="cc", adapter="claude_code", command=("/bin/claude", "-p"))
+    ctx = replace_dataclass(
+        ctx, tools=ToolsSpec(mcp_servers=(McpServer("m", ("x",), (("K", "{credential}"),)),))
+    )
+
+    with pytest.raises(AssertionError) as refused:
+        check_adapter_contract(ClaudeCodeAdapter(harness), ctx)
+
+    assert "assay-mcp.json" in str(refused.value)
