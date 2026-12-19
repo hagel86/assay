@@ -189,9 +189,7 @@ def test_a_mirror_prefix_that_is_not_one_is_refused(prefix: str, why: str) -> No
 def test_a_mirror_prefix_that_is_not_a_string_is_refused_naming_the_key() -> None:
     problems = problems_of(with_environment(mirror_prefix=42))
 
-    assert problems == [
-        "sources[0].environment.mirror_prefix: expected a string"
-    ], problems
+    assert problems == ["sources[0].environment.mirror_prefix: expected a string"], problems
 
 
 def test_a_mirror_placeholder_without_a_mirror_is_refused_naming_the_key() -> None:
