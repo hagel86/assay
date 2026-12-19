@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from assay.collect.environment import Recipe, build_recipe, lint_dockerfile
-from assay.docker import DockerTestRunner, resolve_image_digest
+from assay.docker import DockerTestRunner, overlay_install, resolve_image_digest
 
 IMAGE_TAG = "python:3.11-slim"
 TIMEOUT = timedelta(minutes=5)

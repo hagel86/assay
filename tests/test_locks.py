@@ -151,9 +151,14 @@ def test_the_names_the_default_list_knows_are_read_at_any_depth(tmp_path: Path) 
 
 
 def test_a_file_the_default_list_does_not_name_is_not_read(tmp_path: Path) -> None:
-    tree = make_tree(tmp_path, [("conan.lock", b"pkgs\n"), ("notes.txt", b"...\n")])
+    # "notes.txt" sorts before "requirements.lock": a walk that stops at a file the
+    # list does not name would miss the lock behind it
+    tree = make_tree(
+        tmp_path,
+        [("conan.lock", b"pkgs\n"), ("notes.txt", b"...\n"), ("requirements.lock", b"one\n")],
+    )
 
-    assert lock_digest(tree) == ""
+    assert lock_digest(tree) == expected_digest([("requirements.lock", b"one\n")])
 
 
 def test_a_configured_glob_adds_names(tmp_path: Path) -> None:
@@ -197,11 +202,12 @@ def test_the_default_list_names_the_lockfiles_six_managers_leave_in_evidence() -
 
 def test_a_symlink_named_for_a_lockfile_is_not_followed(tmp_path: Path) -> None:
     outside = make_tree(tmp_path / "outside", [("real.lock", b"secret contents\n")])
-    tree = tmp_path / "tree"
-    tree.mkdir()
+    tree = make_tree(tmp_path / "tree", [("requirements.lock", b"requests==2.31.0\n")])
     os.symlink(outside / "real.lock", tree / "Cargo.lock")
 
-    assert lock_digest(tree) == ""
+    # the symlink sorts before the real lock: a walk that stops at the link would
+    # miss the lock behind it
+    assert lock_digest(tree) == expected_digest([("requirements.lock", b"requests==2.31.0\n")])
 
 
 def test_a_symlinked_directory_is_not_descended(tmp_path: Path) -> None:

@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -115,7 +117,53 @@ def test_an_entry_put_is_read_back(tmp_path: Path) -> None:
     assert entry.how == "overlaid"
     assert entry.command == ("pip", "install", "-e", ".")
     assert entry.lock_digest == "sha256:" + "cd34" * 16
-    assert entry.created_at != ""  # the entry says when it was made
+    assert datetime.fromisoformat(entry.created_at) is not None  # the entry says when
+    assert entry.created_at.endswith("+00:00")  # an aware stamp, UTC as the catalog's
+
+
+def test_a_put_over_an_existing_cache_keeps_working(tmp_path: Path) -> None:
+    cache = ImageCache(tmp_path)
+    put(cache)
+
+    put(cache, image=OTHER)
+
+    entry = cache.get(KEY)
+    assert entry is not None and entry.image == OTHER
+
+
+def test_a_put_makes_its_directory_whole(tmp_path: Path) -> None:
+    # the cache sits under a parent that is not there yet, and the put makes both
+    cache = ImageCache(tmp_path / "catalog" / "images")
+
+    put(cache)
+
+    assert cache.get(KEY) is not None
+
+
+def test_the_entry_is_written_as_sorted_ascii_json(tmp_path: Path) -> None:
+    cache = ImageCache(tmp_path)
+
+    put(cache)
+
+    body = (cache.root / f"{KEY}.json").read_text(encoding="utf-8")
+    keys = re.findall(r'"([a-z_]+)":', body)
+    assert keys == sorted(keys) == ["command", "created_at", "how", "image", "lock_digest"]
+    assert body.isascii()
+
+
+def test_a_failed_cleanup_does_not_fail_the_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = ImageCache(tmp_path)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError("the temporary file is already gone")
+
+    monkeypatch.setattr(Path, "unlink", boom)
+
+    put(cache)
+
+    assert cache.get(KEY) is not None
 
 
 def test_a_recipe_entry_puts_the_defaults(tmp_path: Path) -> None:
@@ -168,8 +216,29 @@ def test_a_key_with_no_entry_is_absent(tmp_path: Path) -> None:
         b' "how": "rebuilt", "command": [], "lock_digest": ""}',
         b'{"image": ' + json.dumps(DIGEST).encode() + b', "created_at": "x",'
         b' "how": "built", "command": ["pip"], "lock_digest": "", "extra": 1}',
+        b'{"image": 123, "created_at": "x", "how": "built", "command": [], "lock_digest": ""}',
+        b'{"image": ' + json.dumps(DIGEST).encode() + b', "created_at": "x",'
+        b' "how": "built", "command": [], "lock_digest": 5}',
+        b'{"image": ' + json.dumps(DIGEST).encode() + b', "created_at": "",'
+        b' "how": "built", "command": [], "lock_digest": ""}',
+        b'{"image": ' + json.dumps(DIGEST).encode() + b', "created_at": "x",'
+        b' "how": "built", "command": "pip", "lock_digest": ""}',
+        b'{"image": ' + json.dumps(DIGEST).encode() + b', "created_at": "x",'
+        b' "how": "built", "command": [1], "lock_digest": ""}',
     ],
-    ids=["torn", "not-json", "no-digest-shape", "no-image", "unknown-how", "unknown-key"],
+    ids=[
+        "torn",
+        "not-json",
+        "no-digest-shape",
+        "no-image",
+        "unknown-how",
+        "unknown-key",
+        "image-not-text",
+        "lock-not-text",
+        "when-empty",
+        "command-not-a-list",
+        "command-not-words",
+    ],
 )
 def test_an_unreadable_entry_is_absent(tmp_path: Path, body: bytes) -> None:
     cache = ImageCache(tmp_path)

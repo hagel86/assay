@@ -623,9 +623,7 @@ def build_recipe(
     carries the isolation, and per-candidate excludes remain an open call.
     """
     with staged_recipe(recipe, exclude=exclude, test_paths=test_paths) as (staged, _digest):
-        return build_image(
-            staged / recipe.path.name, staged, tag, process=process, secrets=secrets
-        )
+        return build_image(staged / recipe.path.name, staged, tag, process=process, secrets=secrets)
 
 
 # --- the context digest, the overlay and the reuse (COLLECTOR 5.4, reuse before rebuild)
