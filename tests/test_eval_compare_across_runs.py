@@ -324,7 +324,7 @@ def test_with_one_arm_chosen_the_arms_that_can_pair_with_it_are_offered_and_the_
     assert (
         f'<option value="{RUN}:{ARM_A}">{RUN}: {ARM_A} (m1)'
         " · 2026-12-10 21:00 UTC · running · 1 infra error"
-        " — the same tasks and prompt</option>\n" in (page)
+        " — the same tasks, prompt and setup</option>\n" in (page)
     )
     # another run over other tasks: not offered, and it says why
     assert (

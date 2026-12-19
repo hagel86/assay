@@ -848,7 +848,13 @@ def _compare_page(
     if (again := _twice(arms)) is not None:
         return pages.said(t, 404, "Not found", f"a pair is two arms, got {again} twice")
     options = ""
-    runs = store.list_runs()
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside these functions is as it was.
+    from assay.eval.setup import setup_known
+
+    # Each run with its setup as a comparison reads it: an arm is offered with another only
+    # where their runs' setup is the same, as `assay eval compare` ranks them.
+    runs = [replace(one, setup_hash=setup_known(store, one)) for one in store.list_runs()]
     # The run of a reference is what stands before its last colon, as ``ArmRef.parse`` reads it.
     chosen = [run for run in runs if any(ref.rpartition(":")[0] == run.run_id for ref in arms)]
     against = chosen[0] if len(arms) == 1 and chosen else None
@@ -977,20 +983,27 @@ def _pairs(a: EvalRun, b: EvalRun) -> bool:
 
 def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
     """How ``b``'s run differs from ``a``'s in what a comparison needs equal, or that it is
-    the same."""
-    tasks, prompt = _differences(a, b)
-    if tasks and prompt:
-        return "another task set and prompt template"
-    if tasks:
-        return "another task set"
-    if prompt:
-        return "another prompt template"
-    return "the same tasks and prompt"
+    the same. The runs are read with their setup as a comparison reads it."""
+    named = [
+        word
+        for word, differs in zip(
+            ("task set", "prompt template", "setup"), _differences(a, b), strict=True
+        )
+        if differs
+    ]
+    if not named:
+        return "the same tasks, prompt and setup"
+    return "another " + (", ".join(named[:-1]) + " and " if len(named) > 1 else "") + named[-1]
 
 
-def _differences(a: EvalRun, b: EvalRun) -> tuple[bool, bool]:
-    """Whether ``b``'s run has another task set than ``a``'s, and another prompt template."""
-    return a.task_set_hash != b.task_set_hash, a.prompt_hash != b.prompt_hash
+def _differences(a: EvalRun, b: EvalRun) -> tuple[bool, bool, bool]:
+    """Whether ``b``'s run has another task set than ``a``'s, another prompt template, and
+    another setup."""
+    return (
+        a.task_set_hash != b.task_set_hash,
+        a.prompt_hash != b.prompt_hash,
+        a.setup_hash != b.setup_hash,
+    )
 
 
 def _verdict_words(one: Comparison) -> str:
@@ -1266,15 +1279,29 @@ def _cohort(t: Pen, cohort: Cohort) -> str:
     """The header of the cohort charted: its task set and prompt template by the first eight
     characters of each hash, the tasks planned among its arms and its budget — or that the
     arms' budgets differ — and a warning for each of budget, sandbox backend and assay
-    version the arms do not hold alike."""
+    version the arms do not hold alike. Where the cohort ran under a setup command, the setup
+    is said too, by the first eight characters of its hash; a cohort that recorded none says
+    nothing of it."""
     budgets = {one.run.budget_json for one in cohort.members}
-    return _COHORT.format(
+    header = _COHORT.format(
         task_set=t(cohort.task_set_hash[7:15]),
         prompt=t(cohort.prompt_hash[7:15]),
         tasks=cohort.n_tasks,
         budget=t(budgets.pop() if len(budgets) == 1 else _BUDGET_DIFFERS),
         warnings=_warnings(t, cohort.members),
     )
+    # Imported in the function, as `_compare_page` does.
+    from assay.eval.setup import NO_SETUP
+
+    if cohort.setup_hash == NO_SETUP:
+        return header
+    held = cohort.setup_hash
+    said = (
+        f"<code>{t(held[7:15])}</code>"
+        if held.startswith("sha256:")
+        else t(held.partition(" in ")[0])
+    )
+    return header.replace("<dt>Tasks</dt>", f"<dt>Setup</dt><dd>{said}</dd>\n<dt>Tasks</dt>", 1)
 
 
 def _alike(values: Sequence[str]) -> bool:

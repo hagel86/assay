@@ -269,3 +269,26 @@ def test_a_resume_keeps_the_setup_the_run_stored(tmp_path: Path) -> None:
     with FileCatalog(plain.catalog_path()) as cat:
         stored = EvalStore(cat).get_run(first.run_id)
     assert stored is not None and stored.setup_hash == setup.hash_of(named, _tasks_of(named))
+
+
+def test_a_resume_of_a_run_that_recorded_no_setup_invents_none(tmp_path: Path) -> None:
+    # A run made where each trial kept its setup and the run kept none of it. Resumed under
+    # the config it was made with, its trials run the command again and keep that; the run
+    # keeps what it stored, and none is invented for it.
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
+    named = _sources(plain, src1=("make", "deps", "--offline"))
+    first = _run(named, trees, _fails(_TRIALS))
+    assert first.exit_code == 2 and first.run_id is not None
+    with FileCatalog(plain.catalog_path()) as cat:
+        with cat.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET setup_hash = NULL WHERE run_id = ?", (first.run_id,))
+
+    again = _run(named, trees, _passes(_TRIALS, setup=True), resume=first.run_id)
+
+    assert (again.exit_code, again.completed_trials) == (0, first.completed_trials)
+    with FileCatalog(plain.catalog_path()) as cat:
+        stored = EvalStore(cat).get_run(first.run_id)
+        kept = EvalStore(cat).setup_records(first.run_id)
+    assert stored is not None and stored.setup_hash is None
+    # Every trial of the run ran the command again and kept that.
+    assert len(kept) == first.planned_trials and all(one.seconds == 1.0 for one in kept)

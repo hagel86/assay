@@ -1,0 +1,167 @@
+"""The compare page and the trends page pair runs as `assay eval compare` does: by the tasks,
+the prompt and the setup their trials ran. An arm of a run under another setup is held back in
+the picker and says why, and chosen all the same it is of another cohort and is not charted
+with the first. A run whose setup command is not recorded is a cohort of its own. On the
+trends a point under another setup is joined to no line and names the change."""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from test_catalog_store import FakeClock
+from test_edit_statement import NOW, TASK_ID
+from test_web_app import Site
+from test_web_eval_pages import (
+    ARM_A,
+    CATALOG,
+    PAIR,
+    _cells,
+    _compare_path,
+    _terms,
+    make_run,
+    make_trial,
+)
+from test_web_eval_pages import paired as paired
+from test_web_eval_pages import site as site
+from test_web_eval_trends import AT_HAND, FIRST, TREND, _wave, opened
+
+from assay.catalog.store import FileCatalog
+from assay.eval.config import load_eval_config
+from assay.eval.metrics import BY_HARNESS, cohorts, trends
+from assay.eval.store import EvalStore, SetupRecord
+from assay.types import Outcome
+
+SETUP = "sha256:" + "e" * 64  # what a run records whose trials ran one setup command
+TOOLED = "tooled-2026-12-11"  # a run that recorded that setup
+ALIKE = "alike-2026-12-12"  # another that recorded the same
+BLIND = "blind-2026-12-13"  # one that recorded none
+LOST = "lost-2026-12-14"  # one that ran a command whose hash it did not record
+# The runs the site already holds recorded no setup and kept none: they read as `none`.
+THEIRS = (PAIR, BLIND)
+
+
+def _said(page: str, ref: str) -> str:
+    """How the picker offers ``ref``: the opening of its option, without the arm's own line."""
+    found = re.search(rf'<option value="{ref}"([^>]*)>(.*?)</option>', page)
+    assert found is not None, ref
+    held, line = str(found[1]), str(found[2])
+    return ("held" if "disabled" in held else "offered") + " " + line.partition(" — ")[2]
+
+
+@pytest.fixture
+def tooled(paired: Site, tmp_path: Path) -> Site:
+    """``paired``, with four more finished runs over the same tasks and prompt, each of one
+    arm with one passed trial: ``TOOLED`` and ``ALIKE`` recording ``SETUP``, ``BLIND``
+    recording none, and ``LOST`` keeping a setup record for its trial and no hash."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    for days, run_id, held in (
+        (1, TOOLED, SETUP),
+        (2, ALIKE, SETUP),
+        (3, BLIND, "none"),
+        (4, LOST, None),
+    ):
+        with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=days))) as cat:
+            store = EvalStore(cat)
+            make_run(store, cat, config, run_id, (ARM_A,), status="finished")
+            trial = make_trial(store, run_id, ARM_A, TASK_ID, Outcome.PASSED)
+            if held is None:
+                store.note_setup(SetupRecord(trial.trial_id, 1.0, ("deps",)))
+            else:
+                with cat.transaction() as conn:
+                    conn.execute(
+                        "UPDATE eval_runs SET setup_hash = ? WHERE run_id = ?", (held, run_id)
+                    )
+    return paired
+
+
+# --- the compare page ---------------------------------------------------------------------------
+
+
+def test_an_arm_of_a_run_under_another_setup_is_held_back_and_says_why(tooled: Site) -> None:
+    # A run that recorded no setup and ran none: offered are the arms of runs that recorded
+    # none, and held are those of runs that recorded a command or ran one they did not record.
+    page = tooled.get(_compare_path(f"{PAIR}:{ARM_A}")).text
+
+    assert _said(page, f"{TOOLED}:{ARM_A}") == "held another setup"
+    assert _said(page, f"{ALIKE}:{ARM_A}") == "held another setup"
+    assert _said(page, f"{LOST}:{ARM_A}") == "held another setup"
+    assert _said(page, f"{BLIND}:{ARM_A}") == "offered the same tasks, prompt and setup"
+
+
+def test_the_arms_of_a_run_under_the_same_setup_are_offered_and_the_rest_are_held(
+    tooled: Site,
+) -> None:
+    page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}")).text
+
+    assert _said(page, f"{ALIKE}:{ARM_A}") == "offered the same tasks, prompt and setup"
+    for other in (*THEIRS, LOST):
+        assert _said(page, f"{other}:{ARM_A}") == "held another setup"
+
+
+def test_arms_of_runs_under_another_setup_are_of_two_cohorts_and_only_the_first_is_charted(
+    tooled: Site,
+) -> None:
+    first = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}", f"{PAIR}:{ARM_A}")).text
+
+    (row,) = _cells(first, "<h2>Pairs</h2>")
+    assert row[2] == f"unmatched (setup hashes differ: {SETUP} in {TOOLED}, not recorded in {PAIR})"
+    # The cohort charted is the first arm's, and its header says the setup it ran under; the
+    # other arm is of another cohort and is not charted with it.
+    assert ["Setup", SETUP[7:15]] in _terms(first)
+    assert "not charted: other cohort" in first
+
+    second = tooled.get(_compare_path(f"{PAIR}:{ARM_A}", f"{TOOLED}:{ARM_A}")).text
+
+    (row,) = _cells(second, "<h2>Pairs</h2>")
+    assert row[2] == f"unmatched (setup hashes differ: not recorded in {PAIR}, {SETUP} in {TOOLED})"
+    assert all(term != "Setup" for term, _ in _terms(second))
+    assert "not charted: other cohort" in second
+
+
+def test_arms_are_grouped_by_the_setup_their_runs_ran_too(tmp_path: Path, tooled: Site) -> None:
+    with FileCatalog(tmp_path / CATALOG) as cat:
+        store = EvalStore(cat)
+        groups = cohorts(
+            store,
+            *(f"{run_id}:{ARM_A}" for run_id in (PAIR, TOOLED, ALIKE, LOST, BLIND)),
+        )
+
+    # A group's arms in the order they were named, and the groups in the order of the first
+    # arm in each: a run that ran a command nobody recorded is a group of its own.
+    assert [
+        (getattr(one, "setup_hash", None), [str(member.ref) for member in one.members])
+        for one in groups
+    ] == [
+        ("none", [f"{PAIR}:{ARM_A}", f"{BLIND}:{ARM_A}"]),
+        (SETUP, [f"{TOOLED}:{ARM_A}", f"{ALIKE}:{ARM_A}"]),
+        (f"an unrecorded setup command in {LOST}", [f"{LOST}:{ARM_A}"]),
+    ]
+
+
+# --- the trends ---------------------------------------------------------------------------------
+
+
+def test_a_point_under_another_setup_is_joined_to_no_line_and_names_the_change(
+    site: Site, tmp_path: Path
+) -> None:
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _wave(clock, store, catalog, configs, "blind-1", {ARM_A: {}})
+        for run_id in ("tooled-1", "tooled-2"):
+            _wave(clock, store, catalog, configs, run_id, {ARM_A: {}})
+            with catalog.transaction() as conn:
+                conn.execute(
+                    "UPDATE eval_runs SET setup_hash = ? WHERE run_id = ?", (SETUP, run_id)
+                )
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_HARNESS, "m1")
+
+    (series,) = found.series
+    # The change is named and no line joins across it; two points under one setup are joined.
+    assert [(one.run.run_id, one.joined, one.differences) for one in series.moments] == [
+        ("blind-1", True, ()),
+        ("tooled-1", False, ("setup",)),
+        ("tooled-2", True, ()),
+    ]
