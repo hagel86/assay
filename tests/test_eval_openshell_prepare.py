@@ -17,9 +17,10 @@ from typing import Any
 import pytest
 from test_eval_openshell_backend import _DERIVED, _backend, _credentialed
 
-from assay.eval.sandbox.base import SandboxError, SandboxSpec
+from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxSpec
 from assay.eval.sandbox.openshell_backend import CliResult
 from assay.eval.sandbox.openshell_inside import HELPER_MARK, RUN
+from assay.eval.sandbox.setup import TreeNotBroughtBack
 from assay.testing.fake_openshell import FakeOpenShell, FakeSandbox
 
 _TIMEOUT = timedelta(seconds=30)
@@ -338,6 +339,31 @@ def test_a_tree_that_cannot_be_brought_back_leaves_the_host_s_tree_as_it_was(
     assert [one.name for one in spec.work_tree.parent.iterdir() if one.name != "harness"] == ["w"]
     assert _said(cli)[-1] == "delete"
     assert cli.sandboxes == {}
+
+
+def _how_it_ended(refusal: SandboxError) -> ExecResult | None:
+    """How the command ended, where the refusal carries it: the backend's own refusal of a
+    tree it could not bring back, and no other."""
+    return refusal.result if isinstance(refusal, TreeNotBroughtBack) else None
+
+
+def test_where_the_command_ran_and_its_tree_cannot_be_brought_back_how_it_ended_comes_with_it(
+    tmp_path: Path,
+) -> None:
+    # The command ran and ended well, and made a link as a virtual environment does. The tree
+    # is refused on its way out; the trial is told the command ran, and how it ended.
+    cli = _Double(
+        [_BEFORE, _AFTER], does=_installs, hand_back=CliResult(0, _archive_with_link(), b"", False)
+    )
+    backend = _backend(cli)
+
+    with pytest.raises(SandboxError, match="'./latest' is a link") as refused:
+        backend.prepare(
+            _loaded(_tree(tmp_path / "w")), ["make"], timeout=_TIMEOUT, max_output_bytes=4096
+        )
+
+    ended = _how_it_ended(refused.value)
+    assert ended is not None and (ended.exit_code, ended.timed_out) == (0, False)
 
 
 def test_a_setup_command_is_refused_in_a_sandbox_that_has_a_provider(tmp_path: Path) -> None:

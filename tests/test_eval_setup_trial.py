@@ -8,6 +8,7 @@ no command, the trial is as it always was."""
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,13 +29,16 @@ from assay.eval.sandbox.base import (
     ExecResult,
     SandboxError,
     SandboxHandle,
+    SandboxSpec,
 )
+from assay.eval.sandbox.setup import TreeNotBroughtBack, bare_spec
 from assay.eval.store import EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeBuildError, TreeCache
 from assay.eval.trial import TrialOutcome, render_prompt
 from assay.eval.types import EvalConfig, ReplaySpec, prompt_hash
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
+from assay.testing.fake_gateway_docker import GATEWAY_IMAGE
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
 from assay.testing.fake_testrunner import FakeTestRunner
@@ -49,10 +53,18 @@ _TAIL = 4_000
 # A file the base commit holds, which the setup command writes over.
 _LOCKED = '{"locked": false}\n'
 _BASE_TEST_FILE = "def test_p2p():\n    assert True\n"
+_TOKEN_ENV = "ASSAY_TEST_MODEL_TOKEN"
 
 
-def _config(tmp_path: Path, command: Sequence[str] | None = _INSTALL) -> EvalConfig:
-    """A config over one fake harness, with a setup command for the task's source or none."""
+def _config(
+    tmp_path: Path,
+    command: Sequence[str] | None = _INSTALL,
+    credential: str | None = None,
+    behind: bool = True,
+) -> EvalConfig:
+    """A config over one fake harness, with a setup command for the task's source or none, and
+    a credential whose variable is ``credential`` where one is named — the arm behind it where
+    ``behind`` says so, and behind none where it does not."""
     doc: dict[str, Any] = {
         "schema_version": 1,
         "catalog": f"file://{tmp_path / 'cat'}",
@@ -63,6 +75,25 @@ def _config(tmp_path: Path, command: Sequence[str] | None = _INSTALL) -> EvalCon
     }
     if command is not None:
         doc["setup"] = {"sources": {"src1": {"command": list(command)}}}
+    if credential is not None:
+        # Token caps are mandatory for an arm behind a credential (6.4), and on the Docker
+        # backend such an arm needs the gateway's image.
+        doc["budget"] = {
+            "max_trials": 20,
+            "max_wall_hours": 1,
+            "max_tokens": 1_000_000,
+            "max_tokens_per_trial": 100_000,
+        }
+        doc["sandbox"] = {"gateway_image": GATEWAY_IMAGE}
+        doc["credentials"] = {
+            "sub": {
+                "env_var": credential,
+                "hosts": ["api.example.com"],
+                "source_env": _TOKEN_ENV,
+            }
+        }
+        if behind:
+            doc["arms"][0]["credential"] = "sub"
     return parse_eval_config(doc)
 
 
@@ -121,14 +152,17 @@ class _Ran:
 
 @contextmanager
 def _trial(
-    tmp_path: Path, command: Sequence[str] | None = _INSTALL
+    tmp_path: Path,
+    command: Sequence[str] | None = _INSTALL,
+    credential: str | None = None,
+    behind: bool = True,
 ) -> Iterator[tuple[TreeCache, EvalTask, EvalConfig, EvalStore, FileCatalog, EvalTrial]]:
     """A trial of the first arm over the task, ready to be run: the trees, the task, the
     config, the store, its open catalog and the trial's row. The base tree holds a lock
     file."""
     trees, task = _make_repo_and_task(tmp_path)
     (trees.base_tree(task) / "lock.json").write_text(_LOCKED, encoding="utf-8")
-    cfg = _config(tmp_path, command)
+    cfg = _config(tmp_path, command, credential, behind)
     with FileCatalog(tmp_path / "cat") as cat:
         store, trial = _setup_trial(cat)
         yield trees, task, cfg, store, cat, trial
@@ -162,15 +196,18 @@ def _run(
     replay: ReplaySpec | None = None,
     defaults: bool = False,
     attempts: int | None = None,
+    credential: str | None = None,
+    behind: bool = True,
 ) -> _Ran:
     """One trial of the first arm over the task, under the sandbox whose script is ``steps``
     where no ``sandbox`` is given: the setup command's step first where a command is named,
     then the agent's. Its result is recorded under the ``replay`` policy. With ``defaults``,
     ``execute_trial`` is asked with neither ``keep_workdirs`` nor ``secrets``, as a caller who
     leaves both to it does. ``attempts`` is the count of attempts the trial is given, where one
-    is given.
+    is given. A credential the config names is ``credential``'s, behind the arm where
+    ``behind`` says so.
     """
-    with _trial(tmp_path, command) as (trees, task, cfg, store, cat, trial):
+    with _trial(tmp_path, command, credential, behind) as (trees, task, cfg, store, cat, trial):
         sandbox = sandbox if sandbox is not None else FakeSetupBackend(script=list(steps))
         adapter = adapter if adapter is not None else FakeAdapter(script=[_step_ok()])
         what: dict[str, Any] = {} if defaults else {"keep_workdirs": keep, "secrets": secrets}
@@ -247,6 +284,31 @@ def test_the_command_runs_on_a_fresh_copy_of_the_tree_before_the_agent_s_sandbox
     # what it may say, on no network.
     (said,) = [what for name, what in ran.sandbox.calls if name == "setup"]
     assert said == (_INSTALL, "none", _TEN_MINUTES, _TWENTY_MIB)
+
+
+def test_the_sandbox_the_command_runs_in_is_given_the_credential_s_variable_empty(
+    tmp_path: Path,
+) -> None:
+    # The agent's sandbox carries the arm's credential. The command's carries none, and the
+    # credential's variable is in it empty, over anything the image bakes in under its name.
+    ran = _run(tmp_path, steps=[_ran(), _agent()], credential="AGENT_API_KEY")
+
+    bare, agent = ran.sandbox.specs[:2]
+    assert (bare.credentials, bare.egress, bare.env) == ((), (), {"AGENT_API_KEY": ""})
+    assert [one.env_var for one in agent.credentials] == ["AGENT_API_KEY"]
+    assert (ran.outcome.outcome, ran.outcome.score) == (Outcome.PASSED, 1)
+
+
+def test_a_credential_the_config_names_and_no_arm_is_behind_is_given_empty_the_same_way(
+    tmp_path: Path,
+) -> None:
+    # The command is no arm's: the tree it leaves is the same whatever agent is to work in
+    # it, and no credential the config names can be read in the command's sandbox.
+    ran = _run(tmp_path, steps=[_ran(), _agent()], credential="AGENT_API_KEY", behind=False)
+
+    bare, agent = ran.sandbox.specs
+    assert (bare.credentials, bare.env) == ((), {"AGENT_API_KEY": ""})
+    assert agent.credentials == ()
 
 
 def test_where_the_source_names_no_command_the_trial_is_run_as_it_always_was(
@@ -345,6 +407,63 @@ def test_a_command_that_changed_nothing_leaves_the_copy_whole(tmp_path: Path) ->
     assert sorted(one.name for one in out.iterdir()) == ["app.py", "lock.json", "tests"]
 
 
+def test_a_command_that_writes_a_test_file_sets_no_flag_and_no_test_of_its_is_in_the_patch(
+    tmp_path: Path,
+) -> None:
+    # The command writes over the base's test file and adds a file beside it; the agent edits
+    # the same test file too. The base is put back under both paths, so neither the command's
+    # test nor the agent's edit under it is in the patch, and no flag is set.
+    def writes_tests(work: Path) -> None:
+        (work / "tests" / "test_app.py").write_text("def test_generated():\n    assert True\n")
+        (work / "tests" / "conftest.py").write_text("import pytest\n", encoding="utf-8")
+
+    def edits_the_test_too(work: Path) -> None:
+        (work / "tests" / "test_app.py").write_text("def test_agent():\n    assert False\n")
+        _fixes(work)
+
+    command = FakeExecStep(ExecResult(0, False, "", "", False, 0.1), writes_tests)
+    agent = FakeExecStep(ExecResult(0, False, "done\n", "", False, 0.2), edits_the_test_too)
+
+    ran = _run(tmp_path, steps=[command, agent])
+
+    trial = ran.outcome.trial
+    assert ran.records == (
+        SetupRecord(trial.trial_id, 0.1, ("tests/conftest.py", "tests/test_app.py")),
+    )
+    assert ran.patch is not None and "+    return a + b" in ran.patch
+    assert "tests/" not in ran.patch and "test_" not in ran.patch
+    assert {"tests_modified", "protected_dropped"}.isdisjoint(trial.flags)
+    assert (ran.outcome.outcome, ran.outcome.score) == (Outcome.PASSED, 1)
+
+
+def test_a_link_the_agent_leaves_above_a_path_the_command_changed_is_invalid_as_it_always_was(
+    tmp_path: Path,
+) -> None:
+    # The command makes a directory of generated files; the agent puts a link where the
+    # directory above it stood. A trial is invalid for a link in its tree, and with a setup
+    # command it is the same trial: invalid for the link, with the command run once, and not an
+    # infra error run again.
+
+    def generates(work: Path) -> None:
+        (work / "tests" / "generated").mkdir()
+        (work / "tests" / "generated" / "data.json").write_text("{}\n", encoding="utf-8")
+
+    def links(work: Path) -> None:
+        shutil.rmtree(work / "tests")
+        (work / "tests").symlink_to("/etc")
+
+    command = FakeExecStep(ExecResult(0, False, "", "", False, 0.1), generates)
+    agent = FakeExecStep(ExecResult(0, False, "done\n", "", False, 0.2), links)
+
+    # Scripted for every attempt the trial is given, where it is given more than one.
+    plain = _run(tmp_path / "plain", command=None, steps=[agent])
+    ran = _run(tmp_path, steps=[command, agent] * 3)
+
+    assert (plain.outcome.outcome, plain.outcome.error_code) == (Outcome.INVALID, "symlink")
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INVALID, "symlink")
+    assert _asked(ran.sandbox) == _WITH_SETUP
+
+
 # --- a command that does not end well -----------------------------------------------------------
 
 
@@ -401,6 +520,20 @@ def test_what_the_command_said_is_scrubbed_as_every_log_is(tmp_path: Path) -> No
     assert ran.log == "assay: the setup command exited 1 after 0.50s\ntoken ***\n"
 
 
+def test_a_secret_the_end_of_the_say_would_cut_is_scrubbed_whole(tmp_path: Path) -> None:
+    # The secret begins before the end of what is kept, and without its first words what is
+    # kept of it looks like no credential: what the command said is scrubbed whole first.
+    canary = "ghp_" + "A" * 20 + "9"
+    said = "x" * 3996 + canary + "z" * 3994
+    failing = FakeExecStep(ExecResult(1, False, said, "", False, 0.5))
+
+    ran = _run(tmp_path, steps=[failing, _agent()], secrets=(canary,))
+
+    (first, kept) = ran.log.split("\n", 1)
+    assert first == "assay: the setup command exited 1 after 0.50s"
+    assert set(kept) <= set("xz*\n") and kept.endswith("z" * 3994 + "\n")
+
+
 def test_the_end_of_what_the_command_said_is_kept_not_all_of_it(tmp_path: Path) -> None:
     said = "".join(f"line {number:06d}\n" for number in range(1000))
     failing = FakeExecStep(ExecResult(1, False, said, "", False, 0.5))
@@ -440,12 +573,58 @@ def test_the_time_of_a_command_that_did_not_end_well_is_kept_with_nothing_held(
     assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 3.0, ()),)
 
 
+def test_a_command_whose_tree_cannot_be_brought_back_is_said_to_have_run_and_its_time_is_kept(
+    tmp_path: Path,
+) -> None:
+    # On the OpenShell backend the tree a command leaves is handed back through a filter that
+    # refuses a link in it, as a virtual environment leaves. The command ran, and ended well:
+    # that is said, with how long it took and what it said, and the agent never runs on a
+    # tree that is not there.
+    made = FakeExecStep(ExecResult(0, False, "made a virtual environment\n", "", False, 12.5))
+    sandbox = _LosingTree(script=[made, _agent()])
+
+    ran = _run(tmp_path, steps=(), sandbox=sandbox)
+
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+    assert ran.log == (
+        "assay: the setup command ended, but its tree could not be brought back: the tree the"
+        " sandbox handed back is not unpacked: './.venv/bin/python' is a link"
+        " after 12.50s\nmade a virtual environment\n"
+    )
+    assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 12.5, ()),)
+    assert _asked(ran.sandbox) == ["create", "setup", "destroy"]
+    assert ran.adapter.calls == []
+
+
 def test_the_time_of_a_command_that_could_not_run_is_kept_as_none(tmp_path: Path) -> None:
     lost = FakeExecStep(ExecResult(0, False, "", "", False, 0.0), raise_error=SandboxError("gone"))
 
     ran = _run(tmp_path, steps=[lost, _agent()])
 
     assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, None, ()),)
+
+
+class _LosingTree(FakeSetupBackend):
+    """The fake backend as the OpenShell one is where the tree a command leaves cannot be
+    brought back: the command runs and ends, and the tree is refused on its way out."""
+
+    def prepare(
+        self,
+        spec: SandboxSpec,
+        argv: Sequence[str],
+        *,
+        timeout: timedelta,
+        max_output_bytes: int,
+    ) -> tuple[ExecResult, tuple[str, ...]]:
+        handle = self.create(bare_spec(spec))
+        try:
+            result, _ = self.setup(handle, argv, timeout=timeout, max_output_bytes=max_output_bytes)
+        finally:
+            self.destroy(handle)
+        raise TreeNotBroughtBack(
+            "the tree the sandbox handed back is not unpacked: './.venv/bin/python' is a link",
+            result,
+        )
 
 
 def test_where_the_source_names_no_command_nothing_is_kept_of_a_setup(tmp_path: Path) -> None:

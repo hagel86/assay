@@ -18,6 +18,7 @@ from assay.eval.sandbox.base import (
     CredentialBinding,
     ExecResult,
     SandboxBackend,
+    SandboxError,
     SandboxHandle,
     SandboxLimits,
     SandboxSpec,
@@ -51,6 +52,15 @@ def bare_spec(spec: SandboxSpec) -> SandboxSpec:
     """:func:`setup_spec` for ``spec``: its image, limits and work tree, and of its credentials
     the variables' names alone."""
     return setup_spec(spec.name, spec.image, spec.work_tree, spec.limits, spec.credentials)
+
+
+class TreeNotBroughtBack(SandboxError):
+    """A setup command ran, and the tree it left in its sandbox could not be brought back to
+    the host. The sandbox's refusal is the message; ``result`` is how the command ended."""
+
+    def __init__(self, said: str, result: ExecResult) -> None:
+        super().__init__(said)
+        self.result = result
 
 
 @runtime_checkable
