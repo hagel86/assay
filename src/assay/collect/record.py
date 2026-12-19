@@ -247,7 +247,10 @@ def assemble(
     ``statement`` is what the pipeline made of a statement the pull's own text stands for
     under ``allow_pull_statement``: the rewrite and the rewriter when the source names one,
     and where the statement shows the fix (COLLECTOR section 7). None for every other
-    statement. Such a record is never auto-admitted: it waits for review.
+    statement. Such a record is never auto-admitted: it waits for review. The same waits
+    a record whose ``inline_tests`` is not empty — the gold paths the split flagged
+    (COLLECTOR 5.3) — whatever the review settings would auto-admit; the record stores
+    them sorted, and the content hash covers the patches alone, so it does not move.
     """
     if not pull.is_merged or pull.merged_at is None or pull.merge_commit_sha is None:
         raise ValueError("cannot assemble a task from a pull that is not merged")
@@ -356,22 +359,27 @@ def assemble(
 
     owner, _, repo = source.repo.rpartition("/")
     now = catalog.clock()
-    # A flake-pruned candidate (E7), one with a test excused by a build failure, and one
-    # whose statement the pull's own text stood for under allow_pull_statement are never
-    # auto-admitted: each waits in the review queue even under review mode auto, whatever
-    # the source's own settings would admit.
+    # The gold paths whose added lines hold a test or a doctest (COLLECTOR 5.3), stored
+    # sorted: the gold patch order is the split's, the record's is a reader's.
+    inline = tuple(sorted(inline_tests))
+    # A flake-pruned candidate (E7), one with a test excused by a build failure, one whose
+    # statement the pull's own text stood for under allow_pull_statement, and one whose
+    # gold patch holds a test (5.3) are never auto-admitted: each waits in the review queue
+    # even under review mode auto, whatever the source's own settings would admit.
     admitted = (
         not effective.review.required
         and effective.review.mode == "auto"
         and not validation.flake_pruned
         and not validation.excused_tests
         and statement is None
+        and not inline
     )
     # A config may omit data_classification, tracker host and log_parser; the loader
     # leaves them empty (the golden config hashes pin that), but a record holds strings.
     # An omitted source host is stored as its provider's default — the spelling the
     # loader's own same-repository rule reads it as — never a second, empty identity.
     record = TaskRecord(
+        inline_tests=inline,
         task_id=task_id,
         content_hash=digest,
         source=SourceInfo(

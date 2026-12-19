@@ -150,8 +150,14 @@ _GATES = """<section id="gates"><h2>Gates</h2>
 <p>leak flags: {flags}</p>
 <p>leaked from the fix: {leaks}</p>
 <p>statement: {statement}</p>
-</section>
+{inline}</section>
 """
+# What a reviewer does with a gold patch that holds a test or a doctest (COLLECTOR 5.3),
+# said on the page beside the paths.
+_INLINE_CHECK = (
+    "The validating tests may be the agent's to write: check that the statement or the"
+    " brief says what they must check, or reject."
+)
 _VERDICTS = """<section id="verdicts"><h2>Verdicts</h2>
 {verdicts}</section>
 """
@@ -453,6 +459,12 @@ def item_page(
         for one in verdicts
     )
     excused = [f"{one.test_id} ({one.package})" for one in record.excused_tests]
+    inline = ""
+    if record.inline_tests:
+        inline = (
+            f"<p>tests inside the gold patch: {t(', '.join(record.inline_tests))}</p>\n"
+            f"<p>{t(_INLINE_CHECK)}</p>\n"
+        )
     body = _HEAD.format(
         task=t(record.task_id),
         status=badge(t, "status", record.admission_status.value),
@@ -484,6 +496,7 @@ def item_page(
         flags=_badges(t, gates.leak_flags),
         leaks=t(leaks or "none"),
         statement=t(record.tracker.statement_source),
+        inline=inline,
     )
     body += _VERDICTS.format(
         verdicts=_VERDICT_LIST.format(items=verdict_rows) if verdict_rows else _NONE

@@ -11,6 +11,11 @@ binary; otherwise each side is rendered as git-style patch text, one block per f
 order. A gold file the host marks binary (E5) is no rejection: it lands in the split's
 ``gold_binaries`` for the head fetch, with no text block of its own. Paths that a C string
 could not carry verbatim are C-quoted in the header lines, exactly as git quotes them.
+
+On top of the path-only split, the added lines of each gold-side file are read for a test
+or a doctest, and the paths that hold one are the split's ``ambiguous``: the flag that
+sends the pull to review (COLLECTOR 5.3) instead of admitting it unseen. The patches
+themselves never move and are byte for byte what the path-only split renders.
 """
 
 from __future__ import annotations
@@ -135,4 +140,128 @@ def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Sp
         test_patch="".join(_block(file) for file in tests),
         gold_patch="".join(_block(file) for file in gold if not file.is_binary),
         gold_binaries=gold_binaries,
+        ambiguous=tuple(
+            file.path for file in gold if not file.is_binary and _holds_inline_test(file)
+        ),
     )
+
+
+# The ways a test is written, read the same way in every file (COLLECTOR 5.3): nothing is
+# keyed on the file's extension or on one ecosystem's parser. This is a heuristic that
+# sends a pull to a person, not a proof: a line a `#` comment opens or a line a
+# triple-quoted string holds is not read for the names, and what such a form hides is the
+# review checklist's to catch.
+
+# A bare call of test( or describe( at the start of a statement, as the JavaScript runners
+# are written.
+_TEST_CALLS = ("test(", "describe(")
+
+# A test attribute, annotation, decorator or macro alone on its line. The bracketed Rust
+# attributes stand first: a line they open is no `#` comment.
+_TEST_ATTRIBUTES = (
+    "#[test]",
+    "#[cfg(test)]",
+    "@Test",
+    "@pytest.",
+    "@test",
+    "[Fact]",
+    "[Theory]",
+    "[Test]",
+    "[TestMethod]",
+)
+
+# The C and C++ test macros, at the start of a line.
+_TEST_MACROS = ("TEST(", "TEST_F(", "TEST_P(")
+
+
+def _names_test(name: str) -> bool:
+    """Whether an identifier names a test: ``test_...``, or a capital after ``test`` or
+    after ``Test`` — ``testLogin``, ``TestParse``. ``testing`` names none, and neither
+    does a word that merely ends in ``test``."""
+    return name.startswith("test_") or (
+        len(name) > 4 and name[4].isupper() and (name.startswith("test") or name.startswith("Test"))
+    )
+
+
+def _declares_test(content: str) -> bool:
+    """Whether the line declares or passes a test by name: an identifier that names a
+    test, immediately before a ``(``, and after no dot — ``self.test(`` calls a method,
+    it declares none."""
+    index = content.find("(")
+    while index != -1:
+        start = index
+        while start > 0 and (content[start - 1].isalnum() or content[start - 1] == "_"):
+            start -= 1
+        name = content[start:index]
+        if name and (start == 0 or content[start - 1] != ".") and _names_test(name):
+            return True
+        index = content.find("(", index + 1)
+    return False
+
+
+def _calls_test(content: str) -> bool:
+    """Whether the line opens a statement with a bare ``test(`` or ``describe(`` call:
+    the line's first word, or the first word after ``;``, ``{`` or ``}``."""
+    for call in _TEST_CALLS:
+        index = content.find(call)
+        while index != -1:
+            before = index - 1
+            while before >= 0 and content[before] in " \t":
+                before -= 1
+            if before < 0 or content[before] in ";{}":
+                return True
+            index = content.find(call, index + 1)
+    return False
+
+
+def _strings_after(line: str, inside: str | None) -> str | None:
+    """The triple-quoted string the line leaves open, given the one the lines before it
+    held. Only the three-quote markers count: a heuristic's state, not a parser's."""
+    position = 0
+    while True:
+        if inside is None:
+            double = line.find('"""', position)
+            single = line.find("'''", position)
+            if double == -1 and single == -1:
+                return None
+            if double == -1 or (single != -1 and single < double):
+                inside, position = "'''", single + 3
+            else:
+                inside, position = '"""', double + 3
+        else:
+            closed = line.find(inside, position)
+            if closed == -1:
+                return inside
+            inside, position = None, closed + 3
+
+
+def _line_holds_test(content: str, inside: str | None) -> bool:
+    """Whether one added line's text reads as a test or a doctest, given the triple-quoted
+    string ``inside`` the lines before it opened. A doctest prompt is read inside a string
+    too — a doctest lives in a docstring."""
+    stripped = content.strip()
+    if stripped.startswith(_TEST_ATTRIBUTES):
+        return True
+    if stripped.startswith("#"):
+        return False
+    if stripped.startswith(">>> "):
+        return True
+    if inside is not None:
+        return False
+    return _declares_test(content) or _calls_test(content) or stripped.startswith(_TEST_MACROS)
+
+
+def _holds_inline_test(file: PatchFile) -> bool:
+    """Whether the added lines of a gold file's patch hold a test or a doctest (COLLECTOR
+    5.3). Only added lines are read — a line starting with ``+`` that is not the ``+++``
+    header — and a removed line opens no string: it stands in no file the patch builds."""
+    diff = file.diff
+    assert diff is not None  # a gold file without patch text was rejected before this
+    inside: str | None = None
+    for line in diff.split("\n"):
+        if line.startswith("+") and not line.startswith("+++"):
+            if _line_holds_test(line[1:], inside):
+                return True
+        if not line.startswith("-"):
+            inside = _strings_after(line, inside)
+    return False

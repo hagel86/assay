@@ -15,10 +15,12 @@ the statement — ``html_comment`` (a comment was stripped) 1, ``unclosed_html_c
 2, a new identifier or a gold-patch path 1. A statement the pull's own text stood
 for rates 1 on its own (COLLECTOR 5.1, ``allow_pull_statement``): a pull request
 says what changed, not what was wrong. A flake-pruned record rates 1, since its
-test list is already known to be unstable, and one with a test excused from B by a
-build failure rates 1. The severity is the highest of those; an item with none of
-these is 0. An approve of a severity > 0 item must carry a human bucket and a
-``requirements_brief``; a severity 0 item needs neither.
+test list is already known to be unstable, one with a test excused from B by a
+build failure rates 1, and one whose gold patch holds a test or a doctest (COLLECTOR
+5.3) rates 1: the test the grader runs may be the agent's to write. The severity is
+the highest of those; an item with none of these is 0. An approve of a severity > 0
+item must carry a human bucket and a ``requirements_brief``; a severity 0 item needs
+neither.
 """
 
 from __future__ import annotations
@@ -94,6 +96,9 @@ _PULL_STATEMENT_SEVERITY = 1  # the pull's own text stood in for a ticket (secti
 # A test excused from B by a build failure (COLLECTOR 5.5): the reviewer checks that
 # the statement names the new API the test uses, which only a reader of the patch can.
 _BUILD_EXCUSED_SEVERITY = 1
+# A gold patch that holds a test or a doctest (COLLECTOR 5.3): the test the grader runs
+# may be the agent's to write, so the statement has to say what those tests must check.
+_INLINE_TESTS_SEVERITY = 1
 
 
 def item_severity(record: TaskRecord) -> int:
@@ -101,7 +106,14 @@ def item_severity(record: TaskRecord) -> int:
     from_flags = max((_LEAK_SEVERITY.get(flag, 0) for flag in record.gates.leak_flags), default=0)
     excused = _BUILD_EXCUSED_SEVERITY if record.excused_tests else 0
     pulled = _PULL_STATEMENT_SEVERITY if record.tracker.statement_checked else 0
-    return max(from_flags, _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0, excused, pulled)
+    inline = _INLINE_TESTS_SEVERITY if record.inline_tests else 0
+    return max(
+        from_flags,
+        _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0,
+        excused,
+        pulled,
+        inline,
+    )
 
 
 def item_view(
@@ -126,6 +138,7 @@ def item_view(
         "excused_tests": [
             {"test_id": one.test_id, "package": one.package} for one in record.excused_tests
         ],
+        "inline_tests": list(record.inline_tests),
         "statement_leaks": [
             {"kind": one.kind, "detail": one.detail} for one in record.statement_leaks
         ],
@@ -655,6 +668,7 @@ def run_show(
                 else (f"rewritten by {rewriter.command} ({rewriter.version})")
             )
             print(f"statement: {by}")
+        print(f"tests inside the gold patch: {', '.join(record.inline_tests) or '-'}")
         print(f"pruned tests: {', '.join(pruned) or '-'}")
         print(f"excused at base: {', '.join(excused) or '-'}")
         print(f"fail_to_pass: {len(record.fail_to_pass)} test(s)")

@@ -110,7 +110,7 @@ def test_the_item_page_lists_the_tests_inside_the_gold_patch(site: Site, tmp_pat
     page = flat(site.get(item()).text)
 
     assert "tests inside the gold patch: src/refund.py, src/gateway.py" in page
-    assert "the validating tests may be the agent's to write" in page
+    assert "check that the statement or the brief says what they must check, or reject." in page
 
 
 def test_a_statement_that_is_no_utf8_is_read_forgivingly_one_replacement_a_bad_byte(
