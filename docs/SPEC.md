@@ -382,6 +382,8 @@ the agent's changes under a path the command changed are not in the patch, and a
 command made that the agent moved elsewhere is in it under its new name, so a setup command is
 to change no path the agent has work under.
 
+An arm may name tools of its own (`tools` under the arm in the eval config): MCP servers, each run by a command of its own with an environment or reached at an http or https address with headers; hooks, each a command run at an event for the tool it matches; and arguments added to the harness's command as they are written. The config describes them as any harness takes them, so that two arms which share a harness and a model can differ in these alone. `TrialContext.tools` carries them to the adapter, and `HarnessAdapter.given_tools` is what an invocation is given for them: arguments and files among the trial's inputs. Every adapter gives the arguments. Servers and hooks are given as the adapter knows its harness takes them — the `claude_code` adapter writes the servers to a config file it names with `--mcp-config` and `--strict-mcp-config`, and the hooks to a settings file it names with `--settings` — and an adapter that knows no way refuses them, naming its harness (`assay.eval.tools`). A run is refused before any trial where an arm names a server or a hook and its harness's adapter has no way to give it. An arm's tools are in its fingerprint and, in their canonical form, in the run's record of the arm (`eval_arm_tools`), or `none`; an arm recorded before the table existed has none recorded.
+
 ### 3.2 Per-HUT notes
 
 | HUT | Headless invocation | Native trace source | Caveats |

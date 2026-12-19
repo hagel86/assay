@@ -73,6 +73,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   together and over how many trials, and the paths they left out of the patch. Runs made
   before a setup command existed were run with the agent unable to run the repository's own
   tests, and are not comparable with runs that name a setup command.
+- An arm names its own MCP servers, hooks and extra arguments, in a `tools` block under the arm
+  (`mcp_servers`, `hooks`, `args`), so that two arms which share a harness and a model can
+  differ in these alone. The config describes a server as any harness takes it — run by a
+  command of its own, with an environment, or reached at an http or https address, with
+  headers; one of an arm's servers is one or the other, and no two are named alike — and a
+  hook by the event it runs at, the tool it matches and its command. Nothing in the core of
+  assay names one harness's flag or one MCP product: `HarnessAdapter.given_tools` is what an
+  invocation is given for an arm's tools, and a harness's adapter translates. Every adapter
+  gives the extra arguments to its command as they are written. The `claude_code` adapter gives
+  Claude Code its servers in a config file written among the trial's inputs and named with
+  `--mcp-config`, with `--strict-mcp-config` so that no server is loaded but the arm's, and its
+  hooks in a settings file named with `--settings`. An adapter that knows no way to pass
+  servers or hooks refuses them naming its harness, as the generic `cli` adapter does, and a
+  run with such an arm is refused before any trial. An arm's tools are in its fingerprint, so
+  that two arms which differ in them are two configurations and do not read as one, and are
+  kept with the run when it is made (`eval_arm_tools`, migration 0018): `assay eval report`
+  says for each arm the names of its servers and how many hooks and arguments it named, says
+  `none` where the arm named none, and says of an arm recorded before that none is recorded.
+  An arm that names no tools, and a config whose arms name none, run and hash as they did.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
