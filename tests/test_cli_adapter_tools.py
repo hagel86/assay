@@ -227,3 +227,29 @@ def test_the_generic_adapter_s_report_holds_no_events() -> None:
     )
 
     assert said.events == ()
+
+
+def test_words_that_name_no_file_refuse_the_servers_built_in_code() -> None:
+    # The config refuses such words at load; a harness built in code reaches the adapter as
+    # it is written, and an arm's servers are not written where the command never reads them.
+    adapter = CliAdapter(_harness(mcp_args=("--verbose",)))
+
+    with pytest.raises(ConfigError) as refused:
+        adapter.given_tools(_BOTH, lambda text: text, "/assay/in")
+
+    said = str(refused.value)
+    assert "mcp_args" in said
+    assert "{mcp_config}" in said
+
+
+def test_a_server_of_no_command_and_no_address_is_refused_not_crashed() -> None:
+    # The config refuses such a server at load; built in code it reaches the adapter, and is
+    # refused with the config's words, not the crash of a command taken from nothing.
+    adapter = CliAdapter(_harness(mcp_args=_MCP_ARGS))
+
+    with pytest.raises(ConfigError) as refused:
+        adapter.given_tools(
+            ToolsSpec(mcp_servers=(McpServer("m"),)), lambda text: text, "/assay/in"
+        )
+
+    assert "neither" in str(refused.value)

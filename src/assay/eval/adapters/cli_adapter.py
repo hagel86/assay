@@ -166,6 +166,23 @@ class CliAdapter(HarnessAdapter):
             raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
         if not tools.mcp_servers:
             return (), {}
+        # What the config refuses of the words, a harness built in code is refused of too:
+        # the servers are not written where the command never reads them.
+        if not any(word == "{mcp_config}" for word in self.spec.mcp_args):
+            raise ConfigError(
+                [
+                    f"harnesses.{self.spec.name}.mcp_args: expected {{mcp_config}} once, as a word"
+                    " of its own, where the file's path goes"
+                ]
+            )
+        for server in tools.mcp_servers:
+            if not server.url and not server.command:
+                raise ConfigError(
+                    [
+                        f"harnesses.{self.spec.name}: a server is run by a command or reached at"
+                        " an address, and this one is neither"
+                    ]
+                )
         path = f"{input_dir.rstrip('/')}/assay-mcp.json"
         words = tuple(
             path if word == "{mcp_config}" else render(word) for word in self.spec.mcp_args

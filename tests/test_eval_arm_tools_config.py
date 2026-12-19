@@ -228,6 +228,17 @@ _REFUSED = [
         id="a-url-of-no-web-scheme",
     ),
     pytest.param(
+        {"mcp_servers": [{**_SERVER, "name": _NOT_A_TOKEN}]},
+        "arms[0].tools.mcp_servers[0].name: value looks like a credential",
+        id="a-credential-for-a-name",
+    ),
+    pytest.param(
+        {"mcp_servers": [{**_SERVER, "name": "{credential}"}]},
+        "arms[0].tools.mcp_servers[0].name: names {credential}, which a sandbox gives after"
+        " the trial's inputs are written",
+        id="a-placeholder-for-a-name",
+    ),
+    pytest.param(
         {"mcp_servers": [_SERVER, {"name": "memory", "url": "https://b.example.com"}]},
         "arms[0].tools.mcp_servers[1].name: two servers are named memory",
         id="two-servers-of-one-name",
@@ -620,9 +631,13 @@ def test_a_credential_written_where_a_harness_command_s_placeholder_stands_is_no
 
 
 def test_two_servers_named_with_a_credential_are_refused_without_naming_it() -> None:
+    # The name is refused as a credential is, and still is never said: the deduplication's
+    # words name it as `str`.
     pasted = {"name": _GITHUB_SHAPED, "url": "https://mcp.example.com/mcp"}
 
     assert _refused({"mcp_servers": [pasted, pasted]}) == (
+        "arms[0].tools.mcp_servers[0].name: value looks like a credential",
+        "arms[0].tools.mcp_servers[1].name: value looks like a credential",
         "arms[0].tools.mcp_servers[1].name: two servers are named str",
     )
 

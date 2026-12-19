@@ -960,7 +960,9 @@ def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
         sm = v.mapping(item, where, frozenset({"name", "command", "env", "url", "headers"}))
         if sm is None:
             continue
-        name = v.text(sm.get("name"), f"{where}.name") or ""
+        name = v.tool(sm.get("name"), f"{where}.name") or ""
+        if looks_like_credential(name):
+            v.err(f"{where}.name", "value looks like a credential")
         if name in named:
             # The name is said as written only where it is a plain one.
             said = name if _a_name(name) else "str"
