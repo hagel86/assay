@@ -186,13 +186,16 @@ def test_a_run_that_ran_a_setup_command_and_recorded_no_hash_pairs_with_no_run(
         # The task page reads a pair by the same rule.
         flips = task_flips(store, "none:a", "ran:a")
 
+    # Said of each such run that a command ran whose hash is not recorded, and not only that
+    # nothing is recorded: a run that recorded none and ran none pairs with `none`.
+    unrecorded = "an unrecorded setup command"
     assert said == [
-        ("setup hashes differ: not recorded in ran, none in none", UNMATCHED, 0),
-        ("setup hashes differ: not recorded in ran, not recorded in also", UNMATCHED, 0),
-        ("setup hashes differ: none in none, not recorded in ran", UNMATCHED, 0),
-        (f"setup hashes differ: {_A} in named, not recorded in ran", UNMATCHED, 0),
+        (f"setup hashes differ: {unrecorded} in ran, none in none", UNMATCHED, 0),
+        (f"setup hashes differ: {unrecorded} in ran, {unrecorded} in also", UNMATCHED, 0),
+        (f"setup hashes differ: none in none, {unrecorded} in ran", UNMATCHED, 0),
+        (f"setup hashes differ: {_A} in named, {unrecorded} in ran", UNMATCHED, 0),
     ]
-    assert flips.unmatched_reason == "setup hashes differ: none in none, not recorded in ran"
+    assert flips.unmatched_reason == f"setup hashes differ: none in none, {unrecorded} in ran"
 
 
 # --- the report ---------------------------------------------------------------------------------
