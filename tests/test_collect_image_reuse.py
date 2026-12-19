@@ -284,7 +284,10 @@ def test_the_once_per_image_freeze_mounts_an_assay_named_empty_tree_and_keeps_th
     source = SimpleNamespace(
         id="a",
         environment=SimpleNamespace(
-            freeze=("pip", "freeze"), setup=(), mirror_prefix="", setup_timeout=timedelta(minutes=10)
+            freeze=("pip", "freeze"),
+            setup=(),
+            mirror_prefix="",
+            setup_timeout=timedelta(minutes=10),
         ),
         secret_values=(),
     )

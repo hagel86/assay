@@ -778,9 +778,12 @@ def install_overlay(
     except RunnerInstallError as first:
         if recipe is None:  # a prebuilt image has no recipe to rebuild: rejected at once
             raise OverlayRejected(str(first)) from None
-        rebuilt, rebuilt_key = _rebuilt_recipe_image(
-            source, recipe, process=process, secrets=secrets, mirror=mirror
-        )
+        try:
+            rebuilt, rebuilt_key = _rebuilt_recipe_image(
+                source, recipe, process=process, secrets=secrets, mirror=mirror
+            )
+        except RunnerInstallError as second:
+            raise OverlayRejected(str(second)) from None
         if journal is not None:
             journal.image_rebuilt(source.id, rebuilt)
         cache.put(rebuilt_key, image=rebuilt, how="built")

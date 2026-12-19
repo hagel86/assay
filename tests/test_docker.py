@@ -874,10 +874,10 @@ def test_a_freeze_over_its_time_box_answers_124_and_what_was_printed() -> None:
 
 
 def test_a_freeze_whose_start_cannot_run_answers_1_and_no_output() -> None:
-    """A start that exits non-zero says so; a start the CLI cannot even start is the
-    same no-reference answer, 1 with nothing printed."""
+    """A start that exits non-zero and a start the CLI cannot even start are the same
+    no-reference answer: 1, and nothing of what was printed — stdout is the freeze's."""
     fake = FakeProcess([(0, "", ""), (1, "", "no such image"), (0, "", "")])
-    assert freeze(fake) == (1, "no such image")
+    assert freeze(fake) == (1, "")
 
     gone = FakeProcess([(0, "", ""), OSError("the docker CLI is gone"), (0, "", "")])
 

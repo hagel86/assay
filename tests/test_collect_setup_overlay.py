@@ -12,6 +12,7 @@ a setup calls no overlay, and its record is the record ``main`` writes.
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -56,6 +57,7 @@ def make_effective(
     freeze: Sequence[str] | None = None,
     mirror: str | None = None,
     lockfiles: Sequence[str] | None = None,
+    test_paths: Sequence[str] | None = None,
 ) -> EffectiveSourceConfig:
     """A source like the pipeline tests': with the overlay when ``setup`` is given."""
     environment = EnvironmentConfig(
@@ -78,6 +80,7 @@ def make_effective(
         data_classification="internal",
         issue_tracker=IssueTrackerConfig(type="none"),
         environment=environment,
+        test_paths=cast("tuple[str, ...]", ()) if test_paths is None else tuple(test_paths),
     )
     return EffectiveSourceConfig(
         source=base,
@@ -162,13 +165,19 @@ def run_overlay_source(
     secrets: Sequence[str] = (),
     dockerfile_ref: str | None = None,
     lockfiles: Sequence[str] | None = None,
+    test_paths: Sequence[str] | None = None,
 ) -> tuple[CollectResult, ImageCache]:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
     images = ImageCache(tmp_path / "images")
     result = collect_source(
         make_effective(
-            setup, dockerfile=dockerfile, freeze=freeze, mirror=mirror, lockfiles=lockfiles
+            setup,
+            dockerfile=dockerfile,
+            freeze=freeze,
+            mirror=mirror,
+            lockfiles=lockfiles,
+            test_paths=test_paths,
         ),
         history.source,
         catalog,
@@ -332,8 +341,11 @@ def test_a_failing_overlay_on_a_recipe_source_rebuilds_and_tries_once_more(
     journal.close()
 
     assert record_of(catalog, 1).environment.image_digest == COMMITTED
-    kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
+    events = journal_of(tmp_path)
+    kinds = [str(event["kind"]) for event in events]
     assert "image_rebuilt" in kinds, kinds
+    rebuilt = next(event for event in events if event["kind"] == "image_rebuilt")
+    assert rebuilt["source"] == SOURCE_ID and rebuilt["digest"] == BUILT2, rebuilt
     # the rebuilt recipe image is stored under the recipe's key, beside the overlay's
     recipe_entry = images.get(
         image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"))
@@ -347,7 +359,8 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
 ) -> None:
     history.land(1)
     recipe = recipe_for(tmp_path)
-    fake = overlay_fake([FAILURE, FAILURE], builds=[BUILT2])
+    both = (1, "stdout wrote this", "and stderr wrote that")
+    fake = overlay_fake([FAILURE, both], builds=[BUILT2])
     runner = FakeTestRunner(good(1))
     journal = RunJournal(tmp_path / "journal", "run-1")
 
@@ -366,7 +379,8 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
     decision = decision_of(catalog, 1)
     assert decision.code == "env_install"
     assert decision.stage == "validate"
-    assert "ERROR: pip could not reach the mirror" in decision.detail
+    # the second failure's tail is one text of both streams, in order
+    assert "stdout wrote this\nand stderr wrote that" in decision.detail, decision.detail
     assert catalog.get_record("github:acme/payments-core:1") is None
     assert runner.calls == [], "no validation ran for a rejected candidate"
     kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
@@ -401,14 +415,131 @@ def test_a_rebuild_behind_a_mirror_builds_behind_it_and_keys_on_it(
     # the helper hands the recipe image in: the run's one build is the rebuild
     assert builds_seen == [f"ASSAY_MIRROR={mirror}"], builds_seen
     mirrored = images.get(
-        image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"), mirror=mirror)
+        image_key(
+            SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"), mirror=mirror
+        )
     )
     assert mirrored is not None and mirrored.image == BUILT2
-    assert images.get(
-        image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"))
-    ) is None
+    assert (
+        images.get(image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env")))
+        is None
+    )
 
 
+def test_the_journal_names_the_images_with_their_fields(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The journal's image events carry the source and the digest each names: an
+    argument dropped from an event call lands nowhere else."""
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    journal = RunJournal(tmp_path / "journal", "run-1")
+    fake = overlay_fake([OK], committed=[COMMITTED], builds=[BUILT2])
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, dockerfile=True, recipe=recipe, journal=journal
+    )
+    journal.close()
+
+    events = journal_of(tmp_path)
+    overlaid = next(event for event in events if event["kind"] == "image_overlaid")
+    assert overlaid["source"] == SOURCE_ID, overlaid
+    assert overlaid["digest"] == COMMITTED, overlaid
+    # the entry the overlay stored holds the command it ran and the lock it was made for
+    import json
+
+    stored = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((tmp_path / "images").glob("*.json"))
+    ]
+    overlay_entry = next(entry for entry in stored if entry["image"] == COMMITTED)
+    assert overlay_entry["command"] == list(SETUP), overlay_entry
+    assert overlay_entry["lock_digest"] == overlaid["lock"], overlay_entry
+    assert overlay_entry["how"] == "overlaid", overlay_entry
+
+
+def test_a_rebuild_stages_as_the_first_build_did(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The rebuild's staging is the recipe's own directory minus the source's test
+    paths, its Dockerfile the staged recipe and its tag one of assay's own naming.
+    Kills ``assay.collect.environment.x__rebuilt_recipe_image__mutmut_2``, ``_6``,
+    ``_8``, ``_9`` and ``_10``."""
+    recipe = recipe_for(tmp_path)
+    env_dir = tmp_path / "env"
+    (env_dir / "keep.txt").write_text("ok\n", encoding="utf-8")
+    specs = env_dir / "specs"
+    specs.mkdir()
+    (specs / "api.yaml").write_text("paths: {}\n", encoding="utf-8")
+    tree = tmp_path / "trees" / "one"
+    tree.mkdir(parents=True)
+    seen: list[str] = []
+
+    def watch_the_build(call: DockerCall) -> None:
+        argv = list(call.argv)
+        if argv[1] != "build":
+            return
+        dockerfile = argv[argv.index("--file") + 1]
+        tag = argv[argv.index("--tag") + 1]
+        context = argv[-1]
+        assert re.fullmatch(r"assay-rebuild-[0-9a-f]{12}", str(tag)), argv
+        assert Path(str(dockerfile)).is_file(), argv
+        assert Path(str(dockerfile)).parent == Path(str(context)), argv
+        context_path = Path(str(context))
+        seen.extend(
+            str(one.relative_to(context_path))
+            for one in sorted(context_path.rglob("*"))
+            if one.is_file()
+        )
+
+    fake = overlay_fake(
+        [FAILURE, OK], builds=[BUILT2], committed=[COMMITTED], on_call={"build": watch_the_build}
+    )
+
+    digest, _lock, _frozen = install_overlay(
+        make_effective(SETUP, dockerfile=True, test_paths=("specs/**",)).source,
+        image_digest=IMAGE,
+        dockerfile_ref=IMAGE,
+        tree=tree,
+        lock_tree=tree,
+        cache=ImageCache(tmp_path / "images"),
+        process=fake,
+        recipe=recipe,
+        journal=None,
+        put_blob=lambda data: "sha256:" + "feed" * 8,
+    )
+
+    assert digest == COMMITTED
+    assert seen == ["keep.txt", "payments-core.Dockerfile"], seen
+
+
+def test_a_failed_rebuilds_tail_names_no_secret(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """A rebuild whose own build fails is the cheap path failing too: the candidate
+    rejects as env_install with the tail the build printed, scrubbed of the secrets
+    the source resolved — the second failure the overlay's rejection names."""
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    secret = "tok-rebuild-9y3nBv5"
+    fake = FakeDocker(
+        build_results=[(1, f"posting {secret} to the index", "")],
+        create_results=[OK],
+        start_results=[FAILURE],
+        rm_results=[OK],
+    )
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, dockerfile=True, recipe=recipe, secrets=(secret,)
+    )
+
+    decision = decision_of(catalog, 1)
+    assert decision.code == "env_install"
+    assert decision.stage == "validate"
+    assert secret not in decision.detail, decision.detail
+    assert "***" in decision.detail, decision.detail
 
 
 def test_a_failing_overlay_on_a_prebuilt_image_rejects_at_once(
@@ -626,14 +757,17 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
     assert record_of(catalog, 1).environment.frozen_lock_ref is None
     assert "freeze" in said, said
     said_line = [line for line in said.splitlines() if "freeze" in line][0]
-    assert said_line == {
-        "empty": f"assay: source {SOURCE_ID}: the freeze printed nothing;"
-        " the environment is recorded without a frozen lock",
-        "failing": f"assay: source {SOURCE_ID}: the freeze ended with exit 1;"
-        " the environment is recorded without a frozen lock",
-        "over-cap": f"assay: source {SOURCE_ID}: the freeze printed more than"
-        f" {5 * 1024 * 1024} bytes; the environment is recorded without a frozen lock",
-    }[how], said_line
+    assert (
+        said_line
+        == {
+            "empty": f"assay: source {SOURCE_ID}: the freeze printed nothing;"
+            " the environment is recorded without a frozen lock",
+            "failing": f"assay: source {SOURCE_ID}: the freeze ended with exit 1;"
+            " the environment is recorded without a frozen lock",
+            "over-cap": f"assay: source {SOURCE_ID}: the freeze printed more than"
+            f" {5 * 1024 * 1024} bytes; the environment is recorded without a frozen lock",
+        }[how]
+    ), said_line
 
 
 def test_a_freeze_printing_the_whole_cap_is_kept(
