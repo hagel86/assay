@@ -9,6 +9,7 @@ private helpers directly where their return value is the behaviour.
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -25,14 +26,23 @@ from test_collect_cli import (
 )
 from test_collect_journal import events_of, journal_of
 from test_environment import PIN
+from test_transport import ScriptedBackend
 
 import assay.collect.registry as registry
 import assay.collect.run as collect_run
 from assay.cli import main
-from assay.config.schema import RetryConfig
+from assay.config.loader import load_config
+from assay.config.schema import (
+    IssueTrackerConfig,
+    RateLimitConfig,
+    RetryConfig,
+)
 from assay.git import GitError
 from assay.sources.base import SourceProvider
+from assay.testing.fake_source import FakeSource
 from assay.testing.fake_tracker import FakeTracker
+from assay.trackers.base import Candidate
+from assay.transport import Response
 from assay.transport.http import AuthError, RateLimitAbandoned
 
 CLEAN_BUT_FOR_A_FETCH = (
@@ -166,6 +176,207 @@ def test_a_tracker_with_its_own_credential_is_built_with_it_and_its_name(
         "tracker-token-value-never-printed",
         "ASSAY_TRACKER_TOKEN",
     ), (built.token, built.token_name)
+
+
+# --- what the real factories build a source and its tracker over ----------------------------------
+
+
+def pulls_page(entries: list[dict[str, Any]] | None = None) -> Response:
+    return Response(200, {}, json.dumps(entries or []).encode("utf-8"))
+
+
+def a_probe_answer() -> Response:
+    """The one repo read a github_issues probe makes, answered."""
+    return Response(200, {}, b"{}")
+
+
+def refused(status: int, headers: dict[str, str] | None = None) -> Response:
+    return Response(status, headers or {}, b"")
+
+
+def a_quiet_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider is built and reaches no host: its listing is not the read under test."""
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": lambda request: FakeSource()})
+
+
+def test_the_source_is_built_over_the_api_base_the_config_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The exact API root is the source's own (E3): a root with a path prefix stands
+    # alone, and the derived https://{host}/api/v3 is not fallen back to.
+    backend = ScriptedBackend(pulls_page())
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                host="ghe.example.com",
+                api_base_url="https://ghe.example.com/prefix",
+            )
+        ],
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert backend.calls[0][1].startswith("https://ghe.example.com/prefix/repos/acme/a/pulls")
+
+
+def test_the_source_is_built_with_the_config_s_retry_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One attempt is one attempt: the config's retry budget is the client's, not a
+    # default of the factory's own.
+    backend = ScriptedBackend(refused(500), pulls_page())
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
+    config = write_config(tmp_path, [source_entry("a", "acme/a")], retry={"max_attempts": 1})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 2
+    assert len(backend.calls) == 1
+
+
+def test_the_tracker_is_built_with_the_tracker_config_s_project_keys(
+    tmp_path: Path,
+) -> None:
+    # The tracker config's project_keys are the built tracker's filter, as its
+    # link_patterns are its patterns: the factories pass what the config named.
+    loaded = load_config(
+        write_config(
+            tmp_path,
+            [
+                source_entry(
+                    "a",
+                    "acme/a",
+                    issue_tracker={
+                        "type": "github_issues",
+                        "project_keys": ["PAY"],
+                        "link_patterns": [r"\b([A-Z]+-\d+)\b"],
+                    },
+                )
+            ],
+        )
+    )
+    request = registry.ProviderRequest(
+        source=loaded.sources[0],
+        token=None,
+        token_name=None,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+        backend=ScriptedBackend(),
+        sleep=lambda seconds: None,
+    )
+
+    built = registry.tracker_for(
+        IssueTrackerConfig(
+            type="github_issues", project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+        ),
+        request,
+    )
+
+    assert built is not None
+    assert built.link_keys(
+        Candidate(repo="acme/a", pull_number=1, title="PAY-12 and DOC-2", body="")
+    ) == ("PAY-12",)
+
+
+def test_the_tracker_sits_on_the_api_base_of_the_host_it_shares_with_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_quiet_provider(monkeypatch)
+    backend = ScriptedBackend(a_probe_answer(), pulls_page())
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
+    config = write_config(
+        tmp_path,
+        [
+            source_entry(
+                "a",
+                "acme/a",
+                host="ghe.example.com",
+                api_base_url="https://ghe.example.com/prefix",
+                auth={"method": "token", "token_env": "ASSAY_GH_TOKEN"},
+                issue_tracker={
+                    "type": "github_issues",
+                    "host": "ghe.example.com",
+                    "auth": {"use_source_auth": True},
+                },
+            )
+        ],
+    )
+    monkeypatch.setenv("ASSAY_GH_TOKEN", "host-token-value-never-printed")
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    # The provider is a fake, so the one read the tracker makes is its probe, on the
+    # api base the source names: the derived https://{host}/api/v3 is not fallen back to.
+    assert [call[1] for call in backend.calls] == [
+        "https://ghe.example.com/prefix/repos/acme/a",
+    ]
+
+
+def test_the_tracker_is_built_with_the_config_s_retry_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_quiet_provider(monkeypatch)
+    backend = ScriptedBackend(refused(500), a_probe_answer(), pulls_page())
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", issue_tracker={"type": "github_issues"})],
+        retry={"max_attempts": 1},
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 2
+    assert len(backend.calls) == 1
+
+
+def test_the_tracker_is_built_with_the_config_s_rate_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Retry-After the config's max_wait cannot hold is abandoned at once (exit 3),
+    # not waited out under a default the factory fell back to.
+    a_quiet_provider(monkeypatch)
+    backend = ScriptedBackend(refused(429, {"Retry-After": "100"}), a_probe_answer(), pulls_page())
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
+    config = write_config(
+        tmp_path,
+        [source_entry("a", "acme/a", issue_tracker={"type": "github_issues"})],
+        rate_limit={"max_wait": "1s"},
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 3
+
+
+def test_the_tracker_s_client_sleeps_through_the_run_s_sleep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The backoff of a refused probe rides the run's one sleep, the way the lease poll
+    # does: a run that asks for no sleeps is a run no client invents waits for.
+    a_quiet_provider(monkeypatch)
+    sleeps: list[float] = []
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: sleeps.append(seconds))
+    backend = ScriptedBackend(refused(500), a_probe_answer(), pulls_page())
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    config = write_config(
+        tmp_path, [source_entry("a", "acme/a", issue_tracker={"type": "github_issues"})]
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert len(sleeps) >= 1, sleeps
 
 
 # --- what a preparation reports -------------------------------------------------------------------
