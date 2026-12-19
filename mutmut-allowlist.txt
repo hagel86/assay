@@ -536,6 +536,7 @@ assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_26@d376559f: SQLite reads a ke
 assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_11@67da5083: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_12@39936a43: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_13@21c7c28c: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_28@d72f8b65: SQLite reads a keyword or a table's name whatever its case
 
 # eval.gateway: a header's name is case-insensitive as http.server reads it, and a request
 # that sends no Authorization is refused whatever text stands in for it
