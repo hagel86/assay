@@ -462,12 +462,13 @@ def run_eval(
         ):
             if refusal is not None:
                 return not_started(refusal)
-        # Where an arm names tools, every trial runs through them, and through the setup
-        # command too where one is named. A config that names no tools and no command runs each
-        # trial as it always did.
+        # Where a setup command is named, every trial runs through its arm's tools and through
+        # the command, named or not: an arm that names none has the adapter it was given, and
+        # the trial is the command's own, call for call. Where only tools are named, through
+        # them. A config that names no tools and no command runs each trial as it always did.
         through_tools = any(a.tools.args or a.tools.named for a in config.arms)
         if config.setup:
-            run_trial = arm_tools.execute_trial if through_tools else trial_setup.execute_trial
+            run_trial = arm_tools.execute_trial
             keep_trial = trial_setup.record_trial
         elif through_tools:
             run_trial, keep_trial = arm_tools.execute_trial, record_trial

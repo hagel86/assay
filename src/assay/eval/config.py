@@ -748,7 +748,8 @@ def _in_the_address(url: str) -> bool:
     held = urlsplit(url)
     return held.password is not None or any(
         looks_like_credential(said)
-        for said in (held.username or "", *(value for _, value in parse_qsl(held.query)))
+        for said in (held.username, *(value for _, value in parse_qsl(held.query)))
+        if said
     )
 
 

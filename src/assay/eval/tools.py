@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 from assay.eval import setup
@@ -24,6 +25,7 @@ from assay.eval.sandbox.base import SandboxBackend
 from assay.eval.store import EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
+from assay.eval.trial import TrialExecution
 from assay.eval.types import ArmSpec, EvalConfig, ToolsSpec, canonical_json
 
 NO_TOOLS = "none"
@@ -78,14 +80,33 @@ def execute_trial(
     trees: TreeCache,
     grader: Grader,
     config: EvalConfig,
-    **what: Any,
-) -> Any:
+    *,
+    workdir: Path,
+    keep_workdirs: bool,
+    secrets: Sequence[str],
+    infra_max_attempts: int = 3,
+) -> TrialExecution:
     """`assay.eval.setup.execute_trial` for a trial whose arm names tools: the harness's
     adapter is given the arm's tools in every context it is asked of. Where the arm names none
-    it is that, with the adapter as it was given."""
+    it is that, with the adapter as it was given. The keyword arguments are the trial's own:
+    each named by the caller, and the attempts a trial is given three where none is named, as
+    :func:`assay.eval.trial.execute_trial` gives them."""
     if arm.tools.named or arm.tools.args:
         adapter = cast(HarnessAdapter, _OfArm(adapter, arm.tools))
-    return setup.execute_trial(trial, task, arm, adapter, sandbox, trees, grader, config, **what)
+    return setup.execute_trial(
+        trial,
+        task,
+        arm,
+        adapter,
+        sandbox,
+        trees,
+        grader,
+        config,
+        workdir=workdir,
+        keep_workdirs=keep_workdirs,
+        secrets=secrets,
+        infra_max_attempts=infra_max_attempts,
+    )
 
 
 def recorded(arms: Sequence[ArmSpec]) -> dict[str, str]:
