@@ -4,12 +4,13 @@ its seconds, a fraction kept as one."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from assay.eval.types import canonical_json
+from assay.eval.types import _plain, canonical_json
 
 
 def test_a_duration_is_its_seconds_and_a_fraction_of_a_second_is_kept_as_one() -> None:
@@ -35,16 +36,33 @@ def test_what_has_no_form_is_refused_naming_its_type(held: Any, named: str) -> N
     assert str(raised.value) == f"cannot serialize {named}"
 
 
-def test_a_field_in_the_form_only_where_it_is_set_is_left_out_at_nothing() -> None:
-    from dataclasses import dataclass, field
+@dataclass(frozen=True)
+class Nothing:
+    """A default that is a thing of its own and not an empty one: nothing in it is not the
+    same as no thing."""
 
-    from assay.eval.types import _plain
 
-    @dataclass(frozen=True)
-    class Held:
-        always: Any = ()
-        where_set: Any = field(default=(), metadata={"where_set": True})
+@dataclass(frozen=True)
+class Held:
+    always: Any = ()
+    by_default: Any = field(default=(), metadata={"where_set": True})
+    made_anew: Any = field(default_factory=Nothing, metadata={"where_set": True})
 
+
+def test_a_field_in_the_form_only_where_it_is_set_is_left_out_at_its_default() -> None:
+    # At its default, given or made anew, it is left out; set to anything else, it is in.
     assert _plain(Held()) == {"always": []}
-    assert _plain(Held(where_set="set")) == {"always": [], "where_set": "set"}
-    assert _plain(Held(always=1, where_set=(1, 2))) == {"always": 1, "where_set": [1, 2]}
+    assert _plain(Held(by_default="set", made_anew=(1, 2))) == {
+        "always": [],
+        "by_default": "set",
+        "made_anew": [1, 2],
+    }
+    assert _plain(Held(always=1, made_anew=(1, 2))) == {
+        "always": 1,
+        "made_anew": [1, 2],
+    }
+
+
+def test_an_ordinary_field_is_in_the_form_at_its_default() -> None:
+    assert _plain(Held()) == {"always": []}
+    assert _plain(Held(always="x")) == {"always": "x"}
