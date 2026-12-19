@@ -24,7 +24,7 @@ from assay.eval.sandbox.base import SandboxBackend
 from assay.eval.store import EvalTrial
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
-from assay.eval.types import ArmSpec, EvalConfig, canonical_json
+from assay.eval.types import ArmSpec, EvalConfig, ToolsSpec, canonical_json
 
 NO_TOOLS = "none"
 
@@ -47,28 +47,21 @@ def unsupported(adapters: Mapping[str, HarnessAdapter], arms: Sequence[ArmSpec])
 
 class _OfArm:
     """A harness's adapter as a trial of one arm has it: the arm's tools are in every context
-    the adapter is asked of. Everything else is the adapter's own."""
+    the adapter is asked of. Everything else is the adapter's own, and this stands in for it
+    only where a trial asks an adapter for an invocation and for a report."""
 
-    def __init__(self, adapter: HarnessAdapter, tools: object) -> None:
-        self.spec = adapter.spec
-        self.kind = adapter.kind
+    def __init__(self, adapter: HarnessAdapter, tools: ToolsSpec) -> None:
         self._adapter = adapter
         self._tools = tools
 
     def _of(self, ctx: TrialContext) -> TrialContext:
-        return replace(ctx, tools=cast(Any, self._tools))
+        return replace(ctx, tools=self._tools)
 
     def invocation(self, ctx: TrialContext) -> Invocation:
         return self._adapter.invocation(self._of(ctx))
 
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> Any:
         return self._adapter.report(self._of(ctx), result)
-
-    def refused_tools(self) -> str | None:
-        return self._adapter.refused_tools()
-
-    def bundle_version(self, bundle: str) -> str | None:
-        return self._adapter.bundle_version(bundle)
 
 
 def execute_trial(
@@ -99,7 +92,7 @@ def recorded(arms: Sequence[ArmSpec]) -> dict[str, str]:
     }
 
 
-def said_of(recorded: str | None) -> object:
+def said_of(recorded: str | None) -> dict[str, Any] | str | None:
     """An arm's recorded tools as a report says them: None where none is recorded,
     :data:`NO_TOOLS` where the arm named none, and else what was named by name and by count —
     the servers' names, how many hooks and how many arguments. A record that cannot be read is
@@ -119,12 +112,11 @@ def said_of(recorded: str | None) -> object:
         return None
 
 
-def tools_line(said: object) -> str:
+def tools_line(said: dict[str, Any] | str | None) -> str:
     """An arm's tools as a line says them."""
     if said is None:
         return "  tools: not recorded"
-    if said == NO_TOOLS:
-        return "  tools: none"
-    named = cast(dict[str, Any], said)
-    servers = ",".join(named["mcp_servers"]) or NO_TOOLS
-    return f"  tools: mcp_servers={servers}  hooks={named['hooks']}  args={named['args']}"
+    if isinstance(said, str):
+        return f"  tools: {said}"
+    servers = ",".join(said["mcp_servers"]) or NO_TOOLS
+    return f"  tools: mcp_servers={servers}  hooks={said['hooks']}  args={said['args']}"
