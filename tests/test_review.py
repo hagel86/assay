@@ -337,6 +337,17 @@ def test_review_show_names_the_tests_inside_the_gold_patch(
     assert view.get("inline_tests") == ["src/refund.py", "src/gateway.py"]
 
 
+def test_review_show_says_the_gold_patch_holds_no_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        store_pending(catalog, 1)
+
+    assert main(["review", "show", pending_id(1), "--config", str(config)]) == 0
+    assert "tests inside the gold patch: -" in capsys.readouterr().out
+
+
 def test_an_item_whose_gold_patch_holds_a_test_needs_a_bucket_and_a_brief(tmp_path: Path) -> None:
     # Severity 1 approves only with a bucket and a brief, as for any flag above zero.
     with FileCatalog(tmp_path) as catalog:
