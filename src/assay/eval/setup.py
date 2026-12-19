@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import os
+import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -115,6 +117,23 @@ def _credentials(
     return rules, bindings
 
 
+def _open_again(tree: Path) -> None:
+    """``tree``, and each directory under it, open to its owner again — to read it, to change
+    it and to enter it — where the setup command left it closed. Nothing can list a directory
+    that is closed to take away what is in it: the trial's directory would stay after the trial,
+    and the trial's next run would find it there. A link is not followed, for what it names is
+    not the copy's. What cannot be opened is left as it is."""
+    waiting = [tree]
+    while waiting:
+        here = waiting.pop()
+        try:
+            os.chmod(here, here.stat().st_mode | stat.S_IRWXU)
+            with os.scandir(here) as under:
+                waiting += [Path(one.path) for one in under if one.is_dir(follow_symlinks=False)]
+        except OSError:
+            pass
+
+
 @dataclass
 class _Tree:
     """The trial's trees, as ``execute_trial`` reads them. Each fresh copy of the base tree has
@@ -175,6 +194,9 @@ class _Tree:
             ended = _why_it_failed(ran, self.command, self.secrets)
             if ended is None:
                 ended = f"assay: the setup command ended{_the_say_of(ran, self.secrets)}"
+            # The copy is opened again where the command closed it, so that the trial's
+            # directory is taken away as any other's is, or run over where it is kept.
+            _open_again(dest)
             raise SetupFailed(
                 f"{ended}assay: its tree could not be brought back:"
                 f" {scrub(str(not_brought), self.secrets)}\n"
