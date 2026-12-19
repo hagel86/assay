@@ -183,13 +183,13 @@ assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-ins
 assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_384@b76a4dfd
-assay.collect.record.x_assemble__mutmut_388@4824e967
-assay.collect.record.x_assemble__mutmut_389@5b870ec4
-assay.collect.record.x_assemble__mutmut_390@53e1b5de
-assay.collect.record.x_assemble__mutmut_391@b88a0d1a
-assay.collect.record.x_assemble__mutmut_392@45153dd1
-assay.collect.record.x_assemble__mutmut_393@59c18f07
+assay.collect.record.x_assemble__mutmut_384@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_388@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_389@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_390@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_391@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_392@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_393@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
 
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
