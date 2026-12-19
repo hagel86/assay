@@ -349,8 +349,12 @@ no network and no credential, and its time is kept apart from the agent's. What 
 creates or changes stays out of the patch, so the patch is the agent's alone. A command that
 fails or times out ends the trial as an infra error (`setup_failed`) and the agent never runs.
 The agent's own edits under a path the command changed are left out too, so keep the command
-off the paths the agent has work under. A source with no command runs its trials as it always
-did ([docs/SPEC.md](docs/SPEC.md), section 4.10). A run records a hash of the setup its
+off the paths the agent has work under. On the OpenShell backend a tree with a link in it is
+not taken back from a sandbox, as the agent's own tree is not: a setup command that leaves a
+link, as a virtual environment or a package manager's binaries directory does, ends the trial
+as `setup_failed`, saying that the command ran and its tree could not be brought back. A
+source with no command runs its trials as it always did
+([docs/SPEC.md](docs/SPEC.md), section 4.10). A run records a hash of the setup its
 trials ran, and `assay eval compare` does not rank arms of two runs whose setup differs.
 
 Trials run `max_parallel` at once. A number written in the config is that number, any integer

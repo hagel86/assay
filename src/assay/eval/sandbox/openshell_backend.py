@@ -510,7 +510,7 @@ class OpenShellBackend:
         returns, whatever came of the command."""
         # Imported in the method and not at the module's head: a change there has the mutation
         # gate judge the whole of this file, and what it holds beside this is as it was.
-        from assay.eval.sandbox.setup import bare_spec
+        from assay.eval.sandbox.setup import TreeNotBroughtBack, bare_spec
 
         bare = bare_spec(spec)
         box = self.create(bare)
@@ -518,7 +518,13 @@ class OpenShellBackend:
             result, moved = self.setup(
                 box, argv, timeout=timeout, max_output_bytes=max_output_bytes
             )
-            self._land(self._tree_of(self._standing(box)), spec.work_tree)
+            try:
+                self._land(self._tree_of(self._standing(box)), spec.work_tree)
+            except SandboxError as error:
+                # The command ended, and the tree it left is refused on its way out: a link in
+                # it, or more than may be taken back. How the command ended goes with the
+                # refusal, for the trial keeps it as it keeps a command that did not end well.
+                raise TreeNotBroughtBack(str(error), result) from None
         finally:
             self.destroy(box)
         return result, moved
