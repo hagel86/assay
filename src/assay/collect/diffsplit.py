@@ -133,19 +133,22 @@ _TEST_CALLS = ("test(", "describe(")
 _DOUBLE = '"""'
 _SINGLE = "'''"
 
-# A test attribute, annotation, decorator or macro alone on its line. The bracketed Rust
-# attributes stand first: a line they open is no `#` comment.
+# A test attribute, annotation, decorator or macro alone on its line, read exactly as
+# written. The bracketed Rust attributes stand first: a line they open is no `#` comment.
+# `@pytest.` is the one token that matches whatever follows the dot.
 _TEST_ATTRIBUTES = (
     "#[test]",
     "#[cfg(test)]",
     "@Test",
-    "@pytest.",
     "@test",
     "[Fact]",
     "[Theory]",
     "[Test]",
     "[TestMethod]",
 )
+
+# The one attribute prefix: anything after the dot.
+_TEST_ATTRIBUTE_PREFIX = "@pytest."
 
 # The C and C++ test macros, at the start of a line.
 _TEST_MACROS = ("TEST(", "TEST_F(", "TEST_P(")
@@ -224,7 +227,7 @@ def _line_holds_test(content: str, inside: str | None) -> bool:
     string ``inside`` the lines before it opened. A doctest prompt is read inside a string
     too — a doctest lives in a docstring."""
     stripped = content.strip()
-    if stripped.startswith(_TEST_ATTRIBUTES):
+    if stripped in _TEST_ATTRIBUTES or stripped.startswith(_TEST_ATTRIBUTE_PREFIX):
         return True
     if stripped.startswith("#"):
         return False
