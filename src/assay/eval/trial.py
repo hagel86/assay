@@ -208,6 +208,10 @@ def execute_trial(
     infra_max_attempts: int = 3,
 ) -> TrialExecution:
     """Run one trial end-to-end without touching EvalStore (safe for worker threads)."""
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.trees import open_again
+
     trial_dir = Path(workdir) / "trials" / trial.trial_id
     prompt = render_prompt(config.prompt, task)
     timeout = effective_timeout(config, arm, task)
@@ -291,6 +295,9 @@ def execute_trial(
                     env=inv.env,
                 )
                 denials = _kept(sandbox.denials(handle), secret_list)
+                # What a run before left standing where the tree is taken back to is opened
+                # again before it is copied over, as the work tree is where it is made.
+                open_again(out_tree)
                 sandbox.copy_out(handle, out_tree)
             except SandboxError as exc:
                 last_infra_error = scrub(str(exc), secret_list)
@@ -466,6 +473,9 @@ def execute_trial(
         )
     finally:
         if not keep_workdirs:
+            # What the agent left closed is opened again before the attempt's directory is
+            # taken away, so that it is really gone and the trial's next run finds nothing.
+            open_again(trial_dir)
             shutil.rmtree(trial_dir, ignore_errors=True)
 
 

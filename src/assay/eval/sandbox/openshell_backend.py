@@ -688,8 +688,12 @@ class OpenShellBackend:
     def _land(archive: bytes, dest: Path) -> None:
         """Put an archive of a tree where the trial's tree goes, through the safe filter. It is
         unpacked beside the destination and moved into place, so that a tree the filter refuses
-        leaves the destination as it was."""
+        leaves the destination as it was. A staging a run before left standing is opened again
+        before it is taken away: a directory the sandbox left closed must not hold it."""
+        from assay.eval.trees import open_again
+
         staging = dest.parent / f".{dest.name}.assay-incoming"
+        open_again(staging)
         shutil.rmtree(staging, ignore_errors=True)
         try:
             unpack(archive, staging)

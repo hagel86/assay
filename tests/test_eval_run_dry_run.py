@@ -87,16 +87,21 @@ def test_a_dry_run_refuses_arguments_where_no_adapter_gives_them(
 
 
 def test_a_dry_run_refuses_a_setup_its_backend_cannot_run(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # The config's backend is the one asked whether it can run a setup command: a backend
+    # with no way to run one is refused here as a run refuses it. Where such a backend comes
+    # from is the caller's to give (the config names docker or openshell alone, and both have
+    # a way), so the test gives one, as a caller of the run would.
     plain, _ = _seed_env(tmp_path, n_tasks=1)
     cfg = replace(plain, setup=(SourceSetup("src1", ("make", "deps")),))
+    monkeypatch.setattr(run_module, "backend_for", lambda name, config: FakeBackend())
 
     said = io.StringIO()
     code = run_cli_eval(cfg, dry_run=True, stream=said)
 
     assert code == 1
-    assert "the docker backend cannot run a setup command" in capsys.readouterr().err
+    assert "the fake backend cannot run a setup command" in capsys.readouterr().err
     _holds_no_run(cfg)
 
 
