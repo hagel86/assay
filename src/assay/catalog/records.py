@@ -442,13 +442,14 @@ class TaskRecord:
                 "be sorted, without repeats",
                 getattr(self, listed),
             )
-        for path in self.gold_paths:
-            require(
-                isinstance(path, str) and path.strip() != "",
-                f"{where}.gold_paths",
-                "hold no path that is blank",
-                path,
-            )
+        for listed in ("gold_paths", "inline_tests"):
+            for path in getattr(self, listed):
+                require(
+                    isinstance(path, str) and path.strip() != "",
+                    f"{where}.{listed}",
+                    "hold no path that is blank",
+                    path,
+                )
         for name in self.fix_identifiers:
             require(
                 isinstance(name, str) and IDENTIFIER.fullmatch(name) is not None,
