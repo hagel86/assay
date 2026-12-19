@@ -1,0 +1,293 @@
+"""A directory an agent, a command or a run before left closed to its owner: an attempt's
+directories are opened again wherever one is taken away or copied over — where the trial's
+work tree is made, where the tree is taken back from a sandbox, where a tree is landed, and
+at the end of the trial, so the trial's directory is really gone and its next run finds
+nothing. A trial without a setup command and one with it are treated alike, and what cannot
+be opened — a directory of another user's — is left as it is. Nothing here spends a token,
+starts a container or uses the network."""
+
+from __future__ import annotations
+
+import io
+import os
+import stat
+import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_eval_setup_trial import _agent, _ran, _trial
+from test_eval_trial import _config, _make_repo_and_task, _pass_log, _setup_trial, _step_ok
+
+from assay.catalog.store import FileCatalog
+from assay.eval import setup
+from assay.eval.grader import Grader
+from assay.eval.sandbox.base import ExecResult
+from assay.eval.sandbox.openshell_backend import OpenShellBackend
+from assay.eval.trees import open_again
+from assay.eval.trial import TrialError, execute_trial
+from assay.testing.fake_adapter import FakeAdapter
+from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
+from assay.testing.fake_setup import FakeSetupBackend
+from assay.testing.fake_testrunner import FakeTestRunner
+from assay.types import Outcome
+
+
+def _reopen(place: Path) -> None:
+    """Every directory under ``place`` opened again, so that a trial's failure leaves nothing
+    behind the temp root cannot take away."""
+    if not place.exists():
+        return
+    os.chmod(place, 0o700)
+    for root, dirs, _files in os.walk(place):
+        for name in dirs:
+            try:
+                os.chmod(os.path.join(root, name), 0o700)
+            except OSError:
+                pass
+
+
+def _closed(place: Path) -> None:
+    """``place`` made, given a file, and closed to its owner."""
+    place.mkdir(parents=True)
+    (place / "made.txt").write_text("made\n", encoding="utf-8")
+    os.chmod(place, 0o000)
+
+
+def _grader() -> Grader:
+    return Grader(FakeTestRunner([(0, _pass_log())]))
+
+
+@contextmanager
+def _plain(tmp_path: Path) -> Iterator[tuple[Any, Any, Any, Path, Any]]:
+    """A trial of the first arm over the task, with no setup command: its trees, its task,
+    its config, the work directory of its trials and the trial's row."""
+    trees, task = _make_repo_and_task(tmp_path)
+    cfg = _config(tmp_path)
+    with FileCatalog(tmp_path / "cat") as cat:
+        _store, trial = _setup_trial(cat)
+        yield trees, task, cfg, Path(cfg.workdir), trial
+
+
+def _ends_as_it_ends(
+    tmp_path: Path,
+    trees: Any,
+    task: Any,
+    cfg: Any,
+    work: Path,
+    trial: Any,
+    sandbox: FakeBackend,
+) -> None:
+    """The trial run, whatever comes of it: an agent's own closed directory can end the
+    trial's reading of its tree, and how the trial answers is not what is held here."""
+    try:
+        execute_trial(
+            trial,
+            task,
+            cfg.arms[0],
+            FakeAdapter(script=[_step_ok()]),
+            sandbox,
+            trees,
+            _grader(),
+            cfg,
+            workdir=work,
+        )
+    except TrialError:
+        pass
+
+
+def test_an_agent_s_closed_directory_leaves_the_trial_s_directory_taken_away(
+    tmp_path: Path,
+) -> None:
+    with _plain(tmp_path) as (trees, task, cfg, work, trial):
+        def closes(work_tree: Path) -> None:
+            _closed(work_tree / "gen")
+
+        sandbox = FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "done\n", "", False, 0.2), closes)]
+        )
+        trial_dir = work / "trials" / trial.trial_id
+        try:
+            _ends_as_it_ends(tmp_path, trees, task, cfg, work, trial, sandbox)
+            if trial_dir.exists():
+                # The mode is to be what blocked the taking away: where it blocks nothing,
+                # the fixture did not take, and the test says so instead of passing.
+                left = [
+                    Path(root) / name
+                    for root, dirs, _files in os.walk(trial_dir)
+                    for name in dirs
+                    if stat.S_IMODE((Path(root) / name).stat().st_mode) == 0o000
+                ]
+                assert left, "the fixture did not take: nothing closed was left behind"
+                with pytest.raises(PermissionError):
+                    os.listdir(left[0])
+            assert not trial_dir.exists()
+        finally:
+            _reopen(work / "trials")
+
+
+def test_a_work_tree_a_run_before_left_closed_is_copied_over(tmp_path: Path) -> None:
+    with _plain(tmp_path) as (trees, task, cfg, work, trial):
+        _closed(work / "trials" / trial.trial_id / "attempt-0" / "work" / "gen")
+        trial_dir = work / "trials" / trial.trial_id
+        try:
+            with pytest.raises(PermissionError):
+                os.listdir(work / "trials" / trial.trial_id / "attempt-0" / "work" / "gen")
+
+            said = execute_trial(
+                trial,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                FakeBackend(script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1))]),
+                trees,
+                _grader(),
+                cfg,
+                workdir=work,
+            )
+
+            assert said.outcome is Outcome.PASSED
+            assert not trial_dir.exists()
+        finally:
+            _reopen(work / "trials")
+
+
+def test_a_tree_a_run_before_left_closed_is_taken_over(tmp_path: Path) -> None:
+    with _plain(tmp_path) as (trees, task, cfg, work, trial):
+        _closed(work / "trials" / trial.trial_id / "attempt-0" / "out" / "gen")
+        trial_dir = work / "trials" / trial.trial_id
+        try:
+            with pytest.raises(PermissionError):
+                os.listdir(work / "trials" / trial.trial_id / "attempt-0" / "out" / "gen")
+
+            said = execute_trial(
+                trial,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                FakeBackend(script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1))]),
+                trees,
+                _grader(),
+                cfg,
+                workdir=work,
+            )
+
+            assert said.outcome is Outcome.PASSED
+            assert not trial_dir.exists()
+        finally:
+            _reopen(work / "trials")
+
+
+def test_a_second_trial_of_the_same_attempt_succeeds(tmp_path: Path) -> None:
+    with _plain(tmp_path) as (trees, task, cfg, work, trial):
+        def closes(work_tree: Path) -> None:
+            _closed(work_tree / "gen")
+
+        first = FakeBackend(
+            script=[FakeExecStep(ExecResult(0, False, "done\n", "", False, 0.2), closes)]
+        )
+        trial_dir = work / "trials" / trial.trial_id
+        try:
+            _ends_as_it_ends(tmp_path, trees, task, cfg, work, trial, first)
+
+            said = execute_trial(
+                trial,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                FakeBackend(script=[FakeExecStep(ExecResult(0, False, "", "", False, 0.1))]),
+                trees,
+                _grader(),
+                cfg,
+                workdir=work,
+            )
+
+            assert said.outcome is Outcome.PASSED
+            assert not trial_dir.exists()
+        finally:
+            _reopen(work / "trials")
+
+
+def test_a_work_tree_left_closed_is_copied_over_with_a_setup_command_as_before(
+    tmp_path: Path,
+) -> None:
+    with _trial(tmp_path) as (trees, task, cfg, store, cat, trial):
+        closed = tmp_path / "work" / "trials" / trial.trial_id / "attempt-0" / "work" / "gen"
+        _closed(closed)
+        try:
+            with pytest.raises(PermissionError):
+                os.listdir(closed)
+
+            outcome = setup.record_trial(
+                store,
+                cat,
+                setup.execute_trial(
+                    trial,
+                    task,
+                    cfg.arms[0],
+                    FakeAdapter(script=[_step_ok()]),
+                    FakeSetupBackend(script=[_ran(), _agent()]),
+                    trees,
+                    _grader(),
+                    cfg,
+                    workdir=tmp_path / "work",
+                ),
+            )
+
+            assert outcome.outcome is Outcome.PASSED
+        finally:
+            _reopen(tmp_path / "work" / "trials")
+
+
+def test_what_cannot_be_opened_is_left_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    work = tmp_path / "work"
+    (work / "theirs" / "closed").mkdir(parents=True)
+    (work / "theirs" / "closed" / "x.txt").write_text("x\n", encoding="utf-8")
+    os.chmod(work / "theirs" / "closed", 0o000)
+    os.chmod(work, 0o000)
+    chmod = os.chmod
+
+    def cannot_set_theirs(path: Any, mode: int, **what: Any) -> None:
+        if os.path.basename(path) == "theirs":
+            raise PermissionError(13, "Operation not permitted", path)
+        chmod(path, mode, **what)
+
+    monkeypatch.setattr(os, "chmod", cannot_set_theirs)
+    try:
+        with pytest.raises(PermissionError):
+            os.listdir(work)
+        open_again(work)
+    finally:
+        monkeypatch.undo()
+        _reopen(work)
+
+    assert stat.S_IMODE(work.stat().st_mode) == 0o700
+    assert stat.S_IMODE((work / "theirs").stat().st_mode) == 0o755
+    assert stat.S_IMODE((work / "theirs" / "closed").stat().st_mode) == 0o700
+
+
+def test_a_staging_whose_directory_a_run_before_left_closed_is_taken_away(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    staging = dest.parent / f".{dest.name}.assay-incoming"
+    _closed(staging / "gen")
+    held = io.BytesIO()
+    with tarfile.open(fileobj=held, mode="w:") as tar:
+        said = b"tree\n"
+        one = tarfile.TarInfo("README.md")
+        one.size = len(said)
+        tar.addfile(one, io.BytesIO(said))
+    try:
+        with pytest.raises(PermissionError):
+            os.listdir(staging / "gen")
+
+        OpenShellBackend._land(held.getvalue(), dest)
+
+        assert dest.is_dir()
+        assert sorted(one.name for one in dest.iterdir()) == ["README.md"]
+        assert not staging.exists()
+    finally:
+        _reopen(dest.parent)

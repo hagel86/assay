@@ -1,0 +1,168 @@
+"""What a dry run refuses: a run whose arm names a server or a hook its adapter has no way to
+give, or arguments its adapter gives no command, or that names a setup command its backend
+cannot run, is refused by `assay eval run --dry-run` as the real run refuses it before its
+first trial — the same words, exit 1, and nothing made or recorded. A dry run of a config
+that passes them answers `dry_run` at exit 0 with the planned count, and an adapter of no
+name is said in a dry run too. Nothing here spends a token, starts a container or uses the
+network."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_eval_run import _adapter_factory, _seed_env
+
+import assay.eval.run as run_module
+from assay.catalog.store import FileCatalog
+from assay.config.errors import ConfigError
+from assay.eval.config import config_hash_without_budget, parse_eval_config
+from assay.eval.run import run_cli_eval
+from assay.eval.store import EvalArm, EvalStore
+from assay.eval.types import ArmSpec, SourceSetup, canonical_json
+from assay.testing.fake_sandbox import FakeBackend
+
+_SERVER = {"name": "memory", "command": ["node", "{bundle_dir}/memory/index.js"]}
+_HOOK = {"event": "Stop", "command": ["true"]}
+
+
+def _arm(tools: dict[str, Any] | None, arm_id: str = "one") -> ArmSpec:
+    """The arm as the config reads it from a document, tools and all."""
+    (arm,) = parse_eval_config(
+        {
+            "schema_version": 1,
+            "catalog": "file:///srv/assay/catalog",
+            "workdir": "/srv/assay/eval-work",
+            "budget": {"max_trials": 50, "max_wall_hours": 12},
+            "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+            "arms": [{"id": arm_id, "harness": "fake", "model": "m", "tools": tools}],
+        }
+    ).arms
+    return arm
+
+
+def _holds_no_run(cfg: Any) -> None:
+    with FileCatalog(cfg.catalog_path()) as cat:
+        assert EvalStore(cat).list_runs() == ()
+
+
+def test_a_dry_run_refuses_an_arm_its_harness_has_no_way_to_take(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    harness = replace(plain.harnesses[0], command=("/bin/agent", "--model", "{model}"))
+    cfg = replace(plain, harnesses=(harness,), arms=(_arm({"mcp_servers": [_SERVER]}),))
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, dry_run=True, stream=said)
+
+    assert code == 1
+    assert "status: failed  planned: 4  completed: 0  backend: docker" in said.getvalue()
+    assert "run_id:" not in said.getvalue()
+    assert (
+        "arm one: the cli adapter has no way to give a harness MCP servers: mcp_args"
+        " under the harness names the words that take an MCP config file (harness fake)"
+    ) in capsys.readouterr().err
+    _holds_no_run(cfg)
+
+
+def test_a_dry_run_refuses_arguments_where_no_adapter_gives_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, arms=(_arm({"args": ["--quiet"]}),))
+    monkeypatch.setattr(run_module, "_CLI_ADAPTER_FACTORY", _adapter_factory(0))
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, dry_run=True, stream=said)
+
+    assert code == 1
+    assert "arm one: the fake adapter gives a command no extra arguments (harness fake)" in (
+        capsys.readouterr().err
+    )
+    _holds_no_run(cfg)
+
+
+def test_a_dry_run_refuses_a_setup_its_backend_cannot_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, setup=(SourceSetup("src1", ("make", "deps")),))
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, dry_run=True, stream=said)
+
+    assert code == 1
+    assert "the docker backend cannot run a setup command" in capsys.readouterr().err
+    _holds_no_run(cfg)
+
+
+def test_a_dry_run_of_a_good_config_answers_dry_run_at_exit_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    sandbox = FakeBackend()
+    monkeypatch.setattr(run_module, "_CLI_SANDBOX_FACTORY", lambda cfg: sandbox)
+
+    said = io.StringIO()
+    code = run_cli_eval(plain, dry_run=True, stream=said)
+
+    assert code == 0
+    assert "status: dry_run  planned: 8  completed: 0  backend: docker" in said.getvalue()
+    _holds_no_run(plain)
+    assert sandbox.calls == []
+
+
+def test_a_resume_s_dry_run_is_refused_the_same_way(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    harness = replace(plain.harnesses[0], command=("/bin/agent", "--model", "{model}"))
+    cfg = replace(plain, harnesses=(harness,), arms=(_arm({"hooks": [_HOOK]}),))
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        store.create_run(
+            run_id="run-1",
+            config_hash="h",
+            config_hash_no_budget=config_hash_without_budget(cfg),
+            config_blob="{}",
+            task_set_hash="h",
+            prompt_hash="h",
+            seed=11,
+            sandbox_backend="docker",
+            budget_json=canonical_json(cfg.budget),
+            assay_version="0.1.0",
+        )
+        store.add_arm(
+            EvalArm("run-1", "one", "f", "fake", "1.0", None, None, "m", "{}"),
+        )
+        store.plan_trials("run-1", [("one", "github:org/repo:1", 0)])
+
+    said = io.StringIO()
+    code = run_cli_eval(cfg, resume="run-1", dry_run=True, stream=said)
+
+    assert code == 1
+    assert "run_id: run-1" in said.getvalue()
+    assert (
+        "arm one: the cli adapter has no way to give a harness hooks: no shape of them is"
+        " generic (harness fake)"
+    ) in capsys.readouterr().err
+    with FileCatalog(cfg.catalog_path()) as cat:
+        store = EvalStore(cat)
+        assert [row.run_id for row in store.list_runs()] == ["run-1"]
+        row = store.get_run("run-1")
+        assert row is not None and row.status == "running"
+
+
+def test_an_adapter_of_no_name_is_said_in_a_dry_run_too(tmp_path: Path) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    harness = replace(plain.harnesses[0], adapter="no-such-adapter")
+    cfg = replace(plain, harnesses=(harness,))
+
+    with pytest.raises(ConfigError) as said:
+        run_cli_eval(cfg, dry_run=True, stream=io.StringIO())
+
+    assert "unknown adapter" in str(said.value)
