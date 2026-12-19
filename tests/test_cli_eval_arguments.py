@@ -131,9 +131,7 @@ def _entries(text: str) -> dict[str, list[str]]:
     entries: dict[str, list[str]] = {}
     for start, stop in zip(starts, [*starts[1:], len(lines)], strict=True):
         body = lines[start + 1 : stop]
-        carrying = [
-            len(raw) - len(raw.lstrip()) for raw in body if len(raw.strip().split()) >= 2
-        ]
+        carrying = [len(raw) - len(raw.lstrip()) for raw in body if len(raw.strip().split()) >= 2]
         standing = [len(raw) - len(raw.lstrip()) for raw in body if raw.strip()]
         if not standing:
             continue
