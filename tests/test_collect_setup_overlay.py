@@ -12,6 +12,7 @@ a setup calls no overlay, and its record is the record ``main`` writes.
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -54,6 +55,7 @@ def make_effective(
     *,
     dockerfile: bool = False,
     lockfiles: Sequence[str] | None = None,
+    test_paths: Sequence[str] | None = None,
 ) -> EffectiveSourceConfig:
     """A source like the pipeline tests': with the overlay when ``setup`` is given."""
     environment = EnvironmentConfig(
@@ -74,6 +76,7 @@ def make_effective(
         data_classification="internal",
         issue_tracker=IssueTrackerConfig(type="none"),
         environment=environment,
+        test_paths=cast("tuple[str, ...]", ()) if test_paths is None else tuple(test_paths),
     )
     return EffectiveSourceConfig(
         source=base,
@@ -156,12 +159,13 @@ def run_overlay_source(
     secrets: Sequence[str] = (),
     dockerfile_ref: str | None = None,
     lockfiles: Sequence[str] | None = None,
+    test_paths: Sequence[str] | None = None,
 ) -> tuple[CollectResult, ImageCache]:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
     images = ImageCache(tmp_path / "images")
     result = collect_source(
-        make_effective(setup, dockerfile=dockerfile, lockfiles=lockfiles),
+        make_effective(setup, dockerfile=dockerfile, lockfiles=lockfiles, test_paths=test_paths),
         history.source,
         catalog,
         runner,  # type: ignore[arg-type]
@@ -362,6 +366,60 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
     assert runner.calls == [], "no validation ran for a rejected candidate"
     kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
     assert kinds.count("image_rebuilt") == 1, kinds
+
+
+def test_a_rebuild_stages_as_the_first_build_did(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The rebuild's staging is the recipe's own directory minus the source's test
+    paths, its Dockerfile the staged recipe and its tag one of assay's own naming.
+    Kills ``assay.collect.environment.x__rebuilt_recipe_image__mutmut_2``, ``_6``,
+    ``_8``, ``_9`` and ``_10``."""
+    recipe = recipe_for(tmp_path)
+    env_dir = tmp_path / "env"
+    (env_dir / "keep.txt").write_text("ok\n", encoding="utf-8")
+    specs = env_dir / "specs"
+    specs.mkdir()
+    (specs / "api.yaml").write_text("paths: {}\n", encoding="utf-8")
+    tree = tmp_path / "trees" / "one"
+    tree.mkdir(parents=True)
+    seen: list[str] = []
+
+    def watch_the_build(call: DockerCall) -> None:
+        argv = list(call.argv)
+        if argv[1] != "build":
+            return
+        dockerfile = argv[argv.index("--file") + 1]
+        tag = argv[argv.index("--tag") + 1]
+        context = argv[-1]
+        assert re.fullmatch(r"assay-rebuild-[0-9a-f]{12}", str(tag)), argv
+        assert Path(str(dockerfile)).is_file(), argv
+        assert Path(str(dockerfile)).parent == Path(str(context)), argv
+        context_path = Path(str(context))
+        seen.extend(
+            str(one.relative_to(context_path))
+            for one in sorted(context_path.rglob("*"))
+            if one.is_file()
+        )
+
+    fake = overlay_fake(
+        [FAILURE, OK], builds=[BUILT2], committed=[COMMITTED], on_call={"build": watch_the_build}
+    )
+
+    digest, _lock = install_overlay(
+        make_effective(SETUP, dockerfile=True, test_paths=("specs/**",)).source,
+        image_digest=IMAGE,
+        dockerfile_ref=IMAGE,
+        tree=tree,
+        lock_tree=tree,
+        cache=ImageCache(tmp_path / "images"),
+        process=fake,
+        recipe=recipe,
+        journal=None,
+    )
+
+    assert digest == COMMITTED
+    assert seen == ["keep.txt", "payments-core.Dockerfile"], seen
 
 
 def test_a_failed_rebuilds_tail_names_no_secret(
