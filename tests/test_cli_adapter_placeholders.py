@@ -51,3 +51,27 @@ def test_the_prompt_and_a_parameter_reach_the_command_and_the_environment() -> N
 def _cli_ctx(**vars: str) -> TrialContext:
     """The context with only ``vars`` from the sandbox: none of its own, where none is given."""
     return replace(_ctx(), vars=vars)
+
+
+def test_where_the_sandbox_says_no_address_and_no_credential_both_render_as_nothing() -> None:
+    adapter = CliAdapter(_harness(("agent", "{base_url}", "{credential}")))
+
+    said = adapter.invocation(_cli_ctx())
+
+    assert said.argv == ("agent", "", "")
+
+
+def test_the_address_and_the_placeholder_the_sandbox_says_are_what_render() -> None:
+    adapter = CliAdapter(_harness(("agent", "{base_url}", "{credential}")))
+
+    said = adapter.invocation(_cli_ctx(base_url="http://172.20.0.1:8080", credential="tok"))
+
+    assert said.argv == ("agent", "http://172.20.0.1:8080", "tok")
+
+
+def test_a_harness_that_takes_no_prompt_on_its_input_is_given_none() -> None:
+    quiet = CliAdapter(replace(_harness(("agent",)), stdin="none"))
+    listening = CliAdapter(replace(_harness(("agent",)), stdin="prompt"))
+
+    assert quiet.invocation(_cli_ctx()).stdin is None
+    assert listening.invocation(_cli_ctx()).stdin == "Fix the bug in app.py"

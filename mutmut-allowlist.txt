@@ -592,6 +592,8 @@ assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and wi
 # eval.types: two defaults written out
 assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
+assay.eval.types.x_arm_fingerprint__mutmut_54@852f9d86: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
+assay.eval.types.x_arm_fingerprint__mutmut_55@3b4612f9: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 # eval.run: what a run answers on each way out
 assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
 assay.eval.run.x_run_eval__mutmut_455@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
@@ -608,3 +610,7 @@ assay.eval.sandbox.changes.x_read_listing__mutmut_16@9ee980c0: a link's line spl
 assay.eval.sandbox.changes.x_read_listing__mutmut_85@30a50ebc: a path the listing named no file for is read as what nothing holds, "" or "XXXX": neither begins with "f-", and the listing is refused either way
 assay.eval.sandbox.openshell_inside.x__add_tree__mutmut_6@fdfde638: `recursive=None` is as false as `False` to `tarfile.add`, which adds the one path it is given and nothing under it
 assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_listing__mutmut_24@5eae290c: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_80@aeb3dd7a: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
