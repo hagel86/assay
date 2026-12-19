@@ -237,9 +237,10 @@ def test_words_that_name_no_file_refuse_the_servers_built_in_code() -> None:
     with pytest.raises(ConfigError) as refused:
         adapter.given_tools(_BOTH, lambda text: text, "/assay/in")
 
-    said = str(refused.value)
-    assert "mcp_args" in said
-    assert "{mcp_config}" in said
+    assert refused.value.problems == (
+        "harnesses.agent.mcp_args: expected {mcp_config} once, as a word"
+        " of its own, where the file's path goes",
+    )
 
 
 def test_a_server_of_no_command_and_no_address_is_refused_not_crashed() -> None:
@@ -252,4 +253,7 @@ def test_a_server_of_no_command_and_no_address_is_refused_not_crashed() -> None:
             ToolsSpec(mcp_servers=(McpServer("m"),)), lambda text: text, "/assay/in"
         )
 
-    assert "neither" in str(refused.value)
+    assert refused.value.problems == (
+        "harnesses.agent: a server is run by a command or reached at an address,"
+        " and this one is neither",
+    )
