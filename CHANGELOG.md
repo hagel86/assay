@@ -65,9 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command that ran and left one, as a virtual environment does, ends the trial by
   `setup_failed`, saying that the command ran and its tree could not be brought back, and its
   time is kept. The `setup` block stands in a config's canonical form only where it names a
-  command, so a config
-  that names none keeps its hash, and a run made without a setup command is resumed under the
-  config it was made with.
+  command, so a config that names none keeps its hash, and a run made without a setup command
+  is resumed under the config it was made with.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
@@ -77,11 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existed reads unrecorded, with none invented for it, and pairs with one that recorded `none`
   only where no trial of it kept a setup command, since none ran one; where one did, a command
   ran whose hash is not known, and it pairs with no run. A resume keeps what the run stored.
-  `assay eval report` says the setup a run
-  recorded or that none is recorded, and for each arm how long its setup commands took
-  together and over how many trials, and the paths they left out of the patch. Runs made
-  before a setup command existed were run with the agent unable to run the repository's own
-  tests, and are not comparable with runs that name a setup command.
+  `assay eval report` says the setup a run recorded or that none is recorded, and for each arm
+  how long its setup commands took together and over how many trials, and the paths they left
+  out of the patch. Runs made before a setup command existed were run with the agent unable
+  to run the repository's own tests, and are not comparable with runs that name a setup
+  command.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
