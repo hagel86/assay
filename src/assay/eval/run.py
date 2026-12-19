@@ -1042,33 +1042,6 @@ def dry_run_refusal(
     return None
 
 
-def _refused_dry_run(
-    config: EvalConfig,
-    refused: str,
-    *,
-    resume: str | None,
-    arms: Sequence[str] | None,
-    limit: int | None,
-    epochs: int | None,
-    include_held_out: bool,
-) -> RunOutcome:
-    """What a refused dry run answers: failed at exit 1, with the refusal and the counts a
-    run of the same command would plan, and nothing made or recorded."""
-    with FileCatalog(config.catalog_path()) as cat:
-        selection = select_tasks(cat, config, include_held_out=include_held_out)
-    planned = plan(config, selection, arms=arms, limit=limit, epochs=epochs)
-    return RunOutcome(
-        exit_code=1,
-        run_id=resume,
-        status="failed",
-        planned_trials=len(planned.items),
-        completed_trials=0,
-        arms=tuple(arm.id for arm in planned.arms),
-        backend=config.sandbox.backend,
-        message=refused,
-    )
-
-
 def run_cli_eval(
     config: EvalConfig,
     *,
@@ -1148,6 +1121,33 @@ def run_cli_eval(
         if result.message:
             print(f"assay: {result.message}", file=sys.stderr)
     return result.exit_code
+
+
+def _refused_dry_run(
+    config: EvalConfig,
+    refused: str,
+    *,
+    resume: str | None,
+    arms: Sequence[str] | None,
+    limit: int | None,
+    epochs: int | None,
+    include_held_out: bool,
+) -> RunOutcome:
+    """What a refused dry run answers: failed at exit 1, with the refusal and the counts a
+    run of the same command would plan, and nothing made or recorded."""
+    with FileCatalog(config.catalog_path()) as cat:
+        selection = select_tasks(cat, config, include_held_out=include_held_out)
+    planned = plan(config, selection, arms=arms, limit=limit, epochs=epochs)
+    return RunOutcome(
+        exit_code=1,
+        run_id=resume,
+        status="failed",
+        planned_trials=len(planned.items),
+        completed_trials=0,
+        arms=tuple(arm.id for arm in planned.arms),
+        backend=config.sandbox.backend,
+        message=refused,
+    )
 
 
 def run_report(
