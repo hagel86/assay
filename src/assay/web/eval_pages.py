@@ -977,7 +977,7 @@ def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
 
 def _pairs(a: EvalRun, b: EvalRun) -> bool:
     """Whether an arm of ``a``'s run can be compared with an arm of ``b``'s: the rule of
-    ``assay eval compare``, the same task set and the same prompt template."""
+    ``assay eval compare``, the same task set, the same prompt template and the same setup."""
     return not any(_differences(a, b))
 
 
@@ -2090,6 +2090,17 @@ def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str,
         if named not in chosen_refs:
             raise ValueError(f"{named} is not among the arms chosen.")
     if flips.unmatched_reason is not None:
+        reason = flips.unmatched_reason
+        # The two ran the same tasks under the same prompts where neither is named: what
+        # differs is the setup alone.
+        same_work = (
+            "task-set hashes differ" not in reason and "prompt-template hashes differ" not in reason
+        )
+        if same_work:
+            return (
+                '<p class="flag">These arms ran under different setups, so they are not charted'
+                " together.</p>\n"
+            )
         return _NOT_CHARTED
     said = str(flips.a), str(flips.b)
     return _TASK_DIFF.format(

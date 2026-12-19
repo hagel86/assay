@@ -371,7 +371,8 @@ def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
     # the whole of this file, and what it holds beside this function is as it was.
     from assay.eval.setup import same_setup, setup_said
 
-    if not same_setup(a.setup_hash, b.setup_hash):
+    # Two arms of one run ran under one setup, whatever the run recorded of it.
+    if a.run_id != b.run_id and not same_setup(a.setup_hash, b.setup_hash):
         said.append(
             f"setup hashes differ: {setup_said(a.setup_hash)} in {a.run_id},"
             f" {setup_said(b.setup_hash)} in {b.run_id}"
@@ -481,10 +482,18 @@ def _render_pair(cmp: Comparison, *, family: int | None) -> list[str]:
     """One pair's block. An unmatched pair says why it is not ranked, and nothing else."""
     head = f"compare: {cmp.a} (a) vs {cmp.b} (b)"
     if cmp.unmatched_reason is not None:
+        reason = cmp.unmatched_reason
+        # The two ran the same tasks under the same prompts where neither is named: what
+        # differs is the setup alone.
+        same_work = (
+            "task-set hashes differ" not in reason and "prompt-template hashes differ" not in reason
+        )
         return [
             head,
-            f"  verdict: {UNMATCHED} ({cmp.unmatched_reason})",
-            "  The two arms did not run the same tasks under the same prompts,"
+            f"  verdict: {UNMATCHED} ({reason})",
+            "  The two arms ran under different setups, so they are not ranked."
+            if same_work
+            else "  The two arms did not run the same tasks under the same prompts,"
             " so they are not ranked.",
         ]
     assert (
