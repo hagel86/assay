@@ -28,6 +28,7 @@ from assay.eval.store import (
     EvalTrial,
     SetupRecord,
 )
+from assay.eval.tools import said_of, tools_line
 from assay.eval.types import EvalConfig, StatsSpec
 from assay.types import Outcome
 
@@ -152,7 +153,8 @@ class ArmReport:
     setup_trials: int = 0
     setup_mean_seconds: float | None = None
     setup_held: tuple[str, ...] = ()
-    # STUB: the tools the arm named, read from nowhere.
+    # What the arm named as its tools, as :func:`assay.eval.tools.said_of` says them: None
+    # where none is recorded.
     tools: Any = None
 
 
@@ -329,6 +331,7 @@ def _arm_report(
     denials: tuple[EgressDenial, ...] = (),
     costs: Mapping[str, float | None],
     setup: Sequence[SetupRecord] = (),
+    tools: Any = None,
 ) -> ArmReport:
     planned = len(trials)
     finished = [t for t in trials if t.status == "done" and t.outcome is not None]
@@ -462,6 +465,7 @@ def _arm_report(
         setup_trials=len(timed),
         setup_mean_seconds=setup_total / len(timed) if setup_total is not None else None,
         setup_held=setup_held,
+        tools=tools,
     )
 
 
@@ -497,6 +501,7 @@ def build_report(
     arms = store.arms(run_id)
     all_denials = store.denials(run_id)
     kept = store.setup_records(run_id)
+    named = store.arm_tools(run_id)
     said = trial_costs(catalog, all_trials) if costs is None else costs
     arm_reports = tuple(
         _arm_report(
@@ -512,6 +517,7 @@ def build_report(
             denials=tuple(one.denial for one in all_denials if one.arm_id == arm.arm_id),
             costs=said,
             setup=tuple(one for one in kept if _arm_id_of(one, all_trials) == arm.arm_id),
+            tools=said_of(named.get(arm.arm_id)),
         )
         for arm in arms
     )
@@ -678,6 +684,7 @@ def render_text(report: Report) -> str:
         )
         lines.append(_wall_line(arm))
         lines.append(_setup_line(report.setup_hash, arm))
+        lines.append(tools_line(arm.tools))
         lines.append(_tokens_line(arm))
         lines.append(_cost_line(arm))
         counts_str = ", ".join(f"{k}={v}" for k, v in sorted(arm.outcome_counts.items()))
@@ -748,6 +755,7 @@ def render_json(report: Report) -> str:
                 "setup_trials": a.setup_trials,
                 "setup_mean_seconds": a.setup_mean_seconds,
                 "setup_held": list(a.setup_held),
+                "tools": a.tools,
                 "egress_denied": a.egress_denied,
                 "egress_denials": [denial_json(d) for d in a.egress_denials],
                 "dropped_tasks": list(a.dropped_tasks),

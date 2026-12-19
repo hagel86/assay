@@ -76,7 +76,7 @@ from assay.eval.store import (
 )
 from assay.eval.tasks import EvalTask, Selection, select_tasks, task_set_hash
 from assay.eval.trees import TreeCache, provider_for_collector_config
-from assay.eval.trial import TrialExecution, execute_trial, record_trial
+from assay.eval.trial import TrialExecution, record_trial
 from assay.eval.types import (
     ArmSpec,
     BudgetSpec,
@@ -451,16 +451,21 @@ def run_eval(
         # Imported here and not at the module's head: a line there has the mutation gate mutate
         # the whole of this file, and what it holds beside this function is as it was.
         from assay.eval import setup as trial_setup
+        from assay.eval import tools as arm_tools
 
         trial_setup.note_unused(config, selection.tasks)
-        if config.setup:
-            refusal = trial_setup.unsupported(active_sandbox)
+        # A run whose arm names an MCP server or a hook its harness's adapter has no way to give
+        # is refused before any trial, as one whose backend cannot run a setup command is.
+        for refusal in (
+            arm_tools.unsupported(adapters, config.arms),
+            trial_setup.unsupported(active_sandbox) if config.setup else None,
+        ):
             if refusal is not None:
                 return not_started(refusal)
-            run_trial, keep_trial = trial_setup.execute_trial, trial_setup.record_trial
-        else:
-            # A config that names no setup command runs each trial as it always did.
-            run_trial, keep_trial = execute_trial, record_trial
+        # Every trial runs through its arm's tools, and where a setup command is named through
+        # it too. A config that names no command keeps each trial's result as it always did.
+        run_trial = arm_tools.execute_trial
+        keep_trial = trial_setup.record_trial if config.setup else record_trial
 
         if resume is not None:
             assert existing_run is not None
@@ -580,6 +585,8 @@ def run_eval(
             )
             for record in records:
                 store.add_arm(record)
+            # What each arm named as its tools, for whoever reads the run.
+            store.note_tools(run_id, arm_tools.recorded(planned.arms))
             store.plan_trials(
                 run_id, [(item.arm_id, item.task_id, item.epoch) for item in planned.items]
             )

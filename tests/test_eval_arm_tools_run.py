@@ -12,7 +12,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_eval_config import _minimal_doc
@@ -31,6 +31,7 @@ from assay.eval.sandbox.base import ExecResult
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
+from assay.testing.fake_setup import FakeSetupBackend
 
 _CLAUDE = ("/opt/harness/bin/claude", "-p", "--model", "{model}")
 _STREAM = ("--output-format", "stream-json", "--verbose")
@@ -41,7 +42,7 @@ _TOOLS: dict[str, Any] = {
     "hooks": [_HOOK],
     "args": ["--disallowedTools", "WebFetch"],
 }
-_TOOLS_LINE = "  tools: mcp_servers=memory  hooks=1  args=1"
+_TOOLS_LINE = "  tools: mcp_servers=memory  hooks=1  args=2"
 # Two tasks, each twice, for one arm.
 _OF_AN_ARM = 4
 
@@ -112,8 +113,8 @@ def _trials_of(cfg: Any, sandbox: FakeBackend, run_id: str) -> list[tuple[str, A
     """For each trial as it ran: its arm, the spec its sandbox was made under, and its command."""
     with FileCatalog(cfg.catalog_path()) as cat:
         rows = EvalStore(cat).trials(run_id)
-    made = [what for name, what in sandbox.calls if name == "create"]
-    ran = [what[0] for name, what in sandbox.calls if name == "exec"]
+    made = [cast(Any, what) for name, what in sandbox.calls if name == "create"]
+    ran = [cast(Any, what)[0] for name, what in sandbox.calls if name == "exec"]
     return [(row.arm_id, spec, argv) for row, spec, argv in zip(rows, made, ran, strict=True)]
 
 
@@ -153,10 +154,17 @@ def test_each_trial_gives_its_harness_what_its_arm_names(tmp_path: Path) -> None
 def test_two_arms_that_differ_in_their_tools_get_the_same_prompt(tmp_path: Path) -> None:
     cfg, sandbox, run_id = _ran(tmp_path, bare=None, memory=_TOOLS)
 
-    prompts = {spec.input_files["prompt.txt"] for _, spec, _ in _trials_of(cfg, sandbox, run_id)}
+    trials = _trials_of(cfg, sandbox, run_id)
+    by_arm: dict[str, set[bytes]] = {arm: set() for arm in ("bare", "memory")}
+    for arm, spec, _ in trials:
+        by_arm[arm].add(spec.input_files["prompt.txt"])
 
-    (prompt,) = prompts
-    assert b"Resolve the following issue" in prompt
+    # Two tasks, so two prompts; and each is the same text for one arm as for the other.
+    assert {len(held) for held in by_arm.values()} == {2}
+    assert by_arm["bare"] == by_arm["memory"]
+    assert all(
+        b"Resolve the following issue" in held for prompt in by_arm.values() for held in prompt
+    )
 
 
 def test_an_arm_s_tools_are_its_own_however_another_arm_of_its_harness_is_tooled(
@@ -181,13 +189,16 @@ def test_an_arm_s_tools_are_its_own_however_another_arm_of_its_harness_is_tooled
 def test_a_trial_with_a_setup_command_gets_its_arm_s_tools_too(tmp_path: Path) -> None:
     cfg, trees = _config(tmp_path, memory=_TOOLS)
     cfg = replace(cfg, setup=(SourceSetup("src1", ("make", "deps")),))
-    sandbox = _sandbox(_OF_AN_ARM, setup=True)
+    # Each trial: its setup command's step, then its agent's.
+    setup = FakeExecStep(ExecResult(0, False, "", "", False, 1.0))
+    agent = FakeExecStep(ExecResult(0, False, "", "", False, 0.1))
+    sandbox = FakeSetupBackend(script=[step for _ in range(_OF_AN_ARM) for step in (setup, agent)])
 
     out = _run(cfg, trees, sandbox)
 
     assert (out.exit_code, out.completed_trials) == (0, _OF_AN_ARM) and out.run_id is not None
-    ran = [what[0] for name, what in sandbox.calls if name == "exec" if "--mcp-config" in what[0]]
-    assert len(ran) == _OF_AN_ARM
+    ran = [cast(Any, what)[0] for name, what in sandbox.calls if name == "exec"]
+    assert all("--mcp-config" in argv for argv in ran) and len(ran) == _OF_AN_ARM
     with FileCatalog(cfg.catalog_path()) as cat:
         store = EvalStore(cat)
         kept = store.setup_records(out.run_id)
@@ -376,7 +387,7 @@ def test_the_report_says_what_each_arm_named(tmp_path: Path) -> None:
     assert _tools_lines(text) == ["  tools: none", _TOOLS_LINE]
     assert [one["tools"] for one in as_json["arms"]] == [
         "none",
-        {"mcp_servers": ["memory"], "hooks": 1, "args": 1},
+        {"mcp_servers": ["memory"], "hooks": 1, "args": 2},
     ]
 
 

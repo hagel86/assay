@@ -684,13 +684,33 @@ class EvalStore:
         return tuple(SetupRecord(row[0], row[1], tuple(json.loads(row[2]))) for row in rows)
 
     def note_tools(self, run_id: str, tools: Mapping[str, str]) -> None:
-        """STUB: taken, and written nowhere."""
-        _ = run_id, tools
+        """Keep what each of the run's arms named as its tools, in place of what was kept for
+        an arm. An arm the run does not have refuses the whole note, and nothing is written."""
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            known = {
+                row[0]
+                for row in conn.execute("SELECT arm_id FROM eval_arms WHERE run_id = ?", (run_id,))
+            }
+            unknown = sorted(set(tools) - known)
+            if unknown:
+                raise EvalStoreError(f"run {run_id!r} has no arm {unknown[0]!r}")
+            conn.executemany(
+                "INSERT OR REPLACE INTO eval_arm_tools (run_id, arm_id, tools_json) "
+                "VALUES (?, ?, ?)",
+                [(run_id, arm_id, said) for arm_id, said in sorted(tools.items())],
+            )
 
     def arm_tools(self, run_id: str) -> dict[str, str]:
-        """STUB: no arm's tools are kept, and this says none were."""
-        _ = run_id
-        return {}
+        """What each arm of the run named as its tools, by arm id in order: "none" where the arm
+        named none. An arm that kept none is not in it."""
+        with self._catalog.transaction() as conn:
+            self._require_run(conn, run_id)
+            rows = conn.execute(
+                "SELECT arm_id, tools_json FROM eval_arm_tools WHERE run_id = ? ORDER BY arm_id",
+                (run_id,),
+            ).fetchall()
+        return dict(rows)
 
     def put_artifact(
         self,
