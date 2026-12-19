@@ -695,3 +695,5 @@ assay.eval.run.x_run_supersede__mutmut_4@c4ed7044: out is None where no stream i
 assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
+assay.web.eval_pages.x__trends_of__mutmut_63@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
+assay.web.eval_pages.x__trends_of__mutmut_103@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
