@@ -123,7 +123,7 @@ def _entry_from(data: bytes) -> ImageEntry | None:
     digest, a way of making it that is neither built nor overlaid."""
     try:
         stored = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(stored, dict) or set(stored) != _ENTRY_KEYS:
         return None
