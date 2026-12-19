@@ -166,7 +166,7 @@ class CliAdapter(HarnessAdapter):
             raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
         if not tools.mcp_servers:
             return (), {}
-        path = f"{input_dir}/assay-mcp.json"
+        path = f"{input_dir.rstrip('/')}/assay-mcp.json"
         words = tuple(
             path if word == "{mcp_config}" else render(word) for word in self.spec.mcp_args
         )
