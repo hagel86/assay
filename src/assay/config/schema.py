@@ -107,6 +107,8 @@ class EnvironmentConfig:
     setup: tuple[str, ...] = dataclasses.field(default=(), compare=False)
     setup_timeout: timedelta = dataclasses.field(default=timedelta(minutes=10), compare=False)
     lockfiles: tuple[str, ...] = dataclasses.field(default=(), compare=False)
+    freeze: tuple[str, ...] = dataclasses.field(default=(), compare=False)
+    mirror_prefix: str | None = dataclasses.field(default=None, compare=False)
 
 
 @dataclass(frozen=True)

@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from assay.collect.environment import Recipe, build_recipe, lint_dockerfile
-from assay.docker import DockerTestRunner, overlay_install, resolve_image_digest
+from assay.docker import DockerTestRunner, freeze_output, overlay_install, resolve_image_digest
 
 IMAGE_TAG = "python:3.11-slim"
 TIMEOUT = timedelta(minutes=5)
@@ -204,3 +204,54 @@ def test_a_setup_container_is_committed_and_a_container_of_the_committed_digest_
         ["docker", "ps", "-a", "-q"], capture_output=True, text=True, check=False
     ).stdout
     assert after == before, "the overlay container outlived the call"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not docker_ready(), reason="docker is not available")
+@pytest.mark.skipif(
+    os.environ.get(BASE_IMAGE_ENV) is None,
+    reason=f"{BASE_IMAGE_ENV} (a digest-pinned image with a shell) is not set",
+)
+def test_a_build_with_a_mirror_passes_the_prefix_and_the_image_holds_it(tmp_path: Path) -> None:
+    text = (
+        f"FROM {os.environ[BASE_IMAGE_ENV]}\n"
+        "ARG ASSAY_MIRROR\n"
+        "RUN printf \"$ASSAY_MIRROR\" > /mirror.txt\n"
+    )
+    assert [f.rule for f in lint_dockerfile(text) if f.severity != "warning"] == [], text
+    recipe = Recipe(
+        path=tmp_path / "env" / "env.Dockerfile",
+        content_ref="sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        text=text,
+    )
+    mirror = "https://mirror.example.invalid/"
+
+    built = build_recipe(recipe, "assay-mirror-integration", mirror=mirror)
+
+    code, log = DockerTestRunner().run(built, tmp_path, ["cat", "/mirror.txt"], TIMEOUT)
+    assert code == 0, log
+    assert mirror in log, log
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not docker_ready(), reason="docker is not available")
+@pytest.mark.skipif(
+    os.environ.get(BASE_IMAGE_ENV) is None,
+    reason=f"{BASE_IMAGE_ENV} (a digest-pinned image with a shell) is not set",
+)
+def test_a_freeze_command_s_output_is_what_the_call_answers(tmp_path: Path) -> None:
+    text = f"FROM {os.environ[BASE_IMAGE_ENV]}\nRUN true\n"
+    assert [f.rule for f in lint_dockerfile(text) if f.severity != "warning"] == [], text
+    recipe = Recipe(
+        path=tmp_path / "env" / "env.Dockerfile",
+        content_ref="sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        text=text,
+    )
+    built = build_recipe(recipe, "assay-freeze-integration")
+
+    code, stdout = freeze_output(
+        built, tmp_path, ["sh", "-c", "printf frozen-lock-bytes"], timeout=TIMEOUT
+    )
+
+    assert code == 0
+    assert stdout == "frozen-lock-bytes"

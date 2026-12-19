@@ -42,6 +42,7 @@ class ImageEntry:
     how: str
     command: tuple[str, ...]
     lock_digest: str
+    frozen_lock_ref: str | None = None
 
 
 def image_cache_dir(catalog_root: Path) -> Path:

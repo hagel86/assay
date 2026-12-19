@@ -231,6 +231,7 @@ def assemble(
     gold_binaries: Sequence[Fetched] = (),
     statement: PullStatement | None = None,
     lock_digest: str = "",
+    frozen_lock_ref: str | None = None,
 ) -> TaskRecord | Decision:
     """Build and store the task record for a validated, merged pull.
 
@@ -399,6 +400,8 @@ def assemble(
             report_path=source.environment.report_path,
             setup=source.environment.setup,
             lock_digest=lock_digest,
+            mirror_prefix=source.environment.mirror_prefix or "",
+            frozen_lock_ref=frozen_lock_ref,
         ),
         problem_statement_ref=statement_ref,
         hints_ref=hints_ref,

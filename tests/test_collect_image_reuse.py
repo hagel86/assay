@@ -26,6 +26,7 @@ from test_collect_journal import events_of
 from test_environment import PIN
 
 import assay.collect.registry as registry
+from assay.catalog.store import FileCatalog
 from assay.cli import main
 from assay.testing.fake_docker import FakeDocker, inspect_record
 
@@ -240,3 +241,113 @@ def test_no_secret_reaches_the_stored_entry(
 
     for path in (tmp_path / "catalog" / "images").glob("*.json"):
         assert "ghp_cache-never-sees-it" not in path.read_text(encoding="utf-8")
+
+
+# --- a freeze with no setup: once per image, at the recipe image --------------------
+
+
+def freeze_entry(source: dict[str, Any]) -> dict[str, Any]:
+    entry = dict(source)
+    environment = dict(entry["environment"])
+    environment["freeze"] = ["pip", "freeze"]
+    entry["environment"] = environment
+    return entry
+
+
+def test_a_freeze_with_no_setup_runs_once_per_image_and_the_record_carries_the_reference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+) -> None:
+    from test_collect_pipeline import History, good
+    from test_collect_cli import fake_providers as _fp, write_config as _wc
+    from assay.testing.fake_testrunner import FakeTestRunner
+    import assay.collect.registry as _registry
+
+    history = History(git_repo)
+    history.land(1)
+    entry = freeze_entry(recipe_entry("a", "acme/payments-core", tmp_path))
+    config = _wc(tmp_path, [entry])
+    _fp(monkeypatch, {"a": history.source})
+    # one build+inspect, one freeze (create, start with the lock text), one rm
+    fake = FakeDocker(
+        create_results=[(0, "", ""), (0, "", "")],
+        start_results=[(0, "", ""), (0, "pkg==9.9\n", "")],
+        inspect_results=[(0, inspect_record(BUILT), "")],
+        rm_results=[(0, "", ""), (0, "", "")],
+    )
+    monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(_registry, "_RUNNER", lambda: runner)
+
+    code = main(["collect", "--config", str(config)])
+    first_err = capsys.readouterr().err
+
+    assert code == 0, first_err
+    record = _record_of(tmp_path, "github:acme/payments-core:1")
+    assert record is not None
+    assert record.environment.frozen_lock_ref is not None
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_blob(record.environment.frozen_lock_ref) == b"pkg==9.9\n"
+    assert [call.argv[1] for call in fake.calls] == [
+        "build",
+        "image",
+        "create",
+        "start",
+        "rm",
+    ], fake.calls
+
+    # the second run reuses the image and its entry holds the reference: no freeze runs
+    second = FakeDocker(inspect_results=[(0, inspect_record(BUILT), "")])
+    monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: second)
+    code = main(["collect", "--config", str(config)])
+    _ = capsys.readouterr()
+
+    assert code == 0
+    assert [call.argv[1] for call in second.calls] == ["image"], second.calls
+
+
+def test_a_freeze_that_prints_nothing_is_said_on_stderr_and_the_record_carries_no_reference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+) -> None:
+    from test_collect_pipeline import History, good
+    from test_collect_cli import fake_providers as _fp, write_config as _wc
+    from assay.testing.fake_testrunner import FakeTestRunner
+    import assay.collect.registry as _registry
+
+    history = History(git_repo)
+    history.land(1)
+    entry = freeze_entry(recipe_entry("a", "acme/payments-core", tmp_path))
+    config = _wc(tmp_path, [entry])
+    _fp(monkeypatch, {"a": history.source})
+    fake = FakeDocker(
+        create_results=[(0, "", ""), (0, "", "")],
+        start_results=[(0, "", ""), (0, "", "")],
+        inspect_results=[(0, inspect_record(BUILT), "")],
+        rm_results=[(0, "", ""), (0, "", "")],
+    )
+    monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: fake)
+    runner = FakeTestRunner(good(1))
+    monkeypatch.setattr(_registry, "_RUNNER", lambda: runner)
+
+    code = main(["collect", "--config", str(config)])
+    said = capsys.readouterr().err
+
+    assert code == 0
+    assert "freeze" in said, said
+    record = _record_of(tmp_path, "github:acme/payments-core:1")
+    assert record is not None
+    assert record.environment.frozen_lock_ref is None
+
+
+def _record_of(tmp_path: Path, task_id: str) -> Any:
+    from assay.catalog.records import TaskRecord
+    from assay.catalog.store import FileCatalog
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        return catalog.get_record(task_id)
+

@@ -52,6 +52,8 @@ def make_effective(
     setup: Sequence[str] | None = None,
     *,
     dockerfile: bool = False,
+    freeze: Sequence[str] | None = None,
+    mirror: str | None = None,
 ) -> EffectiveSourceConfig:
     """A source like the pipeline tests': with the overlay when ``setup`` is given."""
     environment = EnvironmentConfig(
@@ -59,6 +61,8 @@ def make_effective(
         log_parser="pytest_json",
         setup=cast("tuple[str, ...]", ()) if setup is None else tuple(setup),
         dockerfile="env/payments-core.Dockerfile" if dockerfile else None,
+        freeze=cast("tuple[str, ...]", ()) if freeze is None else tuple(freeze),
+        mirror_prefix=mirror,
     )
     base = SourceConfig(
         id=SOURCE_ID,
@@ -151,12 +155,14 @@ def run_overlay_source(
     dockerfile: bool = False,
     recipe: Recipe | None = None,
     journal: RunJournal | None = None,
+    freeze: Sequence[str] | None = None,
+    mirror: str | None = None,
 ) -> tuple[CollectResult, ImageCache]:
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
     images = ImageCache(tmp_path / "images")
     result = collect_source(
-        make_effective(setup, dockerfile=dockerfile),
+        make_effective(setup, dockerfile=dockerfile, freeze=freeze, mirror=mirror),
         history.source,
         catalog,
         runner,  # type: ignore[arg-type]
@@ -476,3 +482,174 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
     )
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
     assert record_of(catalog, 2).environment.image_digest == COMMITTED2
+
+
+# --- the freeze (COLLECTOR 5.4, freeze and mirror) ----------------------------------
+
+
+def freeze_fake(committed: str, *, frozen: str = "", fail: bool = False) -> FakeDocker:
+    """A fake daemon for one install and the freeze in the committed image after it."""
+    frozen_answer = (
+        (1, "pip: cannot freeze", "") if fail else (0, frozen, "")
+    )
+    return FakeDocker(
+        create_results=[OK, OK],
+        start_results=[OK, frozen_answer],
+        commit_results=[OK],
+        inspect_results=[(0, inspect_record(committed), "")],
+        rm_results=[OK, OK],
+    )
+
+
+def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\nother==2.0\n")
+    runner = FakeTestRunner(good(1))
+
+    _result, images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    assert entry is not None
+    assert entry.frozen_lock_ref is not None
+    stored = catalog.get_blob(entry.frozen_lock_ref)
+    assert stored == b"pkg==1.0\nother==2.0\n"
+    record = record_of(catalog, 1)
+    assert record.environment.frozen_lock_ref == entry.frozen_lock_ref
+    assert record.environment.mirror_prefix == ""
+    # the freeze's create mounts the tree and runs in the committed digest
+    freeze_create = fake.calls[3]
+    assert freeze_create.argv[1] == "create"
+    assert COMMITTED in freeze_create.argv
+
+
+def test_two_candidates_with_one_lock_digest_freeze_once(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    history.land(1)
+    history.land(2)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
+    fake._inspect = [(0, inspect_record(COMMITTED), ""), (0, inspect_record(COMMITTED), "")]
+    runner = FakeTestRunner(good(1) + good(2))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
+    first = record_of(catalog, 1).environment.frozen_lock_ref
+    second = record_of(catalog, 2).environment.frozen_lock_ref
+    assert first is not None and first == second
+
+
+@pytest.mark.parametrize("how", ["empty", "failing", "over-cap"], ids=["empty", "failing", "over-cap"])
+def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
+    tmp_path: Path, catalog: FileCatalog, history: History, how: str, capsys
+) -> None:
+    history.land(1)
+    if how == "empty":
+        fake = freeze_fake(COMMITTED, frozen="")
+    elif how == "failing":
+        fake = freeze_fake(COMMITTED, fail=True)
+    else:
+        fake = freeze_fake(COMMITTED, frozen="x" * (5 * 1024 * 1024 + 1))
+    runner = FakeTestRunner(good(1))
+
+    _result, images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+    said = capsys.readouterr().err
+
+    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    assert entry is not None and entry.frozen_lock_ref is None
+    assert record_of(catalog, 1).environment.frozen_lock_ref is None
+    assert "freeze" in said, said
+
+
+def test_the_record_carries_the_mirror_prefix(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    history.land(1)
+    mirror = "https://mirror.example.invalid/"
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
+    fake._create = [OK, OK]
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
+        setup=("pip", "install", "--index-url", "{mirror}"),
+        freeze=("pip", "freeze"),
+        mirror=mirror,
+    )
+
+    record = record_of(catalog, 1)
+    assert record.environment.mirror_prefix == mirror
+    # the {mirror} placeholder was filled as written, in the setup's words
+    setup_create = fake.calls[0]
+    assert "--index-url" in setup_create.argv
+    assert setup_create.argv[setup_create.argv.index("--index-url") + 1] == mirror
+    # and in the freeze's words
+    freeze_create = fake.calls[3]
+    assert freeze_create.argv[1] == "create"
+
+
+def test_the_show_names_the_frozen_lock_and_prints_its_text(
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys
+) -> None:
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
+    runner = FakeTestRunner(good(1))
+
+    run_overlay_source(tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze"))
+
+    config = write_show_config(tmp_path)
+    from assay.cli import main
+
+    assert main(["catalog", "show", "github:acme/payments-core:1", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "frozen_lock" in out, out
+    assert main(
+        ["catalog", "show", "github:acme/payments-core:1", "--config", str(config), "--frozen-lock"]
+    ) == 0
+    printed = capsys.readouterr().out
+    assert "pkg==1.0" in printed, printed
+
+
+def test_the_show_says_none_where_no_frozen_lock_is_kept(
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys
+) -> None:
+    history.land(1)
+    fake = overlay_fake([OK], committed=[COMMITTED])
+    runner = FakeTestRunner(good(1))
+
+    run_overlay_source(tmp_path, catalog, history, runner, fake, setup=SETUP)
+
+    config = write_show_config(tmp_path)
+    from assay.cli import main
+
+    assert main(
+        ["catalog", "show", "github:acme/payments-core:1", "--config", str(config), "--frozen-lock"]
+    ) == 0
+    assert "none" in capsys.readouterr().out
+
+
+def write_show_config(tmp_path: Path) -> Path:
+    import yaml
+
+    document = {
+        "schema_version": 1,
+        "collector_version": "0.1.0",
+        "catalog": f"file://{tmp_path / 'catalog'}",
+        "review": {"required": False, "mode": "auto"},
+        "sources": [],
+    }
+    path = tmp_path / "show.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path

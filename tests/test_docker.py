@@ -27,6 +27,8 @@ from assay.collect.validation import (
 )
 from assay.docker import (
     DockerTestRunner,
+    build_image,
+    freeze_output,
     image_present,
     overlay_install,
     resolve_image_digest,
@@ -797,3 +799,138 @@ def test_an_inspect_that_cannot_run_reads_as_absent(failure: BaseException) -> N
     fake = FakeProcess([cast("tuple[int, str, str] | Exception", failure)])
 
     assert image_present(DIGEST, process=fake) is False
+
+
+# --- the freeze's own calls (COLLECTOR 5.4, freeze and mirror) -----------------------
+
+
+def freeze(
+    fake: FakeProcess,
+    image: str = DIGEST,
+    tree: Path = TREE,
+    command: Sequence[str] = ("pip", "freeze"),
+    timeout: timedelta = TIMEOUT,
+) -> tuple[int, str]:
+    return freeze_output(image, tree, command, timeout=timeout, process=fake)
+
+
+def test_the_freeze_creates_by_digest_mounts_the_tree_and_answers_the_stdout() -> None:
+    fake = FakeProcess(
+        [(0, "", ""), (0, "package==1.0\nother==2.0\n", ""), (0, "", "")]
+    )
+
+    code, stdout = freeze(fake)
+
+    assert (code, stdout) == (0, "package==1.0\nother==2.0\n")
+    assert len(fake.calls) == 3, f"expected create, start -a, rm, got {fake.calls}"
+    create, start, remove = fake.calls
+    name = create.argv[create.argv.index("--name") + 1]
+    assert list(create.argv) == [
+        "docker",
+        "create",
+        "--name",
+        name,
+        "-v",
+        f"{TREE}:/work",
+        "-w",
+        "/work",
+        DIGEST,
+        "pip",
+        "freeze",
+    ]
+    assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    assert list(start.argv) == ["docker", "start", "-a", name]
+    assert list(remove.argv) == ["docker", "rm", "-f", name]
+
+
+def test_the_freeze_time_boxes_are_the_pinned_ones() -> None:
+    fake = FakeProcess([(0, "", ""), (0, "", ""), (0, "", "")])
+
+    freeze(fake, timeout=timedelta(minutes=10))
+
+    create, start, remove = fake.calls
+    assert create.timeout == 60.0
+    assert start.timeout == 600.0
+    assert remove.timeout == 10.0
+
+
+def test_a_freeze_that_exits_non_zero_answers_its_code_and_what_it_printed() -> None:
+    fake = FakeProcess([(0, "", ""), (1, "pip: no such command", "on stderr"), (0, "", "")])
+
+    code, stdout = freeze(fake)
+
+    assert (code, stdout) == (1, "pip: no such command")
+
+
+def test_a_freeze_over_its_time_box_answers_no_code_and_what_was_printed() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            subprocess.TimeoutExpired("docker start", 600.0),
+            (0, "", ""),
+        ]
+    )
+
+    code, stdout = freeze(fake)
+
+    assert code != 0, code
+    assert stdout == ""
+
+
+def test_a_freeze_whose_start_cannot_run_answers_no_code_and_no_output() -> None:
+    fake = FakeProcess([(0, "", ""), (1, "", "no such image"), (0, "", "")])
+
+    code, stdout = freeze(fake)
+
+    assert code != 0
+    assert stdout == ""
+
+
+def test_a_freeze_image_not_pinned_by_digest_is_refused_before_any_process() -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: freeze(fake, image="registry.invalid/acme:3.2"), ValueError)
+    raised(lambda: freeze(fake, tree=Path("relative/tree")), ValueError)
+
+    assert fake.calls == []
+
+
+# --- the mirror reaches the build's argv --------------------------------------------
+
+
+def test_a_build_with_a_mirror_gets_the_build_arg_before_the_file() -> None:
+    fake = FakeProcess([(0, "", ""), (0, inspect_stdout("python", DIGEST), "")])
+    mirror = "https://mirror.example.invalid/"
+
+    build_image(Path("/env/a.Dockerfile"), Path("/env"), TAG, mirror=mirror, process=fake)
+
+    build = fake.calls[0]
+    assert list(build.argv) == [
+        "docker",
+        "build",
+        "--build-arg",
+        f"ASSAY_MIRROR={mirror}",
+        "--file",
+        "/env/a.Dockerfile",
+        "--tag",
+        TAG,
+        "/env",
+    ]
+
+
+def test_a_build_without_a_mirror_passes_no_build_arg() -> None:
+    fake = FakeProcess([(0, "", ""), (0, inspect_stdout("python", DIGEST), "")])
+
+    build_image(Path("/env/a.Dockerfile"), Path("/env"), TAG, process=fake)
+
+    build = fake.calls[0]
+    assert "--build-arg" not in build.argv
+    assert list(build.argv) == [
+        "docker",
+        "build",
+        "--file",
+        "/env/a.Dockerfile",
+        "--tag",
+        TAG,
+        "/env",
+    ]
