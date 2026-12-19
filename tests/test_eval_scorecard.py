@@ -570,8 +570,7 @@ def test_an_arm_of_a_run_that_is_not_there_is_said_before_anything_is_opened(
     from assay.eval.run import run_compare
 
     cat_dir, _ = _seed(tmp_path)
-    with FileCatalog(cat_dir) as cat:
-        config = _cfg(tmp_path)
+    config = _cfg(tmp_path)
     assert run_compare(config, ["no-such-run:arm-a"]) == 1
     assert "compare needs two arms" in capsys.readouterr().err
 

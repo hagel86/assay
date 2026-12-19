@@ -182,7 +182,6 @@ def _read_results(entries: list[dict[str, object]]) -> tuple[Entry, ...]:
         return read_results(path)
 
 
-
 def _serve(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
