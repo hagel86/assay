@@ -75,6 +75,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again where the copy is made over it. The `setup` block stands in a config's canonical form only
   where it names a command, so a config that names none keeps its hash, and a run made without a
   setup command is resumed under the config it was made with.
+- A pull whose gold patch holds a test or a doctest is flagged `split_ambiguous` and sent to the
+  review queue instead of being admitted unseen. The split of a pull's diff is unchanged — no
+  file moves between the patches and the patches' bytes are what they were — but the collector
+  now reads the added lines of each gold-side file for the ways a test is written in any
+  language, nothing keyed on the file's extension or on one ecosystem's parser: a doctest
+  prompt (a line that stripped starts with `>>> `), a test declared by name (`test_…`, `testX…`,
+  `TestX…` followed by `(`, or a bare `test(`/`describe(` opening a statement), and a test
+  attribute, annotation or macro alone on its line, the token read exactly as written (`@Test`,
+  `@test`, `#[test]`, `#[cfg(test)]`, `[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`) with
+  `@pytest.` matching whatever follows the dot, and the C and C++ `TEST(`, `TEST_F(`, `TEST_P(`
+  at the start of a line). Lines a `#` comment opens or a triple-quoted string holds are not
+  read for the names — a doctest prompt and a test attribute are, the first because a doctest
+  lives in a docstring — and only added lines count: a removed or context line never flags. The record stores the flagged paths (`inline_tests`, sorted); such a record
+  is never auto-admitted whatever `review.mode` says, the journal counts it in the `review`
+  bucket, the queue rates it severity 1, `assay review show` and `assay catalog show` name the
+  paths, and the review app's item page lists them beside the gates with what to check. The
+  read is on for every source and no config key switches it off; a flagged pull is never
+  rejected and nothing is moved between the patches.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for

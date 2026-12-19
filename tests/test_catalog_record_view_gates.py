@@ -154,6 +154,7 @@ def test_show_json_names_every_view_field_with_the_value_its_own_record_holds(
         "log_parser": "view_log_parser",
     }
     assert view["gates"] == {
+        "inline_tests": [],
         "g1_oracle": True,
         "g2_pre_fix_failure": False,
         "g3_flake_runs": 7,
