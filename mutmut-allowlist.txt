@@ -717,7 +717,6 @@ assay.web.eval_extra.x_baseline_note__mutmut_53@911b1e53: the record always carr
 assay.web.eval_extra.x_baseline_note__mutmut_57@5aae8851: the record always carries the key, so the default of the get is read nowhere
 assay.web.eval_extra.x_baseline_note__mutmut_59@9ed9942d: the record always carries the key, so the default of the get is read nowhere
 assay.web.eval_extra.x_baseline_note__mutmut_62@234b082b: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_runs_row__mutmut_24@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
 assay.eval.metrics.x_trends__mutmut_50@a25c4b44: a run that is a baseline holds only the human's arm and is read only where the baselines were asked for, so the second reading of the record changes nothing
