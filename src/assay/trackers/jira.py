@@ -40,6 +40,10 @@ from assay.transport.http import HttpClient, HttpStatusError, Response
 
 T = TypeVar("T", dict[Any, Any], list[Any])
 
+# The most pages of comments one ticket's read walks, whatever a lying total raises
+# or hides: four thousand comments is no real ticket's thread.
+_MAX_COMMENT_PAGES = 40
+
 
 class JiraDataError(ValueError):
     """The site answered, but not with data assay can read: a body that is not JSON, a
@@ -87,6 +91,24 @@ def _read_stamp(text: str) -> datetime | None:
     except ValueError:
         return None
     return moment if moment.tzinfo is not None else None
+
+
+def _mapping(obj: dict[str, Any], name: str, path: str) -> dict[str, Any]:
+    """The mapping ``name`` of an object the endpoint promised: a missing one, or one
+    of another shape, is the typed error."""
+    value = _need(obj, name, path)
+    if not isinstance(value, dict):
+        raise JiraDataError(f"{path}: {name} is a JSON {type(value).__name__}, not a mapping")
+    return value
+
+
+def _text(obj: dict[str, Any], name: str, path: str) -> str:
+    """The string ``name`` of an object the endpoint promised: a missing one, or one
+    of another shape, is the typed error."""
+    value = _need(obj, name, path)
+    if not isinstance(value, str):
+        raise JiraDataError(f"{path}: {name} is a JSON {type(value).__name__}, not a string")
+    return value
 
 
 def _pull_number(pull: Any) -> int | None:
@@ -166,11 +188,11 @@ class JiraCloud:
         return Resolved(
             ticket=Ticket(
                 key=key,
-                title=_need(fields, "summary", path),
+                title=_text(fields, "summary", path),
                 body=adf_to_text(fields.get("description")),
-                state=_need(_need(fields, "status", path), "name", path),
+                state=_text(_mapping(fields, "status", path), "name", path),
                 created_at=_stamp(_need(fields, "created", path), path, "created"),
-                project=_need(_need(fields, "project", path), "key", path),
+                project=_text(_mapping(fields, "project", path), "key", path),
                 dev_links=links,
             ),
             link_sources=(DEV_PANEL_SOURCE if panel else found.source,),
@@ -247,12 +269,13 @@ class JiraCloud:
     def _comments(self, key: str) -> list[TicketComment]:
         """Every comment on the issue, in created order, page by page.
 
-        The walk is bounded four ways, so no host can keep a resolve asking forever:
+        The walk is bounded five ways, so no host can keep a resolve asking forever:
         it ends at a page that says last (``isLast`` true), at a page with no comment,
-        at a page that holds nothing the earlier pages did not, and at the window
-        passing the ``total`` a page reported — and a site that keeps answering fresh
-        pages past the count its own total bounds is refused with the typed error,
-        naming the endpoint. The next window advances from the start this reader asked
+        at a page that holds nothing the earlier pages did not, at the window passing
+        the ``total`` a page reported — and at the forty pages this reader walks at
+        all, whatever a lying total raises or hides. Each overrun of a bound a host
+        controls is the typed error, naming the endpoint.
+        The next window advances from the start this reader asked
         for, never from the page's own: a page that answers with another window is read
         for the comments it holds and the walk moves on all the same.
         """
@@ -296,6 +319,11 @@ class JiraCloud:
                     f"{path}: the site keeps answering comment pages past the "
                     f"{total} its own page reports"
                 )
+            if pages >= _MAX_COMMENT_PAGES:
+                raise JiraDataError(
+                    f"{path}: the site keeps answering comment pages past the "
+                    f"{pages} this reader walks"
+                )
 
     def _comment(self, entry: dict[str, Any], path: str) -> TicketComment:
         """One comment: its id, its author — ``ghost`` when the site carries none — its
@@ -303,7 +331,7 @@ class JiraCloud:
         author = entry.get("author")
         return TicketComment(
             id=str(_need(entry, "id", path)),
-            author="ghost" if not isinstance(author, dict) else _need(author, "displayName", path),
+            author="ghost" if not isinstance(author, dict) else _text(author, "displayName", path),
             created_at=_stamp(_need(entry, "created", path), path, "created"),
             updated_at=_stamp(_need(entry, "updated", path), path, "updated"),
             body=adf_to_text(entry.get("body")),
