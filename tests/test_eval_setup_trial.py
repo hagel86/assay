@@ -702,9 +702,12 @@ def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outc
     assert (plain.outcome.outcome, plain.outcome.score) == (Outcome.PASSED, 1)
     assert (ran.outcome.outcome, ran.outcome.score) == (Outcome.PASSED, 1)
     assert ran.patch is not None and plain.patch is not None
+    # The agent's work and nothing of the command's: the patch is the one the same agent's
+    # work gives where no command ran.
+    assert ran.patch == plain.patch
     assert "+not a directory" in ran.patch and "-def test_p2p():" in ran.patch
     assert "+    return a + b" in ran.patch
-    for name in ("deps", "pyproject.toml", "lock.json", "generated", "before"):
+    for name in ("deps", "pyproject.toml", "lock.json"):
         assert name not in ran.patch
     assert ran.records == (
         SetupRecord(

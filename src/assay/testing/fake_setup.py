@@ -13,7 +13,7 @@ from pathlib import Path
 from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxHandle, SandboxSpec
 from assay.eval.sandbox.changes import changed, describe, roots
 from assay.eval.sandbox.docker_backend import _leaving_out
-from assay.eval.sandbox.setup import bare_spec
+from assay.eval.sandbox.setup import TreeNotBroughtBack, bare_spec
 from assay.testing.fake_sandbox import FakeBackend, FakeHandle
 
 
@@ -56,19 +56,31 @@ class FakeSetupBackend(FakeBackend):
         work = handle.spec.work_tree
         before = describe(work)
         try:
-            return self.exec(
+            result = self.exec(
                 handle,
                 argv,
                 stdin=None,
                 timeout=timeout,
                 max_output_bytes=max_output_bytes,
                 env=None,
-            ), roots(changed(before, describe(work)))
+            )
+            return result, roots(changed(before, self._after(tree=work, ended=result)))
         finally:
             # `exec` kept its own record of the run. It was the setup command's, and the one
             # above is the record of it: taken out by what it is, for where several trials run
             # at once another command's record may have come after it.
             self.calls.remove(("exec", (tuple(argv), None, timeout, max_output_bytes)))
+
+    def _after(self, tree: Path, ended: ExecResult) -> dict[str, str]:
+        """The tree as the command left it, as the Docker backend reads it after the command;
+        a tree that cannot be read is refused as that backend refuses it, with how the command
+        ended."""
+        try:
+            return describe(tree)
+        except SandboxError as error:
+            raise TreeNotBroughtBack(
+                f"the tree the command left cannot be read: {error}", ended
+            ) from None
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         assert isinstance(handle, FakeHandle)
