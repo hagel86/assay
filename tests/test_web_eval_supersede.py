@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from test_catalog_store import FakeClock
 from test_edit_statement import TASK_ID
@@ -204,6 +205,11 @@ def test_two_superseded_runs_of_one_cohort_are_said_in_the_plural_and_the_link(
     assert "Draw superseded runs" in page
     assert "superseded=1" in page
     assert "facet=model" in page and "fixed=fake" in page
+    cohort = quote_plus(f"{HASH}:{HASH}")
+    assert (
+        f'href="/eval/trends?cohort={cohort}&facet=model&fixed=fake&superseded=1">'
+        "Draw superseded runs</a>"
+    ) in page
 
 
 def _old_plural(site: Site, tmp_path: Path) -> None:
