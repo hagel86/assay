@@ -325,16 +325,16 @@ def test_review_show_names_the_tests_inside_the_gold_patch(
 ) -> None:
     config = write_config(tmp_path)
     with FileCatalog(tmp_path / "catalog") as catalog:
-        store_pending(catalog, 1, inline_tests=("src/refund.py", "src/gateway.py"))
+        store_pending(catalog, 1, inline_tests=("src/gateway.py", "src/refund.py"))
 
     assert main(["review", "show", pending_id(1), "--config", str(config)]) == 0
     out = capsys.readouterr().out
-    assert "tests inside the gold patch: src/refund.py, src/gateway.py" in out
+    assert "tests inside the gold patch: src/gateway.py, src/refund.py" in out
 
     capsys.readouterr()
     assert main(["review", "show", pending_id(1), "--config", str(config), "--json"]) == 0
     view = json.loads(capsys.readouterr().out)
-    assert view.get("inline_tests") == ["src/refund.py", "src/gateway.py"]
+    assert view.get("inline_tests") == ["src/gateway.py", "src/refund.py"]
 
 
 def test_review_show_says_the_gold_patch_holds_no_test(

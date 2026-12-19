@@ -534,16 +534,16 @@ def test_show_names_the_tests_inside_the_gold_patch(
 ) -> None:
     config = write_config(tmp_path)
     with FileCatalog(tmp_path / "catalog") as catalog:
-        store(catalog, 4821, inline_tests=("src/refund.py", "src/gateway.py"))
+        store(catalog, 4821, inline_tests=("src/gateway.py", "src/refund.py"))
 
     assert main(["catalog", "show", tid(4821), "--config", str(config)]) == 0
     out = capsys.readouterr().out
-    assert "tests inside the gold patch: src/refund.py, src/gateway.py" in out
+    assert "tests inside the gold patch: src/gateway.py, src/refund.py" in out
 
     capsys.readouterr()
     assert main(["catalog", "show", tid(4821), "--config", str(config), "--json"]) == 0
     view = json.loads(capsys.readouterr().out)
-    assert view["gates"].get("inline_tests") == ["src/refund.py", "src/gateway.py"]
+    assert view["gates"].get("inline_tests") == ["src/gateway.py", "src/refund.py"]
 
 
 def test_show_of_a_clean_record_says_the_gold_patch_holds_no_test(

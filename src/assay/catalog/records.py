@@ -432,9 +432,10 @@ class TaskRecord:
             "be kept only on a record whose statement was checked for the fix",
             self.statement_leaks,
         )
-        # What an edited statement is read against (section 7) is kept sorted and named once;
-        # a path is one that is not blank, and a name is an identifier.
-        for listed in ("gold_paths", "fix_identifiers"):
+        # What the collector lists — what an edited statement is read against (section 7)
+        # and the gold files that hold a test (section 5.3) — is kept sorted and named
+        # once; a path is one that is not blank, and a name is an identifier.
+        for listed in ("gold_paths", "fix_identifiers", "inline_tests"):
             require(
                 list(getattr(self, listed)) == sorted(set(getattr(self, listed))),
                 f"{where}.{listed}",

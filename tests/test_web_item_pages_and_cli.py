@@ -105,11 +105,11 @@ def test_a_pending_item_s_page_answers_200(site: Site) -> None:
 def test_the_item_page_lists_the_tests_inside_the_gold_patch(site: Site, tmp_path: Path) -> None:
     with FileCatalog(tmp_path / SERVED) as catalog:
         record = stored(tmp_path / SERVED, TASK_ID)
-        catalog.upsert_record(replace(record, inline_tests=("src/refund.py", "src/gateway.py")))
+        catalog.upsert_record(replace(record, inline_tests=("src/gateway.py", "src/refund.py")))
 
     page = flat(site.get(item()).text)
 
-    assert "tests inside the gold patch: src/refund.py, src/gateway.py" in page
+    assert "tests inside the gold patch: src/gateway.py, src/refund.py" in page
     assert "check that the statement or the brief says what they must check, or reject." in page
 
 
