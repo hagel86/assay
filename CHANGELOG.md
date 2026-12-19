@@ -57,7 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected task is from is said of on stderr, for no trial runs it. What is left out is left
   out by path, and by nothing else: the agent's changes under a path the command changed are
   not in the patch, so a setup command is to change no path the agent has work under. The
-  `setup` block stands in the config's canonical form, so every config's hash moves.
+  `setup` block stands in a config's canonical form only where it names a command, so a config
+  that names none keeps its hash, and a run made without a setup command is resumed under the
+  config it was made with.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
