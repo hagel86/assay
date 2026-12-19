@@ -670,15 +670,28 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeho
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
-# eval.supersede E1 fix-ups: equivalents named by the first gate run
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_38@24cf1bea: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_39@38369cba: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_47@57f46a5f: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_48@7234ef11: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_50@4193ab11: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁsupersede__mutmut_51@4bea0553: SQLite reads a keyword or a table's name whatever its case
-assay.eval.compare.x_render_text__mutmut_11@35649b79: compared is read only through `compared or ...`, and None is as false as False there
-assay.eval.compare.x__decided__mutmut_1@4b7c3ee4: an invariant of _pair, which always sets delta, ci and mde together or passes an unmatched pair that never reaches the assert
-assay.eval.compare.x__decided__mutmut_2@45e6a757: an invariant of _pair, which always sets delta, ci and mde together or passes an unmatched pair that never reaches the assert
-assay.eval.run.x_run_supersede__mutmut_4@4d94be10: the stream given is used whatever the condition reads, and with none print writes to sys.stdout by its own default
-assay.eval.run.x_run_supersede__mutmut_28@f38693a4: an invariant of supersede, which writes at and reason together or leaves the run unmarked
+# eval: a reason that is one line, a mark that says why, and the reading of both
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_46@f28fb490: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_47@88c51edd: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_56@e308a322: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_57@b530929a: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_59@b381e926: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsupersede__mutmut_60@6bd75901: SQLite reads a keyword or a table's name whatever its case
+assay.eval.compare.x_render_text__mutmut_11@ae0655ee: the compared flag is read only through `or` with a boolean and by an `if`, so None and False render the same
+assay.eval.compare.x_render_text__mutmut_29@e95b0962: no line the renderer appends begins or ends with whitespace, so the final strip is a no-op
+assay.eval.compare.x_decide_verdict__mutmut_23@6200e697: the side is decided only after the guard demanded a gap of at least MIN_GAP, so delta is never 0 there
+assay.eval.compare.x__holm_adjusted__mutmut_3@ce509bce: compare refuses fewer than two arms, so there is one pair and Holm of one p-value is that p-value
+assay.eval.compare.x__holm_adjusted__mutmut_11@932932a8: holm returns one adjusted p-value per p-value given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.compare.x__holm_adjusted__mutmut_14@4e55f96f: holm returns one adjusted p-value per p-value given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.compare.x__holm_adjusted__mutmut_16@9fdc5261: holm returns one adjusted p-value per p-value given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.compare.x__decided__mutmut_1@ea80db59: _decided runs only on pairs that carry statistics (delta, ci and mde all present), so the assert's condition holds however it is grouped
+assay.eval.compare.x__decided__mutmut_2@8128ba1b: _decided runs only on pairs that carry statistics (delta, ci and mde all present), so the assert's condition holds however it is grouped
+assay.eval.compare.x__pair__mutmut_165@464fd7ea: _decided replaces the verdict before the comparison leaves _pair, so the placeholder is never observable
+assay.eval.compare.x__pair__mutmut_181@3ce5e602: _decided sets p_adjusted from its argument, so the value the comparison is built with is never observable
+assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
+assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
+assay.eval.run.x_run_status__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
+assay.eval.run.x_run_supersede__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
+assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
+assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
+assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
