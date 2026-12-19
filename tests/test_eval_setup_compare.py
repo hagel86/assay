@@ -1,9 +1,11 @@
 """What `assay eval compare` and the report say of a run's setup. Two arms are ranked against
 each other only where their runs' setup is the same: a pair whose runs differ in it is
 unmatched, and the reason names setup with what each run holds. A run recorded before runs
-recorded their setup ran blind, as a run that recorded none did, and pairs with one. The report
-says the setup a run recorded, says of a run that recorded none that none is recorded, and
-says for each arm how long its setup commands took and what they left out of the patch."""
+recorded their setup ran blind, as a run that recorded none did, and pairs with one where none
+of its trials kept a setup command; where one did, which command ran is not recorded, and no
+run's setup is read as the same as its. The report says the setup a run recorded, says of a run
+that recorded none that none is recorded, and says for each arm how long its setup commands
+took and what they left out of the patch."""
 
 from __future__ import annotations
 
@@ -18,10 +20,11 @@ from test_eval_setup_run import _TRIALS, _config, _passes, _run
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
 from assay.eval.compare import UNMATCHED, compare, render_json, render_text
+from assay.eval.metrics import task_flips
 from assay.eval.report import build_report
 from assay.eval.report import render_json as report_json
 from assay.eval.report import render_text as report_text
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalStore, SetupRecord
 from assay.eval.tasks import select_tasks
 from assay.eval.types import EvalConfig
 
@@ -139,6 +142,57 @@ def test_where_the_setup_differs_and_so_does_the_prompt_each_is_named(tmp_path: 
         f"prompt-template hashes differ: {_SAME} in one, {_OTHER} in two",
         f"setup hashes differ: {_A} in one, {_B} in two",
     ]
+
+
+def _kept(store: EvalStore, run_id: str) -> None:
+    """Keep a setup command's record for the run's one trial: the trial ran one, for a second."""
+    (trial,) = store.trials(run_id)
+    store.note_setup(SetupRecord(trial.trial_id, 1.0, ("deps",)))
+
+
+def test_two_runs_that_ran_the_same_setup_and_kept_it_are_ranked_together(
+    tmp_path: Path,
+) -> None:
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        for run_id in ("one", "two"):
+            _finished(store, run_id, setup_hash=_A)
+            _kept(store, run_id)
+        (pair,) = compare(store, "one:a", "two:a").comparisons
+
+    assert pair.unmatched_reason is None and pair.n_tasks == 1
+
+
+def test_a_run_that_ran_a_setup_command_and_recorded_no_hash_pairs_with_no_run(
+    tmp_path: Path,
+) -> None:
+    # Made where a trial's setup was kept and a run's was not: that a command ran is known and
+    # which is not, so no other run's setup is read as the same as its.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        for run_id in ("ran", "also"):
+            _finished(store, run_id, setup_hash=None)
+            _kept(store, run_id)
+        _finished(store, "none", setup_hash="none")
+        _finished(store, "named", setup_hash=_A)
+
+        def pair(one: str, two: str) -> Any:
+            return compare(store, f"{one}:a", f"{two}:a").comparisons[0]
+
+        said = [
+            (pair(one, two).unmatched_reason, pair(one, two).verdict, pair(one, two).n_tasks)
+            for one, two in (("ran", "none"), ("ran", "also"), ("none", "ran"), ("named", "ran"))
+        ]
+        # The task page reads a pair by the same rule.
+        flips = task_flips(store, "none:a", "ran:a")
+
+    assert said == [
+        ("setup hashes differ: not recorded in ran, none in none", UNMATCHED, 0),
+        ("setup hashes differ: not recorded in ran, not recorded in also", UNMATCHED, 0),
+        ("setup hashes differ: none in none, not recorded in ran", UNMATCHED, 0),
+        (f"setup hashes differ: {_A} in named, not recorded in ran", UNMATCHED, 0),
+    ]
+    assert flips.unmatched_reason == "setup hashes differ: none in none, not recorded in ran"
 
 
 # --- the report ---------------------------------------------------------------------------------
