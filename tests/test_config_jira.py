@@ -173,6 +173,14 @@ def test_a_host_that_is_not_a_bare_site_name_is_refused_without_its_value(
     assert str(host) not in problems_of(exc)[0]
 
 
+def test_a_host_of_printing_punctuation_loads(tmp_path: Path) -> None:
+    # The shape is what is pinned: every printable, non-space character that is no
+    # separator is the site's to spell its host with.
+    loaded = load(tmp_path, document(host="acme~atlassian.net"))
+
+    assert loaded.sources[0].issue_tracker.host == "acme~atlassian.net"
+
+
 # --- the credential ----------------------------------------------------------------
 
 

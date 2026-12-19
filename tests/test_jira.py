@@ -81,6 +81,10 @@ def raw(status: int, body: bytes) -> Response:
     return Response(status, {}, body)
 
 
+def refused(status: int, headers: dict[str, str] | None = None) -> Response:
+    return Response(status, headers or {}, b"")
+
+
 def basic_header() -> str:
     """The Authorization header the two values build."""
     joined = f"{USER}:{TOKEN}".encode()
@@ -162,6 +166,15 @@ def test_a_panel_link_of_another_repository_or_number_is_not_the_candidate_s() -
         number=5,
     )
     assert not dev_panel_link([], repo=REPO, number=5)
+
+
+def test_the_match_scans_past_the_entries_that_are_not_the_candidate_s() -> None:
+    matching = the_pull_link("https://github.com/acme/payments-core/pull/5")
+    before_the_number = DevLink("pull", None, None, "not a window at all")
+    before_the_path = the_pull_link("https://github.com/acme/payments-core/pull/5/commits")
+
+    assert dev_panel_link([before_the_number, before_the_path, matching], repo=REPO, number=5)
+    assert dev_panel_link([before_the_path, before_the_number, matching], repo=REPO, number=5)
 
 
 def test_a_url_that_is_not_this_repository_s_pull_matches_nothing() -> None:
@@ -1105,6 +1118,95 @@ def test_the_factory_builds_the_cloud_adapter(tmp_path: Path) -> None:
         COMMENTS_PAGE_2,
     ]
     assert backend.calls[0][2]["Authorization"] == basic_header()
+
+
+def test_the_factory_builds_the_jira_tracker_with_the_config_s_filters(
+    tmp_path: Path,
+) -> None:
+    # project_keys keep foreign keys out of the count and link_patterns are the
+    # patterns: the factory hands the tracker config over whole.
+    request = request_of(
+        tmp_path, ScriptedBackend(), project_keys=["PAY"], link_patterns=[r"\b([A-Z]+-\d+)\b"]
+    )
+
+    built = registry.tracker_for(
+        IssueTrackerConfig(
+            type="jira", host=HOST, project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",)
+        ),
+        request,
+    )
+
+    assert built is not None
+    assert built.link_keys(candidate(body="PAY-12 and DOC-2")) == ("PAY-12",)
+
+
+def test_the_factory_builds_the_jira_tracker_with_the_config_s_patterns(
+    tmp_path: Path,
+) -> None:
+    # A pattern the built-in key pattern would never match: the tracker links by the
+    # config's spelling alone.
+    request = request_of(tmp_path, ScriptedBackend(), link_patterns=[r"\b(ops-\d+)\b"])
+
+    built = registry.tracker_for(
+        IssueTrackerConfig(type="jira", host=HOST, link_patterns=(r"\b(ops-\d+)\b",)),
+        request,
+    )
+
+    assert built is not None
+    assert built.link_keys(Candidate(repo=REPO, pull_number=5, title="", body="see ops-3")) == (
+        "ops-3",
+    )
+
+
+def test_the_jira_client_is_built_with_the_config_s_retry_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_JIRA_USER", USER)
+    monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
+    backend = ScriptedBackend(raw(500, b"nope"))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
+    config = write_config(tmp_path, [jira_source_entry("a", "acme/a")], retry={"max_attempts": 1})
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 2
+    assert len(backend.calls) == 1
+
+
+def test_the_jira_client_is_built_with_the_config_s_rate_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_JIRA_USER", USER)
+    monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
+    backend = ScriptedBackend(refused(429, {"Retry-After": "100"}))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: None)
+    config = write_config(
+        tmp_path, [jira_source_entry("a", "acme/a")], rate_limit={"max_wait": "1s"}
+    )
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 3
+
+
+def test_the_jira_client_sleeps_through_the_run_s_sleep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_JIRA_USER", USER)
+    monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
+    sleeps: list[float] = []
+    monkeypatch.setattr(registry, "_SLEEP", lambda seconds: sleeps.append(seconds))
+    backend = ScriptedBackend(raw(500, b"nope"), page(served("myself")))
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": lambda request: FakeSource()})
+    config = write_config(tmp_path, [jira_source_entry("a", "acme/a")])
+
+    rc = main(["collect", "--config", str(config)])
+
+    assert rc == 0
+    assert len(sleeps) >= 1, sleeps
 
 
 def test_the_factory_falls_back_to_the_source_s_pull_links(tmp_path: Path) -> None:
