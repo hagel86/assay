@@ -55,6 +55,17 @@ class TicketComment:
 
 
 @dataclass(frozen=True)
+class DevLink:
+    """One entry of a tracker's development panel (COLLECTOR 4): a commit, a pull or a
+    build the ticket's panel links to."""
+
+    kind: str  # "commit", "pull" or "build"
+    sha: str | None
+    pull_number: int | None
+    url: str
+
+
+@dataclass(frozen=True)
 class Ticket:
     """One ticket (COLLECTOR 4): the text a problem statement is built from."""
 
@@ -63,6 +74,8 @@ class Ticket:
     body: str
     state: str
     created_at: datetime
+    project: str | None = None  # the Jira project key, the GitLab project, the team
+    dev_links: tuple[DevLink, ...] = ()  # the development panel's entries, as read
 
     def __post_init__(self) -> None:
         require_str(self.key, "Ticket.key")
@@ -74,7 +87,7 @@ class Resolved:
     """The ticket a candidate links to, and the hints its comments carry."""
 
     ticket: Ticket
-    link_sources: tuple[str, ...]  # ("closing_reference",) or ("regex",)
+    link_sources: tuple[str, ...]  # ("dev_panel",), ("closing_reference",) or ("regex",)
     hints: tuple[TicketComment, ...]  # the comments written strictly before first_commit_at
 
 
@@ -118,4 +131,4 @@ class IssueTracker(Protocol):
         ...
 
 
-__all__ = ["Candidate", "IssueTracker", "Resolved", "Ticket", "TicketComment"]
+__all__ = ["Candidate", "DevLink", "IssueTracker", "Resolved", "Ticket", "TicketComment"]

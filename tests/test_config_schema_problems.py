@@ -274,11 +274,16 @@ def test_a_reference_names_the_auth_block_it_was_parsed_at() -> None:
 
 
 def test_a_tracker_auth_may_pair_use_source_auth_false_with_a_method() -> None:
+    # The pairing is the tracker's own to make; a jira tracker cannot pair any method
+    # with the reuse flag at all (E11 refuses both), so the example is github_issues.
     data = document()
-    data["sources"][0]["issue_tracker"]["auth"] = {
-        "use_source_auth": False,
-        "method": "token",
-        "token_env": "ASSAY_JIRA_TOKEN",
+    data["sources"][0]["issue_tracker"] = {
+        "type": "github_issues",
+        "auth": {
+            "use_source_auth": False,
+            "method": "token",
+            "token_env": "ASSAY_JIRA_TOKEN",
+        },
     }
 
     config = parse_config(data)

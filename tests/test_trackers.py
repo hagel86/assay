@@ -6,13 +6,13 @@ from __future__ import annotations
 import json
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_transport import ScriptedBackend
 
 from assay.config.schema import RetryConfig
-from assay.trackers.base import Candidate, TicketComment
+from assay.trackers.base import Candidate, Ticket, TicketComment
 from assay.trackers.github_issues import GitHubIssues
 from assay.trackers.linking import (
     CLOSING_KEYWORDS,
@@ -580,3 +580,66 @@ def test_comments_from_every_page_reach_the_hints() -> None:
 
     assert resolved is not None
     assert [comment.id for comment in resolved.hints] == ["101", "102"]
+
+
+# --- the interface's validation names the field -----------------------------------
+
+
+def a_naive_minute() -> datetime:
+    return datetime(2026, 12, 1, 12, 0)  # no offset: naive
+
+
+def test_a_candidate_names_the_field_of_a_value_that_is_not_a_string() -> None:
+    with pytest.raises(ValueError, match=r"^Candidate\.repo must be a non-empty string"):
+        Candidate(repo=cast(Any, 7), pull_number=1, title="", body="")
+
+
+def test_a_candidate_names_the_first_commit_time_that_is_not_aware() -> None:
+    with pytest.raises(ValueError, match=r"^Candidate\.first_commit_at must be timezone-aware"):
+        Candidate(
+            repo=REPO,
+            pull_number=1,
+            title="",
+            body="",
+            first_commit_at=a_naive_minute(),
+        )
+
+
+def test_a_ticket_names_its_key_and_its_created_time_when_either_is_wrong() -> None:
+    with pytest.raises(ValueError, match=r"^Ticket\.key must be a non-empty string"):
+        Ticket(cast(Any, 7), "t", "b", "open", at(0))
+    with pytest.raises(ValueError, match=r"^Ticket\.created_at must be timezone-aware"):
+        Ticket("PAY-1", "t", "b", "open", a_naive_minute())
+
+
+def test_a_ticket_comment_names_the_time_that_is_not_aware() -> None:
+    with pytest.raises(ValueError, match=r"^TicketComment\.created_at must be timezone-aware"):
+        TicketComment("1", "worker", a_naive_minute(), at(0), "body")
+    with pytest.raises(ValueError, match=r"^TicketComment\.updated_at must be timezone-aware"):
+        TicketComment("1", "worker", at(0), a_naive_minute(), "body")
+
+
+# --- the closing references' scan and the ambiguity's message ---------------------
+
+
+def test_a_number_of_all_zeroes_names_ticket_zero() -> None:
+    # `#000` is ticket zero: the leading zeroes drop away entirely, and what is left
+    # is the host's spelling of the ticket.
+    assert keys_of(cand(body="closes #000")) == ("0",)
+    assert keys_of(cand(body="closes acme/payments-core#000")) == ("0",)
+
+
+def test_a_cross_repository_reference_does_not_stop_the_scan() -> None:
+    # Another repository's reference is skipped, not the end of the text: one that
+    # comes later, in this repository, still links.
+    assert keys_of(cand(body="closes other/project#5, then closes acme/payments-core#7")) == (
+        ("7",)
+    )
+
+
+def test_the_ambiguous_message_names_the_keys_that_count() -> None:
+    with pytest.raises(LinkAmbiguous, match=r"^several ticket keys match: PAY-7, DOC-2$"):
+        link_keys(
+            cand(body="PAY-7 and DOC-2"),
+            link_patterns=(r"\b(PAY-\d+)\b", r"\b(DOC-\d+)\b"),
+        )

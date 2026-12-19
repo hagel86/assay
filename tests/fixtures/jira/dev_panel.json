@@ -1,0 +1,28 @@
+{
+  "detail": [
+    {
+      "_instance": {
+        "name": "GitHub",
+        "baseUri": "https://github.com"
+      },
+      "pullRequests": [
+        {
+          "id": 5,
+          "name": "Fix refund lag",
+          "status": "MERGED",
+          "url": "https://github.com/acme/payments-core/pull/5",
+          "lastUpdated": "2026-11-05T10:00:00.000+0000"
+        },
+        {
+          "name": "an entry the panel carries without an id or a url"
+        },
+        {
+          "id": 7,
+          "url": 9
+        },
+        "a pull request entry that is no object at all"
+      ]
+    },
+    "an entry of the panel that is no object at all"
+  ]
+}
