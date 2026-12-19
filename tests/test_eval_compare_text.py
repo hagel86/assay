@@ -146,6 +146,11 @@ def test_where_more_than_two_arms_are_asked_for_the_p_value_says_what_it_was_adj
             " none in one, sha256:b in two",
             id="other-prompts-and-setup",
         ),
+        pytest.param(
+            "task-set hashes differ: x in one, y in two; setup hashes differ:"
+            " an unrecorded setup command in one, sha256:b in two",
+            id="other-tasks-and-a-setup-not-recorded",
+        ),
     ],
 )
 def test_a_pair_unmatched_for_its_tasks_or_prompts_is_said_to_have_run_other_ones(
