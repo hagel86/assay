@@ -521,6 +521,15 @@ assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@22816f28: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_9@7995ab48: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_11@22c7383e: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_12@7eaa8d03: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_setup__mutmut_6@e5d3c622: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_setup__mutmut_7@4e108883: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁnote_setup__mutmut_9@d72f8b65: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_11@e97988c8: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_12@5de3d740: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_14@f3b89449: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_15@f7831a75: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_17@1fc94523: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁsetup_records__mutmut_18@f3f3ef4b: SQLite reads a keyword or a table's name whatever its case
 
 # eval.gateway: a header's name is case-insensitive as http.server reads it, and a request
 # that sends no Authorization is refused whatever text stands in for it
@@ -594,11 +603,11 @@ assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is j
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
 # eval.run: what a run answers on each way out
 assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
-assay.eval.run.x_run_eval__mutmut_455@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
-assay.eval.run.x_run_eval__mutmut_585@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_586@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_587@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_686@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
+assay.eval.run.x_run_eval__mutmut_465@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.run.x_run_eval__mutmut_595@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_596@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_597@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_696@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
@@ -608,3 +617,15 @@ assay.eval.sandbox.changes.x_read_listing__mutmut_16@9ee980c0: a link's line spl
 assay.eval.sandbox.changes.x_read_listing__mutmut_85@30a50ebc: a path the listing named no file for is read as what nothing holds, "" or "XXXX": neither begins with "f-", and the listing is refused either way
 assay.eval.sandbox.openshell_inside.x__add_tree__mutmut_6@fdfde638: `recursive=None` is as false as `False` to `tarfile.add`, which adds the one path it is given and nothing under it
 assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_listing__mutmut_24@5eae290c: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+
+assay.eval.config.x_parse_eval_config__mutmut_4@c2d78046: the root's path is read by no problem: a document that is no mapping is refused in words of its own before any problem is read
+assay.eval.config.x_parse_eval_config__mutmut_9@1d70fe44: the root's path is read by no problem: a document that is no mapping is refused in words of its own before any problem is read
+assay.eval.config.x_parse_eval_config__mutmut_53@ffbf94e3: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x_parse_eval_config__mutmut_72@ea271877: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x_parse_eval_config__mutmut_87@a4636aeb: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x_parse_eval_config__mutmut_92@1150d0bc: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x_parse_eval_config__mutmut_107@9c520f9f: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_setup__mutmut_83@cf6eb866: read only where the time was refused, and a refusal raises before the config is made
+
+assay.eval.setup.x_execute_trial__mutmut_68@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+assay.eval.setup.x_execute_trial__mutmut_84@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
