@@ -528,10 +528,9 @@ def _take_pull(
                 run_digest, lock = install_overlay(
                     source,
                     image_digest=image_digest,
-                    dockerfile_ref=(
-                        dockerfile_ref if dockerfile_ref is not None else image_digest
-                    ),
+                    dockerfile_ref=(dockerfile_ref if dockerfile_ref is not None else image_digest),
                     tree=trees.base,
+                    lock_tree=trees.with_fix,
                     cache=image_cache,
                     process=docker_process,
                     secrets=secrets,

@@ -9,8 +9,12 @@ way ``test_paths`` globs are (:func:`assay.collect.paths.glob_match`).
 
 from __future__ import annotations
 
+import hashlib
+import os
 from collections.abc import Sequence
 from pathlib import Path
+
+from assay.collect.paths import glob_match
 
 __all__ = ["DEFAULT_LOCKFILES", "lock_digest"]
 
@@ -46,4 +50,38 @@ def lock_digest(tree: Path, *, extra: Sequence[str] = ()) -> str:
     path, content digest) of the lock files it holds, each field length-prefixed so
     borders cannot blur; ``""`` when it holds none. ``extra`` names further whole-path
     globs, as ``environment.lockfiles`` does. A symlink is never followed."""
-    raise NotImplementedError("lock_digest")
+    patterns = (*DEFAULT_LOCKFILES, *extra)
+    found: list[tuple[str, str]] = []
+    for root, directories, files in os.walk(tree, followlinks=False):
+        here = Path(root)
+        directories[:] = sorted(name for name in directories if not (here / name).is_symlink())
+        for name in sorted(files):
+            path = here / name
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(tree).as_posix()
+            if not any(glob_match(pattern, relative) for pattern in patterns):
+                continue
+            found.append((relative, _content_ref(path)))
+    if not found:
+        return ""
+    digest = hashlib.sha256()
+    for relative, ref in sorted(found):
+        for field in (relative, ref):
+            data = field.encode("utf-8")
+            digest.update(len(data).to_bytes(8, "big") + data)
+    return "sha256:" + digest.hexdigest()
+
+
+# How much of one lock file is held at once: a lock file can be any size, and the
+# digest reads it in pieces, never whole.
+_READ_BYTES = 1024 * 1024
+
+
+def _content_ref(path: Path) -> str:
+    """The ``sha256:`` of the file's bytes, read in bounded memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(_READ_BYTES):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()

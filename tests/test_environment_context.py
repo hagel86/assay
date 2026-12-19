@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from assay.collect.environment import Recipe, context_digest, staged_recipe
+from assay.collect.environment import Recipe, staged_recipe
 
 PIN = "sha256:" + "ca11" * 16
 
@@ -111,7 +111,9 @@ def test_any_change_to_the_context_or_the_recipe_moves_the_digest(
     else:
         recipe_at(tmp_path, f"FROM python@{PIN}\nCOPY pkg /srv\n")
 
-    moved = recipe_at(tmp_path, f"FROM python@{PIN}\nCOPY pkg /srv\n") if change == "recipe" else recipe
+    moved = (
+        recipe_at(tmp_path, f"FROM python@{PIN}\nCOPY pkg /srv\n") if change == "recipe" else recipe
+    )
     with staged_recipe(moved) as (_staged, after):
         pass
 

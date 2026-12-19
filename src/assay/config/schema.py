@@ -7,9 +7,10 @@ never by their content.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, TypeAlias
@@ -103,9 +104,9 @@ class EnvironmentConfig:
     # left out of a config's digest (compare=False), so a config that names none of them
     # hashes as it did before they existed: what a record was built under is pinned on
     # the record's own environment, not on the config's digest.
-    setup: tuple[str, ...] = field(default=(), compare=False)
-    setup_timeout: timedelta = field(default=timedelta(minutes=10), compare=False)
-    lockfiles: tuple[str, ...] = field(default=(), compare=False)
+    setup: tuple[str, ...] = dataclasses.field(default=(), compare=False)
+    setup_timeout: timedelta = dataclasses.field(default=timedelta(minutes=10), compare=False)
+    lockfiles: tuple[str, ...] = dataclasses.field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -489,6 +490,16 @@ def _cache_paths(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None
     return tuple(value)
 
 
+def _setup_command(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None:
+    """The words of the install overlay (``environment.setup``), at least one of them:
+    a setup of no word installs nothing, so it is refused."""
+    words = _string_list(value, path, r)
+    if words is not None and words == ():
+        r.add(path, "must contain at least one argument")
+        return None
+    return words
+
+
 def _names_a_cache_path(text: str) -> bool:
     """Whether ``text`` names a directory a volume can be mounted at in a container: absolute,
     spelled as one path (no doubled or trailing slash), with no control character in it,
@@ -685,6 +696,9 @@ _ENVIRONMENT_SPEC = (
     _Field("test_timeout", _duration, timedelta(minutes=15)),
     _Field("report_path", _report_path),
     _Field("cache_volumes", _cache_paths, ()),
+    _Field("setup", _setup_command, ()),
+    _Field("setup_timeout", _duration, timedelta(minutes=10)),
+    _Field("lockfiles", _string_list, ()),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (

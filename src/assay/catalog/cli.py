@@ -178,6 +178,8 @@ def record_view(catalog: FileCatalog, record: TaskRecord) -> dict[str, object]:
             "dockerfile_ref": record.environment.dockerfile_ref,
             "test_cmd": list(record.environment.test_cmd),
             "log_parser": record.environment.log_parser,
+            "setup": list(record.environment.setup),
+            "lock_digest": record.environment.lock_digest,
         },
         "gates": {
             "g1_oracle": record.gates.g1_oracle,

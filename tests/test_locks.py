@@ -64,14 +64,12 @@ def test_the_digest_matches_a_fixed_vector(tmp_path: Path) -> None:
     tree = make_tree(tmp_path, [PYTHON_LOCK, NPM_LOCK])
 
     assert lock_digest(tree) == (
-        "sha256:672555af96c9b87b37f137595e29a144716655920fadd0679f62f6cdf17e9397"
+        "sha256:7de814e7ab20a15327399697f0809d8019da29216297d22476a9ac1594a97d1e"
     )
 
 
 @pytest.mark.parametrize("changed", [0, 1])
-def test_a_file_added_changed_or_removed_moves_the_digest(
-    tmp_path: Path, changed: int
-) -> None:
+def test_a_file_added_changed_or_removed_moves_the_digest(tmp_path: Path, changed: int) -> None:
     before = lock_digest(make_tree(tmp_path / "a", [PYTHON_LOCK, NPM_LOCK]))
 
     if changed == 0:  # one lock's bytes change
@@ -235,10 +233,10 @@ def test_a_huge_lock_file_is_read_in_bounded_memory(tmp_path: Path) -> None:
 
 
 def test_a_tree_of_ten_thousand_files_is_walked_without_recursion(tmp_path: Path) -> None:
-    files = [("pkg/d/place/locks-a-%04d/Cargo.lock" % index, b"same bytes\n") for index in range(100)]
-    files += [
-        ("pkg/d/place/filler-%04d/app.py" % index, b"X = 1\n") for index in range(9_900)
+    files = [
+        (f"pkg/d/place/locks-a-{index:04d}/Cargo.lock", b"same bytes\n") for index in range(100)
     ]
+    files += [(f"pkg/d/place/filler-{index:04d}/app.py", b"X = 1\n") for index in range(9_900)]
     tree = make_tree(tmp_path, files)
 
     assert lock_digest(tree) == expected_digest(

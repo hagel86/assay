@@ -10,29 +10,19 @@ from typing import Any
 
 import pytest
 import yaml
-
-from assay.config.errors import ConfigError
-from assay.config.loader import config_hash, effective_source_config, parse_config
 from test_config import GOLDEN_DOCS_SITE_HASH, GOLDEN_DOCUMENT_HASH
 from test_config import document as golden_document
 
-
-def environment(**extra: Any) -> dict[str, Any]:
-    env: dict[str, Any] = {
-        "image": "registry.example.net/assay/payments@sha256:" + "ab12" * 16,
-        "test_cmd": ["python", "-m", "pytest", "tests"],
-        "log_parser": "pytest_json",
-    }
-    env.update(extra)
-    return env
+from assay.config.errors import ConfigError
+from assay.config.loader import config_hash, effective_source_config, parse_config
 
 
 def with_environment(**extra: Any) -> dict[str, Any]:
-    """The golden document's first source, its environment carrying ``extra``."""
+    """The golden document, its first source's environment carrying ``extra``."""
     document = golden_document()
     entry = dict(document["sources"][0])
-    entry["environment"] = environment(**extra)
-    document["sources"] = [entry]
+    entry["environment"] = {**entry["environment"], **extra}
+    document["sources"] = [entry, *document["sources"][1:]]
     return document
 
 
@@ -84,9 +74,14 @@ def test_a_setup_of_no_word_is_refused() -> None:
 
 @pytest.mark.parametrize("timeout", ["0s", "-5m"])
 def test_a_timeout_that_is_not_positive_is_refused(timeout: str) -> None:
+    # The shared duration parser is the positive-duration rule: it reads a whole number
+    # of s, m, h, d or w and refuses zero and anything negative as no duration at all.
     problems = problems_of(with_environment(setup=["pip", "install"], setup_timeout=timeout))
 
-    assert problems == ["sources[0].environment.setup_timeout: must be a positive duration"]
+    assert problems == [
+        "sources[0].environment.setup_timeout: invalid duration"
+        " (expected a whole number of s, m, h, d or w, such as '15m' or '7d')"
+    ]
 
 
 def test_a_setup_that_is_not_a_list_of_words_is_refused() -> None:

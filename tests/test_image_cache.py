@@ -82,10 +82,7 @@ def test_moving_text_between_fields_changes_the_key(
 def test_the_key_is_the_same_in_a_fresh_process() -> None:
     here = image_key("3c1a", "sha256:" + "ab12" * 16, "")
     ref = "sha256:" + "ab12" * 16
-    code = (
-        "from assay.collect.image_cache import image_key;"
-        f"print(image_key('3c1a', {ref!r}, ''))"
-    )
+    code = f"from assay.collect.image_cache import image_key;print(image_key('3c1a', {ref!r}, ''))"
 
     fresh = subprocess.run(
         [sys.executable, "-c", code],
@@ -104,8 +101,13 @@ def test_the_key_is_the_same_in_a_fresh_process() -> None:
 def test_an_entry_put_is_read_back(tmp_path: Path) -> None:
     cache = ImageCache(tmp_path)
 
-    cache.put(KEY, image=DIGEST, how="overlaid", command=("pip", "install", "-e", "."),
-              lock_digest="sha256:" + "cd34" * 16)
+    cache.put(
+        KEY,
+        image=DIGEST,
+        how="overlaid",
+        command=("pip", "install", "-e", "."),
+        lock_digest="sha256:" + "cd34" * 16,
+    )
     entry = cache.get(KEY)
 
     assert entry is not None

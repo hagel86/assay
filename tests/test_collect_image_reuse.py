@@ -40,14 +40,14 @@ def collect(
     capsys: pytest.CaptureFixture[str],
     sources: list[dict[str, Any]],
     fake: FakeDocker,
-) -> int:
+) -> tuple[str, str]:
     config = write_config(tmp_path, sources)
     fake_providers(monkeypatch, {entry["id"]: gated_source() for entry in sources})
     monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
     code = main(["collect", "--config", str(config)])
     captured = capsys.readouterr()
     assert code == 0, captured.out + captured.err
-    return code
+    return captured.out, captured.err
 
 
 def recipe_entry(source_id: str, repo: str, tmp_path: Path) -> dict[str, Any]:
@@ -61,17 +61,19 @@ def test_the_first_run_builds_and_the_second_reuses(
 ) -> None:
     entry = recipe_entry("a", "acme/a", tmp_path)
     fake = FakeDocker(inspect_id=BUILT)
-    collect(tmp_path, monkeypatch, capsys, [entry], fake)
+    _out, err = collect(tmp_path, monkeypatch, capsys, [entry], fake)
     assert [call.argv[1] for call in fake.calls] == ["build", "image"]
-    assert "image built" in capsys.readouterr().err
+    assert err.startswith("assay: source a: image sha256:")
+    assert err.rstrip().endswith(" built"), err
 
     second = FakeDocker(inspect_id=BUILT)
-    collect(tmp_path, monkeypatch, capsys, [entry], second)
+    _out, reused_err = collect(tmp_path, monkeypatch, capsys, [entry], second)
 
     # The second run inspects the stored digest once and builds nothing.
     assert [call.argv[1] for call in second.calls] == ["image"], second.calls
     assert second.calls[0].argv == ("docker", "image", "inspect", BUILT)
-    assert "image reused" in capsys.readouterr().err
+    assert reused_err.startswith("assay: source a: image sha256:")
+    assert reused_err.rstrip().endswith(" reused"), reused_err
     kinds = [
         str(event["kind"])
         for path in sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))
@@ -144,10 +146,10 @@ def test_a_pruned_image_builds_again(
     second = FakeDocker(
         inspect_results=[(1, "", "No such image: assay-a"), (0, inspect_record(REBUILT), "")]
     )
-    collect(tmp_path, monkeypatch, capsys, [entry], second)
+    _out, err = collect(tmp_path, monkeypatch, capsys, [entry], second)
 
     assert [call.argv[1] for call in second.calls] == ["image", "build", "image"], second.calls
-    assert "image built" in capsys.readouterr().err
+    assert err.rstrip().endswith(" built"), err
 
 
 def test_a_dry_run_builds_nothing(
@@ -205,9 +207,7 @@ def test_a_build_failure_stays_that_source_s_error_and_the_other_source_still_ru
     assert "assay: source a: docker build assay-a failed (exit 1)" in captured.err
     assert "the build died" in captured.err
     assert "b: done, 0 new record(s)" in captured.out
-    assert not list((tmp_path / "catalog" / "images").glob("*.json")), (
-        "no entry for a failed build"
-    )
+    assert not list((tmp_path / "catalog" / "images").glob("*.json")), "no entry for a failed build"
 
 
 def test_a_build_that_runs_out_of_time_is_that_source_s_error(

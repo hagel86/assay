@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import datetime
 from pathlib import Path
 from typing import cast
 
@@ -130,7 +129,9 @@ def overlay_fake(
     attempts = len(start_answers)
     return FakeDocker(
         build_results=[(0, "", "")] * len(builds),
-        inspect_results=[(0, inspect_record(digest), "") for digest in (*builds, *committed, *presence)],
+        inspect_results=[
+            (0, inspect_record(digest), "") for digest in (*builds, *committed, *presence)
+        ],
         create_results=[OK] * attempts,
         start_results=list(start_answers),
         commit_results=[OK] * len(committed),
@@ -188,9 +189,7 @@ def journal_of(tmp_path: Path) -> list[dict[str, object]]:
 
 def hand_lock_digest(files: Sequence[tuple[str, bytes]]) -> str:
     """The lock digest as the locks module documents it, computed here."""
-    entries = sorted(
-        (path, "sha256:" + hashlib.sha256(data).hexdigest()) for path, data in files
-    )
+    entries = sorted((path, "sha256:" + hashlib.sha256(data).hexdigest()) for path, data in files)
     digest = hashlib.sha256()
     for path, ref in entries:
         for field in (path, ref):
@@ -224,9 +223,7 @@ def test_a_setup_candidate_validates_in_and_pins_the_committed_image(
     runner = FakeTestRunner(good(1))
     journal = RunJournal(tmp_path / "journal", "run-1")
 
-    _result, images = run_overlay_source(
-        tmp_path, catalog, history, runner, fake, journal=journal
-    )
+    _result, images = run_overlay_source(tmp_path, catalog, history, runner, fake, journal=journal)
     journal.close()
 
     assert runner.calls and all(call.image_digest == COMMITTED for call in runner.calls)
@@ -404,7 +401,9 @@ def test_the_record_s_view_names_the_setup_and_the_lock_digest_with_the_environm
 
 
 def _base_commit_of(history: History, number: int) -> str:
-    return history.landed[number].merge_base.base_commit
+    base = history.landed[number].merge_base.base_commit
+    assert base is not None
+    return base
 
 
 # --- without a setup nothing changes -------------------------------------------------
@@ -417,9 +416,7 @@ def test_a_source_without_a_setup_calls_no_overlay_and_writes_the_record_main_wr
     fake = FakeDocker()  # any docker call at all fails this test loudly
     runner = FakeTestRunner(good(1))
 
-    _result, _images = run_overlay_source(
-        tmp_path, catalog, history, runner, fake, setup=None
-    )
+    _result, _images = run_overlay_source(tmp_path, catalog, history, runner, fake, setup=None)
 
     assert fake.calls == [], fake.calls
     assert all(call.image_digest == IMAGE for call in runner.calls)
@@ -448,7 +445,13 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
     history.land(1)
-    history.land(2)
+    history.land(
+        2,
+        {
+            "tests/test_n2.py": "def test_it(): ...\n",
+            "requirements.lock": "requests==2.31.0\n",
+        },
+    )
 
     def leave_a_closed_directory(call: DockerCall) -> None:
         mounted = [arg for arg in call.argv if arg.endswith(":/work")]
@@ -460,9 +463,8 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
 
     fake = overlay_fake(
         [OK, OK],
-        committed=[COMMITTED],
-        presence=[COMMITTED],
-        on_call={"start": leave_a_closed_directory},
+        committed=[COMMITTED, COMMITTED2],
+        on_call={"create": leave_a_closed_directory},
     )
     runner = FakeTestRunner(good(1) + good(2))
 
@@ -473,4 +475,4 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
         "github:acme/payments-core:2",
     )
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
-    assert record_of(catalog, 2).environment.image_digest == COMMITTED
+    assert record_of(catalog, 2).environment.image_digest == COMMITTED2

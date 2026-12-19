@@ -24,8 +24,9 @@ from urllib.parse import urlsplit
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.collect import registry
 from assay.collect.clone_cache import clone_cache_dir, forget_stale_clone_caches
-from assay.collect.environment import DockerfileFinding, Recipe, build_recipe, linted_dockerfile
+from assay.collect.environment import DockerfileFinding, Recipe, linted_dockerfile, staged_recipe
 from assay.collect.gate import require_linker
+from assay.collect.image_cache import ImageCache, image_cache_dir, image_key
 from assay.collect.journal import (
     JournalError,
     RunJournal,
@@ -43,7 +44,7 @@ from assay.config.errors import ConfigError
 from assay.config.loader import config_hash, effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
 from assay.config.secrets import resolve_secret, source_references
-from assay.docker import _pinned
+from assay.docker import _pinned, build_image, image_present
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.trackers.base import IssueTracker
@@ -514,6 +515,7 @@ def _run_sources(
     source's end, decided or aborted.
     """
     failed = False
+    images = ImageCache(image_cache_dir(_catalog_root(config)))
     for entry in prepared:
         effective = effective_source_config(config, entry.source.id)
         digest = entry.image_digest
@@ -521,13 +523,7 @@ def _run_sources(
             recipe = entry.recipe
             assert recipe is not None  # a source without an image carries its recipe
             try:  # a build failure is that source's error: the tail, and nothing secret
-                digest = build_recipe(
-                    recipe,
-                    f"assay-{entry.source.id}",
-                    test_paths=entry.source.test_paths,
-                    process=registry.build_process(),
-                    secrets=entry.secret_values,
-                )
+                digest = _recipe_image(entry, recipe, images, journal)
             except RunnerInstallError as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
                 journal.source_aborted(entry.source.id, "build")
@@ -553,6 +549,9 @@ def _run_sources(
                     containers=config.concurrency.containers,
                     candidates=config.concurrency.candidates_per_source,
                     clone_cache=clone_cache_dir(_catalog_root(config), entry.source.id),
+                    image_cache=images,
+                    docker_process=registry.build_process(),
+                    recipe=entry.recipe,
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
@@ -581,6 +580,34 @@ def _run_sources(
             print(f"{entry.source.id}: {result.stopped}, {len(result.records)} new record(s)")
             break
     return 2 if failed else 0
+
+
+def _recipe_image(entry: _Prepared, recipe: Recipe, images: ImageCache, journal: RunJournal) -> str:
+    """The digest of the source's recipe image: the cache's entry for this recipe and
+    this staged context when the daemon still holds the image it names (one ``docker
+    image inspect`` of the digest — a pruned image is a miss), a build and a stored
+    entry when it does not. One line on stderr says which it was."""
+    with staged_recipe(recipe, test_paths=entry.source.test_paths) as (staged, context):
+        key = image_key(entry.source.id, recipe.content_ref, context)
+        cached = images.get(key)
+        if cached is not None and image_present(cached.image, process=registry.build_process()):
+            print(
+                f"assay: source {entry.source.id}: image {cached.image} reused",
+                file=sys.stderr,
+            )
+            journal.image_reused(entry.source.id, cached.image)
+            return cached.image
+        digest = build_image(
+            staged / recipe.path.name,
+            staged,
+            f"assay-{entry.source.id}",
+            process=registry.build_process(),
+            secrets=entry.secret_values,
+        )
+        images.put(key, image=digest, how="built")
+    print(f"assay: source {entry.source.id}: image {digest} built", file=sys.stderr)
+    journal.image_built(entry.source.id, digest)
+    return digest
 
 
 def _error_class(error: Exception) -> str:

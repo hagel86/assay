@@ -10,13 +10,25 @@ the image is built again.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
+import os
+import re
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 __all__ = ["ImageCache", "ImageEntry", "image_cache_dir", "image_key"]
 
 CACHE_DIR = "images"  # under the catalog root, beside blobs/ and state/
+
+# The shape of a stored image digest: anything else reads as no entry at all.
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_HOW = ("built", "overlaid")
+_ENTRY_KEYS = {"image", "created_at", "how", "command", "lock_digest"}
 
 
 @dataclass(frozen=True)
@@ -42,7 +54,11 @@ def image_key(source_id: str, dockerfile_ref: str, lock_digest: str) -> str:
     so field borders cannot blur — the source's id, the recipe content reference or the
     prebuilt image's digest, and the third key: the staged context's digest for a
     recipe's own image, the dependency lock digest for an overlaid one."""
-    raise NotImplementedError("image_key")
+    digest = hashlib.sha256()
+    for field in (source_id, dockerfile_ref, lock_digest):
+        data = field.encode("utf-8")
+        digest.update(len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
 
 
 class ImageCache:
@@ -55,7 +71,11 @@ class ImageCache:
     def get(self, key: str) -> ImageEntry | None:
         """The entry under ``key``, or ``None`` where there is none to read — no file,
         a torn file, a file that is not JSON, a file that is not one whole entry."""
-        raise NotImplementedError("ImageCache.get")
+        try:
+            data = (self.root / f"{key}.json").read_bytes()
+        except OSError:
+            return None
+        return _entry_from(data)
 
     def put(
         self,
@@ -68,4 +88,65 @@ class ImageCache:
     ) -> ImageEntry:
         """Store the entry under ``key``, dated now, and answer what was stored. The
         write is one ``os.replace``: concurrent writers leave one whole entry."""
-        raise NotImplementedError("ImageCache.put")
+        entry = ImageEntry(
+            image=image,
+            created_at=datetime.now(UTC).isoformat(),
+            how=how,
+            command=tuple(command),
+            lock_digest=lock_digest,
+        )
+        self.root.mkdir(parents=True, exist_ok=True)
+        temporary = self.root / f".{key}.{uuid.uuid4().hex}.tmp"
+        try:
+            temporary.write_text(json.dumps(_entry_to(entry), sort_keys=True), encoding="utf-8")
+            os.replace(temporary, self.root / f"{key}.json")
+        finally:
+            with contextlib.suppress(OSError):  # best effort: the rename has won or not
+                temporary.unlink(missing_ok=True)
+        return entry
+
+
+def _entry_to(entry: ImageEntry) -> dict[str, object]:
+    """The entry as it is stored: JSON values, keys sorted."""
+    return {
+        "image": entry.image,
+        "created_at": entry.created_at,
+        "how": entry.how,
+        "command": list(entry.command),
+        "lock_digest": entry.lock_digest,
+    }
+
+
+def _entry_from(data: bytes) -> ImageEntry | None:
+    """The entry the bytes of one file hold, or ``None`` for anything that is not one
+    whole entry: unreadable JSON, a missing or ill-shaped field, a digest that is no
+    digest, a way of making it that is neither built nor overlaid."""
+    try:
+        stored = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(stored, dict) or set(stored) != _ENTRY_KEYS:
+        return None
+    image = stored["image"]
+    created_at = stored["created_at"]
+    how = stored["how"]
+    command = stored["command"]
+    lock_digest = stored["lock_digest"]
+    if (
+        not isinstance(image, str)
+        or _DIGEST.fullmatch(image) is None
+        or not isinstance(created_at, str)
+        or not created_at
+        or how not in _HOW
+        or not isinstance(command, list)
+        or not all(isinstance(word, str) for word in command)
+        or not isinstance(lock_digest, str)
+    ):
+        return None
+    return ImageEntry(
+        image=image,
+        created_at=created_at,
+        how=how,
+        command=tuple(command),
+        lock_digest=lock_digest,
+    )

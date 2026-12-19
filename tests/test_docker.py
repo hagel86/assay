@@ -25,7 +25,13 @@ from assay.collect.validation import (
     Validated,
     validate,
 )
-from assay.docker import DockerTestRunner, image_present, overlay_install, resolve_image_digest, subprocess_runner
+from assay.docker import (
+    DockerTestRunner,
+    image_present,
+    overlay_install,
+    resolve_image_digest,
+    subprocess_runner,
+)
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
@@ -638,8 +644,13 @@ def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_wri
 
 def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
     fake = FakeProcess(
-        [(0, "", ""), (0, "", ""), (0, "", ""),
-         (0, inspect_stdout("python", OTHER), ""), (0, "", "")]
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (0, "", ""),
+            (0, inspect_stdout("python", OTHER), ""),
+            (0, "", ""),
+        ]
     )
 
     overlay(fake, timeout=timedelta(minutes=10))
@@ -699,7 +710,18 @@ def test_the_overlay_s_log_tail_is_scrubbed_of_secrets() -> None:
         ]
     )
 
-    error = raised(lambda: overlay(fake), RunnerInstallError)
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            TAG,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_side-effect-free-token",),
+        ),
+        RunnerInstallError,
+    )
 
     assert "ghp_side-effect-free-token" not in str(error)
     assert "***" in str(error)
@@ -724,7 +746,7 @@ def test_a_container_that_started_and_exited_zero_is_committed_under_the_tag() -
             (0, "", ""),
             (0, "", ""),
             (0, "", ""),
-            (0, inspect_stdout("registry.invalid/acme/payments-core", "not-a-digest", OTHER), ""),
+            (0, inspect_stdout("registry.invalid/acme/payments-core", OTHER), ""),
             (0, "", ""),
         ]
     )

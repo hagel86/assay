@@ -770,10 +770,121 @@ def overlay_install(
     commit or an inspect that fails raise :class:`RunnerInstallError` — the cheap path
     failing — whose message carries the tail of what was printed, the last 40 lines and
     at most the last 4096 characters, scrubbed of ``secrets``."""
-    raise NotImplementedError("overlay_install")
+    ref, _digest = _pinned(image_digest)
+    if not tree.is_absolute() or ":" in str(tree):
+        # A relative tree becomes a docker named volume; a ':' breaks the mount spec.
+        raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
+    name = f"assay-{uuid.uuid4()}"
+    env = _child_env()
+    try:
+        _overlay_step(
+            process,
+            env,
+            secrets,
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "-v",
+                f"{tree}:/work",
+                "-w",
+                "/work",
+                ref,
+                *command,
+            ],
+            _CREATE_TIMEOUT_SECONDS,
+            f"create {tag}",
+        )
+        _overlay_step(
+            process,
+            env,
+            secrets,
+            ["docker", "start", "-a", name],
+            timeout.total_seconds(),
+            f"start {name}",
+        )
+        _overlay_step(
+            process,
+            env,
+            secrets,
+            ["docker", "commit", name, tag],
+            _COMMIT_TIMEOUT_SECONDS,
+            f"commit {tag}",
+        )
+        _code, stdout, _stderr = _overlay_step(
+            process,
+            env,
+            secrets,
+            ["docker", "image", "inspect", tag],
+            INSPECT_TIMEOUT_SECONDS,
+            f"image inspect {tag}",
+        )
+        ident = _inspect_id(stdout, tag)
+        try:  # the read-back Id must survive the same pin a configured image is pinned by
+            _, digest = _pinned(ident)
+        except ValueError as error:
+            raise RunnerInstallError(f"docker image inspect {tag} pins nothing: {error}") from None
+        return digest
+    finally:
+        _remove_quietly(process, name, env)
+
+
+# An overlay's create and inspect are quick, its commit writes the tree as a layer, and
+# its removal follows the runner's own box.
+_CREATE_TIMEOUT_SECONDS = 60.0
+_COMMIT_TIMEOUT_SECONDS = _BUILD_TIMEOUT_SECONDS
+
+
+def _overlay_step(
+    process: ProcessRunner,
+    env: Mapping[str, str],
+    secrets: Sequence[str],
+    argv: Sequence[str],
+    timeout: float,
+    what: str,
+) -> tuple[int, str, str]:
+    """One docker call of an overlay. A call that cannot run, runs past its box or exits
+    non-zero raises :class:`RunnerInstallError` — the cheap path failing — whose message
+    carries the scrubbed tail of what was printed."""
+    try:
+        code, stdout, stderr = process(argv, env, timeout)
+    except subprocess.TimeoutExpired as error:
+        tail = scrub(_log_tail(_printed(error.stdout, error.stderr)), secrets)
+        raise RunnerInstallError(
+            f"docker {what} went over its time box; log tail:\n{tail}"
+        ) from None
+    except OSError as error:
+        raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+    if code != 0:
+        tail = scrub(_log_tail(stdout + "\n" + stderr), secrets)
+        raise RunnerInstallError(f"docker {what} failed (exit {code}); log tail:\n{tail}")
+    return code, stdout, stderr
+
+
+def _remove_quietly(process: ProcessRunner, name: str, env: Mapping[str, str]) -> None:
+    """``docker rm -f`` the named container, best effort: no failure of the cleanup is a
+    second error on top of the one that got us here."""
+    try:
+        process(["docker", "rm", "-f", name], env, _KILL_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 - whatever the cleanup raised, the answer stands
+        pass
 
 
 def image_present(digest: str, *, process: ProcessRunner = subprocess_runner) -> bool:
     """Whether the daemon holds the image ``digest``: one ``docker image inspect`` of
-    the digest — a pruned image reads as absent, as does an inspect that cannot run."""
-    raise NotImplementedError("image_present")
+    the digest, whose record must name an image — a pruned image reads as absent, as do
+    an inspect that cannot run and one that answers nothing readable."""
+    try:
+        code, stdout, _stderr = process(
+            ["docker", "image", "inspect", digest], _child_env(), INSPECT_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if code != 0:
+        return False
+    try:
+        _inspect_digests(stdout, digest)
+    except RunnerInstallError:
+        return False
+    return True
