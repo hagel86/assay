@@ -1044,7 +1044,8 @@ def render_text(report: Report) -> str:
                 lines.append(
                     f"    {cell.arm_id}: pass {cell.pass_rate_text()} {bounds}"
                     f" crash-adjusted {crash} regressions {cell.regressions}"
-                    f" working {working} tokens {tokens} cost {cost} tool calls {calls}"
+                    f" working {working} tokens {tokens} tool calls {calls};"
+                    f" cost {cost} (the harness-reported list price, not a bill)"
                 )
             for one in suite.paired:
                 delta = "NA" if one.delta is None else f"{one.delta * 100:+.1f} points"

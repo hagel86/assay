@@ -374,7 +374,9 @@ def test_the_baseline_page_says_who_recorded_it_and_what_it_holds(
 # where it stands.
 _SCORECARD_LINES = (
     '<h2 id="scorecard">Scorecard</h2>',
-    "<table>",
+    '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="scorecard-caption">',
+    '<table class="scorecard">',
+    '<caption id="scorecard-caption">Scorecard</caption>',
     '<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>',
     '<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>',
     '<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>',
@@ -404,7 +406,7 @@ _SCORECARD_LINES = (
     '<tr><th scope="row">under_15_min</th><td>arm-a vs human</td>'
     '<td class="num">+0.0 points</td><td class="num">[0.0%, 0.0%]</td><td class="num">tie</td>'
     '<td class="num">time ratio 0.5000</td></tr>',
-    "",
+    "</div>",
     "",
 )
 
@@ -419,9 +421,13 @@ _BASELINE_BLOCK = (
     "<dt>Tasks</dt><dd>1</dd>",
     "<dt>Passed</dt><dd>1</dd>",
     "</dl>",
-    '<table><thead><tr><th scope="col">Tier</th><th scope="col">Pass@1</th></tr></thead>',
+    '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="tiers-caption">',
+    '<table class="tiers">',
+    '<caption id="tiers-caption">Per-tier pass rates</caption>',
+    '<thead><tr><th scope="col">Tier</th><th scope="col">Pass@1</th></tr></thead>',
     '<tr><th scope="row">under_15_min</th><td class="num">100.0%</td></tr>',
     "</table>",
+    "</div>",
 )
 
 
@@ -440,7 +446,7 @@ def test_the_baseline_page_holds_the_record_line_by_line(
     page = baseline_site.get(f"/eval/run/{baseline}").text
 
     at = page.index('<p class="warning">This run is a human baseline.</p>')
-    said = page[at : page.index("</table>", at) + len("</table>")]
+    said = page[at : page.index("</div>", page.index("</table>", at)) + len("</div>")]
     assert said.splitlines() == list(_BASELINE_BLOCK), said
 
 
@@ -458,7 +464,9 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
     said = page[at : page.index("</main>", at)]
     assert said.splitlines() == [
         '<h2 id="scorecard">Scorecard</h2>',
-        "<table>",
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="scorecard-caption">',
+        '<table class="scorecard">',
+        '<caption id="scorecard-caption">Scorecard</caption>',
         '<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>',
         '<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>',
         '<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>',
@@ -510,19 +518,23 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
         '<tr><th scope="row">under_15_min</th><td>arm-a vs human</td>'
         '<td class="num">+0.0 points</td><td class="num">[0.0%, 0.0%]</td>'
         '<td class="num">tie</td><td class="num">time ratio 0.5000</td></tr>',
-        "",
+        "</div>",
         "",
     ]
     baseline = _baseline_id(tmp_path)
     theirs = rich_site.get(f"/eval/run/{baseline}").text
-    at = theirs.index('<table><thead><tr><th scope="col">Tier</th>')
-    said = theirs[at : theirs.index("</table>", at) + len("</table>")]
+    at = theirs.index('<div class="table-wrap" tabindex="0" role="region"')
+    said = theirs[at : theirs.index("</div>", at) + len("</div>")]
     assert said == (
-        '<table><thead><tr><th scope="col">Tier</th><th scope="col">Pass@1</th></tr></thead>\n'
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="tiers-caption">\n'
+        '<table class="tiers">\n'
+        '<caption id="tiers-caption">Per-tier pass rates</caption>\n'
+        '<thead><tr><th scope="col">Tier</th><th scope="col">Pass@1</th></tr></thead>\n'
         '<tr><th scope="row">15_min_1_h</th><td class="num">100.0%</td></tr>\n'
         '<tr><th scope="row">1_h_4_h</th><td class="num">100.0%</td></tr>\n'
         '<tr><th scope="row">under_15_min</th><td class="num">100.0%</td></tr>\n'
-        "</table>"
+        "</table>\n"
+        "</div>"
     )
 
 

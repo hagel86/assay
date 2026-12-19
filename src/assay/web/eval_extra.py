@@ -85,22 +85,26 @@ def tiers_block(t: Pen, tiers: Sequence[tuple[str, float]]) -> str:
         _TIER_ROW.format(tier=t(name), rate=t(f"{rate * 100:.1f}%")) for name, rate in tiers
     )
     return (
-        '<table><thead><tr><th scope="col">Tier</th>'
-        '<th scope="col">Pass@1</th></tr></thead>\n' + rows + "</table>\n"
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="tiers-caption">\n'
+        '<table class="tiers">\n<caption id="tiers-caption">Per-tier pass rates</caption>\n'
+        '<thead><tr><th scope="col">Tier</th>'
+        '<th scope="col">Pass@1</th></tr></thead>\n' + rows + "</table>\n</div>\n"
     )
 
 
 # the scorecard of a run, as the report's own section holds it
-_SCORECARD = """<table>
-<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>
-<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>
-<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>
-<th scope="col">Tool calls</th></tr></thead>
-<tbody>
-{rows}</tbody>
-</table>
-{paired}
-"""
+_SCORECARD = (
+    '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="scorecard-caption">\n'
+    '<table class="scorecard">\n<caption id="scorecard-caption">Scorecard</caption>\n'
+    '<thead><tr><th scope="col">Suite</th><th scope="col">Arm</th><th scope="col">Pass</th>\n'
+    '<th scope="col">CI</th><th scope="col">Crash-adjusted</th><th scope="col">Regressions</th>\n'
+    '<th scope="col">Working</th><th scope="col">Tokens</th><th scope="col">Cost</th>\n'
+    '<th scope="col">Tool calls</th></tr></thead>\n'
+    "<tbody>\n"
+    "{rows}</tbody>\n"
+    "</table>\n"
+    "{paired}</div>\n"
+)
 
 
 def scorecard_section(t: Pen, scorecard: object) -> str:

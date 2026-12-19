@@ -25,7 +25,9 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import pytest
-from test_edit_statement import CLEAN, LEAKY, TASK_ID
+from assay.catalog.store import FileCatalog
+from test_catalog_store import FakeClock
+from test_edit_statement import CLEAN, LEAKY, NOW, TASK_ID
 from test_web_app import (
     ADMITTED,
     OTHER,
@@ -228,6 +230,13 @@ def pages(site: Site, catalog: Path) -> list[tuple[str, Reply]]:
         "/eval/no-such-page",
     ):
         asked.append((path, site.get(path)))
+    # the baselines' own pages: runs of the store that carry the record
+    from assay.eval.store import EvalStore
+
+    with FileCatalog(catalog) as opened:
+        for one in EvalStore(opened).list_runs():
+            if one.baseline_json is not None:
+                asked.append((f"/eval/run/{one.run_id}", site.get(f"/eval/run/{one.run_id}")))
     asked.append(("a foreign Host", site.get("/", host="evil.example")))
     asked.append(("a foreign Host on an eval page", site.get("/eval/", host="evil.example")))
     for path, form in (
@@ -282,6 +291,30 @@ def evals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Sit
     build(root / CATALOG)
     config = load_eval_config(write_eval_config(root))
     eval_runs(root / CATALOG, config)
+    from assay.eval.store import EvalArm, EvalStore
+    from assay.types import Outcome
+
+    with FileCatalog(root / CATALOG, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        store.create_run(
+            run_id="person-2026-12-19",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json='{"at": "2026-12-19T09:00:00+00:00", "by": "hana",'
+            ' "label": "a person, under_15_min", "passed": 1, "tasks": 1}',
+        )
+        store.add_arm(
+            EvalArm("person-2026-12-19", "human", HASH, "human", "", None, None, "human", "{}")
+        )
+        (trial,) = store.plan_trials("person-2026-12-19", [("human", TASK_ID, 0)])
+        store.finish_trial(trial.trial_id, Outcome.PASSED, agent_wall_seconds=60.0)
     with served(review_app(root, config)) as running:
         yield running, root / CATALOG
 
@@ -497,6 +530,8 @@ KINDS = (
     "cost-rate",
     "tool-calls",
     "trends",
+    "scorecard",
+    "tiers",
 )  # what a table's class names it by
 
 
