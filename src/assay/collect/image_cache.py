@@ -29,6 +29,9 @@ CACHE_DIR = "images"  # under the catalog root, beside blobs/ and state/
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _HOW = ("built", "overlaid")
 _ENTRY_KEYS = {"image", "created_at", "how", "command", "lock_digest"}
+# Written by the freeze (COLLECTOR 5.4): absent in an entry stored before it, read as
+# no frozen lock kept.
+_FROZEN_KEY = "frozen_lock_ref"
 
 
 @dataclass(frozen=True)
@@ -50,13 +53,14 @@ def image_cache_dir(catalog_root: Path) -> Path:
     return Path(catalog_root) / CACHE_DIR
 
 
-def image_key(source_id: str, dockerfile_ref: str, lock_digest: str) -> str:
-    """The cache key of one image: the SHA-256 of the three strings, each length-prefixed
+def image_key(source_id: str, dockerfile_ref: str, lock_digest: str, *, mirror: str = "") -> str:
+    """The cache key of one image: the SHA-256 of the strings, each length-prefixed
     so field borders cannot blur — the source's id, the recipe content reference or the
-    prebuilt image's digest, and the third key: the staged context's digest for a
-    recipe's own image, the dependency lock digest for an overlaid one."""
+    prebuilt image's digest, the third key: the staged context's digest for a recipe's
+    own image, the dependency lock digest for an overlaid one — and the mirror prefix a
+    build was made under, since a build made with another mirror is another image."""
     digest = hashlib.sha256()
-    for field in (source_id, dockerfile_ref, lock_digest):
+    for field in (source_id, dockerfile_ref, lock_digest, mirror):
         data = field.encode("utf-8")
         digest.update(len(data).to_bytes(8, "big") + data)
     return digest.hexdigest()
@@ -86,6 +90,7 @@ class ImageCache:
         how: str,
         command: Sequence[str] = (),
         lock_digest: str = "",
+        frozen_lock_ref: str | None = None,
     ) -> ImageEntry:
         """Store the entry under ``key``, dated now, and answer what was stored. The
         write is one ``os.replace``: concurrent writers leave one whole entry."""
@@ -95,6 +100,7 @@ class ImageCache:
             how=how,
             command=tuple(command),
             lock_digest=lock_digest,
+            frozen_lock_ref=frozen_lock_ref,
         )
         self.root.mkdir(parents=True, exist_ok=True)
         temporary = self.root / f".{key}.{uuid.uuid4().hex}.tmp"
@@ -115,6 +121,7 @@ def _entry_to(entry: ImageEntry) -> dict[str, object]:
         "how": entry.how,
         "command": list(entry.command),
         "lock_digest": entry.lock_digest,
+        _FROZEN_KEY: entry.frozen_lock_ref,
     }
 
 
@@ -126,13 +133,14 @@ def _entry_from(data: bytes) -> ImageEntry | None:
         stored = json.loads(data)
     except ValueError:
         return None
-    if not isinstance(stored, dict) or set(stored) != _ENTRY_KEYS:
+    if not isinstance(stored, dict) or set(stored) - {_FROZEN_KEY} != _ENTRY_KEYS:
         return None
     image = stored["image"]
     created_at = stored["created_at"]
     how = stored["how"]
     command = stored["command"]
     lock_digest = stored["lock_digest"]
+    frozen = stored.get(_FROZEN_KEY)
     if (
         not isinstance(image, str)
         or _DIGEST.fullmatch(image) is None
@@ -142,6 +150,8 @@ def _entry_from(data: bytes) -> ImageEntry | None:
         or not isinstance(command, list)
         or not all(isinstance(word, str) for word in command)
         or not isinstance(lock_digest, str)
+        or frozen is not None
+        and not isinstance(frozen, str)
     ):
         return None
     return ImageEntry(
@@ -150,4 +160,5 @@ def _entry_from(data: bytes) -> ImageEntry | None:
         how=how,
         command=tuple(command),
         lock_digest=lock_digest,
+        frozen_lock_ref=frozen,
     )

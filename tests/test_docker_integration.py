@@ -216,7 +216,7 @@ def test_a_build_with_a_mirror_passes_the_prefix_and_the_image_holds_it(tmp_path
     text = (
         f"FROM {os.environ[BASE_IMAGE_ENV]}\n"
         "ARG ASSAY_MIRROR\n"
-        "RUN printf \"$ASSAY_MIRROR\" > /mirror.txt\n"
+        'RUN printf "$ASSAY_MIRROR" > /mirror.txt\n'
     )
     assert [f.rule for f in lint_dockerfile(text) if f.severity != "warning"] == [], text
     recipe = Recipe(

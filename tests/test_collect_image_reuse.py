@@ -260,10 +260,12 @@ def test_a_freeze_with_no_setup_runs_once_per_image_and_the_record_carries_the_r
     capsys: pytest.CaptureFixture[str],
     git_repo: Any,
 ) -> None:
+    from test_collect_cli import fake_providers as _fp
+    from test_collect_cli import write_config as _wc
     from test_collect_pipeline import History, good
-    from test_collect_cli import fake_providers as _fp, write_config as _wc
-    from assay.testing.fake_testrunner import FakeTestRunner
+
     import assay.collect.registry as _registry
+    from assay.testing.fake_testrunner import FakeTestRunner
 
     history = History(git_repo)
     history.land(1)
@@ -272,10 +274,10 @@ def test_a_freeze_with_no_setup_runs_once_per_image_and_the_record_carries_the_r
     _fp(monkeypatch, {"a": history.source})
     # one build+inspect, one freeze (create, start with the lock text), one rm
     fake = FakeDocker(
-        create_results=[(0, "", ""), (0, "", "")],
-        start_results=[(0, "", ""), (0, "pkg==9.9\n", "")],
+        create_results=[(0, "", "")],
+        start_results=[(0, "pkg==9.9\n", "")],
         inspect_results=[(0, inspect_record(BUILT), "")],
-        rm_results=[(0, "", ""), (0, "", "")],
+        rm_results=[(0, "", "")],
     )
     monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: fake)
     runner = FakeTestRunner(good(1))
@@ -314,10 +316,12 @@ def test_a_freeze_that_prints_nothing_is_said_on_stderr_and_the_record_carries_n
     capsys: pytest.CaptureFixture[str],
     git_repo: Any,
 ) -> None:
+    from test_collect_cli import fake_providers as _fp
+    from test_collect_cli import write_config as _wc
     from test_collect_pipeline import History, good
-    from test_collect_cli import fake_providers as _fp, write_config as _wc
-    from assay.testing.fake_testrunner import FakeTestRunner
+
     import assay.collect.registry as _registry
+    from assay.testing.fake_testrunner import FakeTestRunner
 
     history = History(git_repo)
     history.land(1)
@@ -325,10 +329,10 @@ def test_a_freeze_that_prints_nothing_is_said_on_stderr_and_the_record_carries_n
     config = _wc(tmp_path, [entry])
     _fp(monkeypatch, {"a": history.source})
     fake = FakeDocker(
-        create_results=[(0, "", ""), (0, "", "")],
-        start_results=[(0, "", ""), (0, "", "")],
+        create_results=[(0, "", "")],
+        start_results=[(0, "", "")],
         inspect_results=[(0, inspect_record(BUILT), "")],
-        rm_results=[(0, "", ""), (0, "", "")],
+        rm_results=[(0, "", "")],
     )
     monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: fake)
     runner = FakeTestRunner(good(1))
@@ -345,9 +349,7 @@ def test_a_freeze_that_prints_nothing_is_said_on_stderr_and_the_record_carries_n
 
 
 def _record_of(tmp_path: Path, task_id: str) -> Any:
-    from assay.catalog.records import TaskRecord
     from assay.catalog.store import FileCatalog
 
     with FileCatalog(tmp_path / "catalog") as catalog:
         return catalog.get_record(task_id)
-

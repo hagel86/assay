@@ -77,6 +77,8 @@ def a_view_environment() -> EnvironmentRef:
         log_parser="view_log_parser",
         setup=("view_pip", "install"),
         lock_digest="view-lock-digest-3",
+        mirror_prefix="https://view-mirror.example.invalid/",
+        frozen_lock_ref="sha256:" + "f007" * 16,
     )
 
 
@@ -156,6 +158,7 @@ def test_show_json_names_every_view_field_with_the_value_its_own_record_holds(
         "log_parser": "view_log_parser",
         "setup": ["view_pip", "install"],
         "lock_digest": "view-lock-digest-3",
+        "mirror_prefix": "https://view-mirror.example.invalid/",
     }
     assert view["gates"] == {
         "g1_oracle": True,

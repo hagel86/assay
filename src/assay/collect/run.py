@@ -26,7 +26,7 @@ from assay.collect import registry
 from assay.collect.clone_cache import clone_cache_dir, forget_stale_clone_caches
 from assay.collect.environment import DockerfileFinding, Recipe, linted_dockerfile, staged_recipe
 from assay.collect.gate import require_linker
-from assay.collect.image_cache import ImageCache, image_cache_dir, image_key
+from assay.collect.image_cache import ImageCache, ImageEntry, image_cache_dir, image_key
 from assay.collect.journal import (
     JournalError,
     RunJournal,
@@ -44,7 +44,7 @@ from assay.config.errors import ConfigError
 from assay.config.loader import config_hash, effective_source_config
 from assay.config.schema import CollectorConfig, SourceConfig
 from assay.config.secrets import resolve_secret, source_references
-from assay.docker import _pinned, build_image, image_present
+from assay.docker import ProcessRunner, _pinned, build_image, image_present
 from assay.git import GitError
 from assay.sources.base import SourceProvider
 from assay.trackers.base import IssueTracker
@@ -516,19 +516,22 @@ def _run_sources(
     """
     failed = False
     images = ImageCache(image_cache_dir(_catalog_root(config)))
+    frozen_by_source: dict[str, str | None] = {}
     for entry in prepared:
         effective = effective_source_config(config, entry.source.id)
         digest = entry.image_digest
+        frozen: str | None = None
         if digest is None:
             recipe = entry.recipe
             assert recipe is not None  # a source without an image carries its recipe
             try:  # a build failure is that source's error: the tail, and nothing secret
-                digest = _recipe_image(entry, recipe, images, journal)
+                digest, frozen = _recipe_image(entry, recipe, images, journal, catalog)
             except RunnerInstallError as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
                 journal.source_aborted(entry.source.id, "build")
                 failed = True
                 continue
+        frozen_by_source[entry.source.id] = frozen
         while True:
             try:
                 result = collect_source(
@@ -552,6 +555,7 @@ def _run_sources(
                     image_cache=images,
                     docker_process=registry.build_process(),
                     recipe=entry.recipe,
+                    frozen_lock_ref=frozen_by_source.get(entry.source.id),
                 )
             except RateLimitAbandoned as error:
                 print(f"assay: source {entry.source.id}: {error}", file=sys.stderr)
@@ -582,13 +586,29 @@ def _run_sources(
     return 2 if failed else 0
 
 
-def _recipe_image(entry: _Prepared, recipe: Recipe, images: ImageCache, journal: RunJournal) -> str:
-    """The digest of the source's recipe image: the cache's entry for this recipe and
-    this staged context when the daemon still holds the image it names (one ``docker
-    image inspect`` of the digest — a pruned image is a miss), a build and a stored
-    entry when it does not. One line on stderr says which it was."""
+def _recipe_image(
+    entry: _Prepared,
+    recipe: Recipe,
+    images: ImageCache,
+    journal: RunJournal,
+    catalog: FileCatalog,
+) -> tuple[str, str | None]:
+    """The digest of the source's recipe image, and the reference of the frozen lock a
+    source with a freeze and no setup had read from that image.
+
+    The cache's entry for this recipe, this staged context and this mirror is used when
+    the daemon still holds the image it names (one ``docker image inspect`` of the
+    digest — a pruned image is a miss); a build and a stored entry answer a miss. One
+    line on stderr says which it was. A source that names ``environment.freeze`` and no
+    ``environment.setup`` has the freeze run once per image — at the build or at a reuse
+    whose entry holds no reference yet — in a container of that image, and what it
+    prints, read as UTF-8, neither empty nor over the cap, is stored once as a catalog
+    blob; the reference lands in the entry, so a reuse never freezes again. A freeze
+    that fails is said on stderr and no reference is kept: the freeze is a record, not a
+    gate."""
+    mirror = entry.source.environment.mirror_prefix or ""
     with staged_recipe(recipe, test_paths=entry.source.test_paths) as (staged, context):
-        key = image_key(entry.source.id, recipe.content_ref, context)
+        key = image_key(entry.source.id, recipe.content_ref, context, mirror=mirror)
         cached = images.get(key)
         if cached is not None and image_present(cached.image, process=registry.build_process()):
             print(
@@ -596,18 +616,66 @@ def _recipe_image(entry: _Prepared, recipe: Recipe, images: ImageCache, journal:
                 file=sys.stderr,
             )
             journal.image_reused(entry.source.id, cached.image)
-            return cached.image
+            frozen = _frozen_at_build(entry, catalog, images, key, cached, registry.build_process())
+            return cached.image, frozen
         digest = build_image(
             staged / recipe.path.name,
             staged,
             f"assay-{entry.source.id}",
+            mirror=mirror,
             process=registry.build_process(),
             secrets=entry.secret_values,
         )
         images.put(key, image=digest, how="built")
     print(f"assay: source {entry.source.id}: image {digest} built", file=sys.stderr)
     journal.image_built(entry.source.id, digest)
-    return digest
+    stored = images.get(key)
+    assert stored is not None  # the put above stored it
+    frozen = _frozen_at_build(entry, catalog, images, key, stored, registry.build_process())
+    return digest, frozen
+
+
+def _frozen_at_build(
+    entry: _Prepared,
+    catalog: FileCatalog,
+    images: ImageCache,
+    key: str,
+    cached: ImageEntry,
+    process: ProcessRunner,
+) -> str | None:
+    """The frozen lock reference of a source that names ``environment.freeze`` and no
+    ``environment.setup``: the freeze runs once per image, in a container of the recipe's
+    image over an empty mount, and its output is stored once as a catalog blob. None
+    where the entry holds a reference already (a reuse never freezes again) or where the
+    source names no freeze, and None — said on stderr — where the freeze fails."""
+    if not entry.source.environment.freeze or entry.source.environment.setup:
+        return cached.frozen_lock_ref
+    if cached.frozen_lock_ref is not None:
+        return cached.frozen_lock_ref
+    from assay.collect.environment import _freeze_said, _with_mirror
+
+    prefix = entry.source.environment.mirror_prefix or ""
+    freeze = _with_mirror(entry.source.environment.freeze, prefix)
+    with tempfile.TemporaryDirectory(prefix="assay-freeze-") as empty:
+        frozen = _freeze_said(
+            entry.source,
+            cached.image,
+            Path(empty),
+            freeze,
+            process,
+            entry.secret_values,
+            catalog.put_blob,
+        )
+    if frozen is not None:
+        images.put(
+            key,
+            image=cached.image,
+            how=cached.how,
+            command=cached.command,
+            lock_digest=cached.lock_digest,
+            frozen_lock_ref=frozen,
+        )
+    return frozen
 
 
 def _error_class(error: Exception) -> str:

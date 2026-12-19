@@ -403,6 +403,7 @@ def test_the_record_s_view_names_the_setup_and_the_lock_digest_with_the_environm
         "log_parser": "pytest_json",
         "setup": list(SETUP),
         "lock_digest": "",
+        "mirror_prefix": "",
     }
 
 
@@ -489,9 +490,7 @@ def test_a_tree_the_overlay_leaves_closed_does_not_stop_the_next_candidate(
 
 def freeze_fake(committed: str, *, frozen: str = "", fail: bool = False) -> FakeDocker:
     """A fake daemon for one install and the freeze in the committed image after it."""
-    frozen_answer = (
-        (1, "pip: cannot freeze", "") if fail else (0, frozen, "")
-    )
+    frozen_answer = (1, "pip: cannot freeze", "") if fail else (0, frozen, "")
     return FakeDocker(
         create_results=[OK, OK],
         start_results=[OK, frozen_answer],
@@ -520,8 +519,10 @@ def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
     record = record_of(catalog, 1)
     assert record.environment.frozen_lock_ref == entry.frozen_lock_ref
     assert record.environment.mirror_prefix == ""
-    # the freeze's create mounts the tree and runs in the committed digest
-    freeze_create = fake.calls[3]
+    # the freeze's create mounts the tree and runs in the committed digest: the calls
+    # are the setup's create, start, commit, the inspect that pins, the setup's rm,
+    # then the freeze's create
+    freeze_create = fake.calls[5]
     assert freeze_create.argv[1] == "create"
     assert COMMITTED in freeze_create.argv
 
@@ -545,9 +546,15 @@ def test_two_candidates_with_one_lock_digest_freeze_once(
     assert first is not None and first == second
 
 
-@pytest.mark.parametrize("how", ["empty", "failing", "over-cap"], ids=["empty", "failing", "over-cap"])
+@pytest.mark.parametrize(
+    "how", ["empty", "failing", "over-cap"], ids=["empty", "failing", "over-cap"]
+)
 def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
-    tmp_path: Path, catalog: FileCatalog, history: History, how: str, capsys
+    tmp_path: Path,
+    catalog: FileCatalog,
+    history: History,
+    how: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     history.land(1)
     if how == "empty":
@@ -596,18 +603,20 @@ def test_the_record_carries_the_mirror_prefix(
     assert "--index-url" in setup_create.argv
     assert setup_create.argv[setup_create.argv.index("--index-url") + 1] == mirror
     # and in the freeze's words
-    freeze_create = fake.calls[3]
+    freeze_create = fake.calls[5]
     assert freeze_create.argv[1] == "create"
 
 
 def test_the_show_names_the_frozen_lock_and_prints_its_text(
-    tmp_path: Path, catalog: FileCatalog, history: History, capsys
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys: pytest.CaptureFixture[str]
 ) -> None:
     history.land(1)
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
     runner = FakeTestRunner(good(1))
 
-    run_overlay_source(tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze"))
+    run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
 
     config = write_show_config(tmp_path)
     from assay.cli import main
@@ -615,15 +624,25 @@ def test_the_show_names_the_frozen_lock_and_prints_its_text(
     assert main(["catalog", "show", "github:acme/payments-core:1", "--config", str(config)]) == 0
     out = capsys.readouterr().out
     assert "frozen_lock" in out, out
-    assert main(
-        ["catalog", "show", "github:acme/payments-core:1", "--config", str(config), "--frozen-lock"]
-    ) == 0
+    assert (
+        main(
+            [
+                "catalog",
+                "show",
+                "github:acme/payments-core:1",
+                "--config",
+                str(config),
+                "--frozen-lock",
+            ]
+        )
+        == 0
+    )
     printed = capsys.readouterr().out
     assert "pkg==1.0" in printed, printed
 
 
 def test_the_show_says_none_where_no_frozen_lock_is_kept(
-    tmp_path: Path, catalog: FileCatalog, history: History, capsys
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys: pytest.CaptureFixture[str]
 ) -> None:
     history.land(1)
     fake = overlay_fake([OK], committed=[COMMITTED])
@@ -634,9 +653,19 @@ def test_the_show_says_none_where_no_frozen_lock_is_kept(
     config = write_show_config(tmp_path)
     from assay.cli import main
 
-    assert main(
-        ["catalog", "show", "github:acme/payments-core:1", "--config", str(config), "--frozen-lock"]
-    ) == 0
+    assert (
+        main(
+            [
+                "catalog",
+                "show",
+                "github:acme/payments-core:1",
+                "--config",
+                str(config),
+                "--frozen-lock",
+            ]
+        )
+        == 0
+    )
     assert "none" in capsys.readouterr().out
 
 

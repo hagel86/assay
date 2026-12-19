@@ -815,9 +815,7 @@ def freeze(
 
 
 def test_the_freeze_creates_by_digest_mounts_the_tree_and_answers_the_stdout() -> None:
-    fake = FakeProcess(
-        [(0, "", ""), (0, "package==1.0\nother==2.0\n", ""), (0, "", "")]
-    )
+    fake = FakeProcess([(0, "", ""), (0, "package==1.0\nother==2.0\n", ""), (0, "", "")])
 
     code, stdout = freeze(fake)
 

@@ -684,9 +684,13 @@ def build_image(
     ``secrets``: enough to say why the build failed, never the whole log, never a
     credential. An inspect that fails or answers no readable ``Id`` raises it too.
     """
+    argv = ["docker", "build"]
+    if mirror:
+        argv.extend(["--build-arg", f"ASSAY_MIRROR={mirror}"])
+    argv.extend(["--file", str(dockerfile), "--tag", tag, str(context)])
     try:
         code, stdout, stderr = process(
-            ["docker", "build", "--file", str(dockerfile), "--tag", tag, str(context)],
+            argv,
             _child_env(),
             _BUILD_TIMEOUT_SECONDS,
         )
@@ -890,7 +894,44 @@ def freeze_output(
     printed on stdout. The freeze failing is data, not an error: a container that cannot
     start or one that runs past its box answers a non-zero code and what was printed, and
     no exception leaves this call. The container is removed on every exit."""
-    raise NotImplementedError("freeze_output")
+    ref, _digest = _pinned(image_digest)
+    if not tree.is_absolute() or ":" in str(tree):
+        raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
+    name = f"assay-{uuid.uuid4()}"
+    env = _child_env()
+    try:
+        _overlay_step(
+            process,
+            env,
+            secrets,
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "-v",
+                f"{tree}:/work",
+                "-w",
+                "/work",
+                ref,
+                *command,
+            ],
+            _CREATE_TIMEOUT_SECONDS,
+            f"create {name}",
+        )
+        try:
+            code, stdout, _stderr = process(
+                ["docker", "start", "-a", name], env, timeout.total_seconds()
+            )
+            return code, stdout
+        except subprocess.TimeoutExpired as error:
+            return 124, _printed(error.stdout, error.stderr)
+        except OSError:
+            return 1, ""
+    except RunnerInstallError:
+        return 1, ""
+    finally:
+        _remove_quietly(process, name, env)
 
 
 def image_present(digest: str, *, process: ProcessRunner = subprocess_runner) -> bool:

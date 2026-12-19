@@ -502,6 +502,43 @@ def _setup_command(value: Any, path: str, r: _Collector) -> tuple[str, ...] | No
     return words
 
 
+_MIRROR_MESSAGE = (
+    "expected an http:// or https:// URL with a host, and no userinfo, query, fragment,"
+    " whitespace or control character, ending in /"
+)
+
+
+def _mirror_prefix(value: Any, path: str, r: _Collector) -> str | None:
+    """An internal mirror prefix (``environment.mirror_prefix``): an ``http`` or
+    ``https`` URL with a host and no userinfo, query, fragment, whitespace or control
+    character, ending in ``/`` — a value that looks like a credential is refused as every
+    config value is. The refusal is one fixed line: it quotes nothing from the value."""
+    text = _string(value, path, r)
+    if text is None:
+        return None
+    if looks_like_credential(text) or _mirror_problem(text) is not None:
+        r.add(path, _MIRROR_MESSAGE)
+        return None
+    return text
+
+
+def _mirror_problem(text: str) -> str | None:
+    try:
+        parts = urlsplit(text)
+        hostname = parts.hostname
+    except ValueError:
+        return _MIRROR_MESSAGE
+    if parts.scheme.lower() not in ("http", "https") or not hostname:
+        return _MIRROR_MESSAGE
+    if "@" in parts.netloc or parts.query or parts.fragment:
+        return _MIRROR_MESSAGE
+    if not text.endswith("/") or any(
+        ord(char) < 32 or char == "\x7f" or char in " \t" for char in text
+    ):
+        return _MIRROR_MESSAGE
+    return None
+
+
 def _names_a_cache_path(text: str) -> bool:
     """Whether ``text`` names a directory a volume can be mounted at in a container: absolute,
     spelled as one path (no doubled or trailing slash), with no control character in it,
@@ -701,6 +738,8 @@ _ENVIRONMENT_SPEC = (
     _Field("setup", _setup_command, ()),
     _Field("setup_timeout", _duration, timedelta(minutes=10)),
     _Field("lockfiles", _string_list, ()),
+    _Field("freeze", _setup_command, ()),
+    _Field("mirror_prefix", _mirror_prefix, None),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
@@ -734,6 +773,21 @@ def _environment(value: Any, path: str, r: _Collector) -> EnvironmentConfig | No
     values = _fields(data, path, r, _ENVIRONMENT_SPEC)
     if values["test_cmd"] == ():  # None means the list itself was malformed
         r.add(_at(path, "test_cmd"), "must contain at least one argument")
+    mirror = values["mirror_prefix"]
+    for name in ("setup", "freeze"):
+        words = values[name] or ()
+        for word in words:
+            if "{credential}" in word:
+                r.add(
+                    _at(path, name),
+                    "a word may not name {credential}: no credential reaches these commands",
+                )
+                break
+        if mirror is None and any("{mirror}" in word for word in words):
+            r.add(
+                _at(path, name),
+                "'{mirror}' needs environment.mirror_prefix, which this source does not name",
+            )
     return EnvironmentConfig(**values)
 
 

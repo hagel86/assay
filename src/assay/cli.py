@@ -310,6 +310,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         action="store_true",
         help="print the record as one JSON object with stable keys",
     )
+    catalog_show.add_argument(
+        "--frozen-lock",
+        dest="frozen_lock",
+        action="store_true",
+        help="print the record's frozen lockfile text instead of the metadata",
+    )
     catalog_decision = catalog_commands.add_parser(
         "show-decision",
         help="why a pull earned no record: the code, the detail and its test runs' logs",
@@ -582,7 +588,9 @@ def main(argv: list[str] | None = None) -> int:
                     as_json=args.as_json,
                 )
             if args.catalog_command == "show":
-                return catalog_cli.run_show(config, args.task_id, as_json=args.as_json)
+                return catalog_cli.run_show(
+                    config, args.task_id, as_json=args.as_json, frozen_lock=args.frozen_lock
+                )
             if args.catalog_command == "show-decision":
                 return catalog_cli.run_show_decision(
                     config,

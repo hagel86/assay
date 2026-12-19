@@ -162,15 +162,23 @@ def test_a_freeze_of_no_word_is_refused() -> None:
         ("https:///x/", "no host"),
         ("https://Mirror.Example9.invalid/", "looks like a credential"),
     ],
-    ids=["scheme", "userinfo", "query", "fragment", "trailing-slash", "whitespace", "no-host",
-         "credential"],
+    ids=[
+        "scheme",
+        "userinfo",
+        "query",
+        "fragment",
+        "trailing-slash",
+        "whitespace",
+        "no-host",
+        "credential",
+    ],
 )
 def test_a_mirror_prefix_that_is_not_one_is_refused(prefix: str, why: str) -> None:
     problems = problems_of(with_environment(mirror_prefix=prefix))
 
     assert problems == [
-        f"sources[0].environment.mirror_prefix: expected an http:// or https:// URL with a"
-        f" host, and no userinfo, query, fragment, whitespace or control character, ending in /"
+        "sources[0].environment.mirror_prefix: expected an http:// or https:// URL with a"
+        " host, and no userinfo, query, fragment, whitespace or control character, ending in /"
     ], why
 
 
@@ -206,7 +214,9 @@ def test_a_mirror_placeholder_with_a_mirror_named_loads() -> None:
 
 
 def test_a_credential_placeholder_in_the_setup_is_refused() -> None:
-    problems = problems_of(with_environment(setup=["pip", "install", "--index-url", "{credential}"]))
+    problems = problems_of(
+        with_environment(setup=["pip", "install", "--index-url", "{credential}"])
+    )
 
     assert problems == [
         "sources[0].environment.setup: a word may not name {credential}: no credential"
