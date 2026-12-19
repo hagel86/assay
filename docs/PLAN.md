@@ -2,7 +2,7 @@
 
 This plan turns [SPEC.md](SPEC.md) and [COLLECTOR.md](COLLECTOR.md) into reviewable tasks for the MVP phase only (SPEC §11, COLLECTOR §14). Section references such as `C5.6` point at COLLECTOR.md §5.6 and `S8.4` at SPEC.md §8.4.
 
-The foundation (T01–T04), leftover fixes (F1–F5, D1–D2), and collector (C1–C13, E1–E10) are on `main`; E11 (Jira Cloud tracker) is not started and remains absent from the code. The eval harness replaces the unstarted T25–T40 tasks with EV0–EV21, implemented Docker-first (EV0–EV17) followed by the second sandbox backend on OpenShell (EV18–EV21). EV0–EV12 are on `main`; EV13–EV21 are written and in review as one stack, PRs #70–#119.
+The foundation (T01–T04), leftover fixes (F1–F5, D1–D2), and collector (C1–C13, E1–E10) are on `main`; E11 (Jira Cloud tracker) is built on its branch and in review (see its Shipped note). The eval harness replaces the unstarted T25–T40 tasks with EV0–EV21, implemented Docker-first (EV0–EV17) followed by the second sandbox backend on OpenShell (EV18–EV21). EV0–EV12 are on `main`; EV13–EV21 are written and in review as one stack, PRs #70–#119.
 
 ## 1. Conventions
 
@@ -63,7 +63,7 @@ Complexity: L under a day, M one to three days, H three to five days. "Depends" 
 
 Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9 → C10 → C11 → C12 → C13`. After D2 merges, a second implementer can run C6→C7, C8 and C9 in parallel off D2, merge-forward before C10. C10's base is the merge of C6, C7, C8 and C9 (in the linear stack that is C9, after C6–C8 have been merged into it). C13 does not depend on F5; F4 is already on main.
 
-### Collector, after the slice (E1–E10 done on main through PR #48; E11 not started)
+### Collector, after the slice (E1–E10 done on main through PR #48; E11 in review)
 
 | ID | Title | Cx | Depends | Spec refs |
 |---|---|---|---|---|
@@ -77,7 +77,7 @@ Recommended linear order for one implementer: `D2 → C1 → C2 → C3 → C4 �
 | E8 | Sign-off queue and `verification_tier` | M | C13 | C12 |
 | E9 | `assay catalog list/show/retire` | M | C13 | C10, C11 |
 | E10 | `assay source add/remove` with `keep` / `retire` | M | E9 | C10, C11 |
-| E11 | Jira Cloud tracker (not started; absent from code) | M | E1 | C4, C7 |
+| E11 | Jira Cloud tracker (in review) | M | E1 | C4, C7 |
 
 Linear base after C13: `E1 → E2 → E3 → E4 → E5 → E6 → E8 → E7 → E9 → E10`, with E11 stacking on E1 (and merging forward onto E10). E5 needs only C10; E6 needs only C7; E8 needs only C13 and stacks on E6 in the linear line; E7 stacks on E8 because it routes pruned records to the sign-off queue (it does not need E6); E2 needs C12. Those can start earlier and merge forward.
 
@@ -679,17 +679,9 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 
 #### E11 — Jira Cloud tracker (M)
 
-**Status.** Not started; absent from the code on `main`.
-
 **Goal.** Jira Cloud tickets with development-panel links, ADF-to-text conversion, and comment cutoffs (COLLECTOR §4).
 
-**Files.** `src/assay/trackers/jira.py`, `tests/test_jira.py`, `tests/fixtures/jira/`.
-
-**Acceptance tests.**
-- `get_ticket` maps the REST v3 issue: key, summary, description (ADF converted to plain text), status name, created time, project key; `dev_links` come from the development panel.
-- `find_tickets_linked_from_pull` reports `dev_panel` when the pull's URL or number appears in a ticket's dev links; a dev-panel link wins over a regex match.
-- Authentication uses basic auth with the username and token from the two named environment variables; neither appears in the error message of a failed `401`.
-- An inaccessible issue (`403`/`404`) yields `None`.
+**Shipped (19 Dec 2026).** The interface is E1's Protocol, not COLLECTOR §4's ABC: `resolve` answers the ticket, `link_keys` is the pure half the gate asks, and `probe` is the run's one site read — `GET /rest/api/3/myself` per source per run, before the first candidate links; refused, the source aborts with nothing written. The ticket maps the REST v3 issue: key, summary, description (ADF converted to plain text by `src/assay/trackers/adf.py`, a total reader — empty text for anything that is not a document, the typed refusal past 64 levels of nesting, a lone surrogate read as U+FFFD), status name, created time (Jira's `+0000` spelling included) and project key; `dev_links` carries the development panel's pull requests, read best-effort from `/rest/dev-status/1.0/issue/detail` — a panel that cannot be read, or one of another shape, decides nothing. A panel pull that is the candidate's pull in the candidate's repository makes the link source `dev_panel` and wins over the regex; the gate's linking itself stays pure (E1's closing references and configured patterns, falling back to the built-in Jira key pattern `\b([A-Z][A-Z0-9]+-\d+)\b`). Authentication is basic, from the two named variables, riding the `Authorization` header alone — the client the tracker is built with holds no token, so the rate-limit budget stays keyed per (host, credential name) — and neither value appears in the error of a failed 401. An inaccessible issue (`403`/`404`) yields `None`, the pull skipping as `no_linked_ticket` or continuing under `allow_pull_statement`: a Jira 403 is one ticket's restriction, not the source's error. Comments are read page by page in created order, an author the site has lost reading as `ghost`, and cut at the first commit the way E1 cuts hints. The config rules: `host` required as the site's bare name, `method: token` and `use_source_auth` refused. Files also landed beside the planned ones: `src/assay/trackers/adf.py`, `tests/test_adf.py`, `tests/test_config_jira.py`; `trackers/base.py` gained `DevLink` and `Ticket.project`/`Ticket.dev_links`, and `trackers/linking.py` the panel match and the built-in pattern.
 
 **Deps.** E1. **Base.** E10.
 
@@ -1007,7 +999,7 @@ E7 stacks on E8, not E6: pruned F2P/P2P tests must be routed to review, and E8 i
 |---|---|---|
 | 1. Foundation | T01 → T02 → T03 → T04 | Done on main (PRs #4, #6, #7, #8, #9). Follow-ups F1–F4 and D1 are also on main (PRs #10–#14). |
 | 2. Leftovers and collector first slice | F5, D2, C1–C13 | Done on main (PRs #15, #16, and through PR #35). |
-| 3. Collector remainder | E1–E10 (done through PR #48); E11 not started | E11 (Jira Cloud tracker) remains absent from the code. |
+| 3. Collector remainder | E1–E10 (done through PR #48); E11 in review | E11 (Jira Cloud tracker) is built; see its Shipped note. |
 | 4. Eval harness — Docker-first slice | EV0 → EV1 → … → EV12 | First usable result: `assay eval report` with pass@1 and confidence intervals on the default Docker backend (fake adapter or offline CLI agent). |
 | 5. Eval harness — comparison, gateway, replay, budgets, smoke | EV13 → EV14a → EV14b → EV14c → EV15 → EV16 → EV17 | Paired comparison (`compare`), credential-injecting model gateway on `--internal` networks, optional scrubbed replay, token/wall-time/trial caps and provider-limit stop, end-to-end smoke test. As built, the gateway runs in a container on the trial's network (`sandbox.gateway_image`), which lets a credentialed trial run on any Docker host. |
 | 6. Eval harness — OpenShell backend | EV18 → EV19 → EV20 → EV21 | Second `SandboxBackend` after EV17, gated on the EV18 spike; nothing in EV0–EV17 depends on it. As built, the spike has passed on the Mac only, and a run reads its findings before starting: the Linux trial host's own run is still owed. |
@@ -1028,7 +1020,7 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
 
 **Collecting.**
 - Source providers: GitLab, Bitbucket Cloud and Data Center, `git_http`; GitHub App authentication (`auth.method: app`).
-- Trackers: GitLab issues, Linear, Jira Cloud (E11, unstarted), Jira Data Center; `vault` and `file` secret kinds; Postgres and object-store catalog backends.
+- Trackers: GitLab issues, Linear, Jira Data Center; `vault` and `file` secret kinds; Postgres and object-store catalog backends.
 - Automatic leak detectors for COLLECTOR §7 rows 3–9, and the LLM-judge gate (row 10). The MVP statement builder strips HTML comments (row 1) and applies the first-commit cutoff for hints (row 2); other leaks are caught on the review checklist.
 - The lockfile cheap path for environment builds (checkout plus `environment.setup` inside a cached image before a full rebuild).
 - The `mocha_json` log parser, and log parsers for report formats neither implemented
