@@ -21,13 +21,7 @@ from assay.eval.stats import (
     task_scores,
     wilson,
 )
-from assay.eval.store import (
-    EvalArm,
-    EvalStore,
-    EvalStoreError,
-    EvalTrial,
-    SetupRecord,
-)
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError, EvalTrial, SetupRecord
 from assay.eval.types import EvalConfig, StatsSpec
 from assay.types import Outcome
 
@@ -495,6 +489,8 @@ def build_report(
     arms = store.arms(run_id)
     all_denials = store.denials(run_id)
     kept = store.setup_records(run_id)
+    # Every record kept is a trial of the run's, so each has an arm here.
+    arm_of_trial = {t.trial_id: t.arm_id for t in all_trials}
     said = trial_costs(catalog, all_trials) if costs is None else costs
     arm_reports = tuple(
         _arm_report(
@@ -509,7 +505,7 @@ def build_report(
             max_tokens=_stored_max_tokens(run.budget_json),
             denials=tuple(one.denial for one in all_denials if one.arm_id == arm.arm_id),
             costs=said,
-            setup=tuple(one for one in kept if _arm_id_of(one, all_trials) == arm.arm_id),
+            setup=tuple(one for one in kept if arm_of_trial[one.trial_id] == arm.arm_id),
         )
         for arm in arms
     )
@@ -530,11 +526,6 @@ def build_report(
         arms=arm_reports,
         setup_hash=run.setup_hash,
     )
-
-
-def _arm_id_of(record: SetupRecord, trials: Sequence[EvalTrial]) -> str | None:
-    """The arm of the trial whose setup ``record`` kept; None where the run has no such trial."""
-    return next((t.arm_id for t in trials if t.trial_id == record.trial_id), None)
 
 
 def _fmt_pct(value: float | None) -> str:
