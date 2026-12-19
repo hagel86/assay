@@ -107,9 +107,9 @@ def _pull_number(pull: Any) -> int | None:
 class JiraCloud:
     """Jira Cloud as an :class:`~assay.trackers.base.IssueTracker`.
 
-    ``repo`` and ``source_host`` name the source's repository and its forge: the
-    development panel's links are matched against the candidate's own repository, so
-    neither takes part in a read.
+    ``repo`` and ``source_host`` name the source's repository and its forge, as the
+    registry hands them over: the development panel's links are matched against the
+    candidate's own repository, so neither is read by the adapter itself.
     """
 
     name: ClassVar[str] = "jira"
@@ -122,17 +122,15 @@ class JiraCloud:
         host: str,
         username: str | None = None,
         token: str | None = None,
-        source_host: str = "",
+        source_host: str,
         project_keys: Sequence[str] = (),
         link_patterns: Sequence[str] = (),
         page_size: int = 100,
     ) -> None:
-        self._repo = repo
         self._client = client
         self._host = host
         self._username = username
         self._token = token
-        self._source_host = source_host
         self._project_keys = tuple(project_keys)
         self._link_patterns = tuple(link_patterns) or (JIRA_KEY_PATTERN,)
         self._page_size = page_size
@@ -164,7 +162,8 @@ class JiraCloud:
         issue = self._issue(key)
         if issue is None:  # 403 or 404: one ticket's restriction, not the source's error
             return None
-        path = f"{self._root()}/issue/{quote(key, safe='')}"
+        url = f"{self._root()}/issue/{quote(key, safe='')}"
+        path = urlsplit(url).path
         fields = self._fields(issue, path)
         links = self._dev_links(_need(issue, "id", path))
         panel = dev_panel_link(links, repo=candidate.repo, number=candidate.pull_number)

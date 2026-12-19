@@ -403,10 +403,10 @@ assay.collect.validation.x__validate__mutmut_109@1c006065: the flag is read only
 assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run never prints: each source's line says none needed, yes or no
 
 # collect.run._prepare
-assay.collect.run.x__prepare__mutmut_61@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
+assay.collect.run.x__prepare__mutmut_68@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
 
 # collect.run._prepare: a source with an image keeps no recipe
-assay.collect.run.x__prepare__mutmut_66@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
+assay.collect.run.x__prepare__mutmut_73@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
 
 # collect.run: the host's and the tracker's credentials
 assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
@@ -678,3 +678,8 @@ assay.trackers.linking.x__closing_keys__mutmut_35@1833cf2e: the cross form alway
 assay.trackers.linking.x__closing_keys__mutmut_39@2e6e36e6: lstrip reads its argument as a set of characters, and XX0XX strips the same leading zeroes from the digit string the match always carries
 assay.trackers.linking.x__closing_keys__mutmut_41@8ecce093: the cross form always matches a number, so cross is never empty and the conditional's falsy branch is unreachable
 assay.trackers.linking.x__closing_keys__mutmut_42@fd0eac06: a key repeated is one entry more in a list whose first entry alone is served
+assay.trackers.jira.x__stamp__mutmut_6@11f10dbb: a trailing Z is spelled the way datetime.fromisoformat reads by itself on 3.11 and up: the normalization before it changes nothing
+assay.trackers.jira.xǁJiraCloudǁlink_keys__mutmut_2@6dde57e4: link() takes no project keys as no filter, so None is as empty as the empty tuple
+assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_3@40806cf7: link() takes no project keys as no filter, so None is as empty as the empty tuple
+assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_6@8093f067: link() takes no project keys as no filter: with none given the argument itself is never read
+assay.trackers.jira.xǁJiraCloudǁ_headers__mutmut_22@fa8357da: a codec's name is case-insensitive; the bytes base64 writes decode as ASCII either way

@@ -320,7 +320,7 @@ def test_a_panel_of_another_shape_is_no_tracker_side_link(body: bytes, at: str) 
 def test_a_401_on_the_panel_raises() -> None:
     backend = ScriptedBackend(page(served("issue")), raw(401, b'{"message": "refused"}'))
 
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match=r"rest/dev-status/1.0/issue/detail answered HTTP 401"):
         resolved_of(backend)
 
 
