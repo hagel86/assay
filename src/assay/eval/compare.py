@@ -362,6 +362,15 @@ def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
             said.append(
                 f"{named}: {getattr(a, field)} in {a.run_id}, {getattr(b, field)} in {b.run_id}"
             )
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.setup import same_setup, setup_said
+
+    if not same_setup(a.setup_hash, b.setup_hash):
+        said.append(
+            f"setup hashes differ: {setup_said(a.setup_hash)} in {a.run_id},"
+            f" {setup_said(b.setup_hash)} in {b.run_id}"
+        )
     return "; ".join(said) or None
 
 

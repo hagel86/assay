@@ -294,6 +294,7 @@ def test_a_run_that_finishes_answers_its_count_and_leaves_its_record(tmp_path: P
             assay_version=__version__,
             config_hash_no_budget=config_hash_without_budget(cfg),
             token_cap_rule="cache_read_tenth",
+            setup_hash="none",
         )
         # The blob the run keeps is the config it was given, as it was given it.
         assert cat.get_blob(recorded.config_blob) == canonical_json(cfg).encode("utf-8")

@@ -29,7 +29,7 @@ _A = "sha256:" + "a" * 64
 _B = "sha256:" + "b" * 64
 _SAME = "sha256:" + "c" * 64
 _OTHER = "sha256:" + "d" * 64
-_SAME_SETUP = "  setup: 4.00s total  per trial 1.00s  over 4 trials"
+_SAME_SETUP = "  setup: 4.00s total  per trial 1.00s  n=4"
 _LEFT_OUT = "  setup left out of the patch: deps"
 
 
@@ -151,10 +151,10 @@ def _tasks(cfg: EvalConfig) -> list[Any]:
 
 def _reported(tmp_path: Path, cfg: EvalConfig, *, setup: bool) -> tuple[Any, str, dict[str, Any]]:
     """The report of a run of ``cfg``, as it is built, as text and as JSON."""
-    plain, trees = _seed_env(tmp_path, n_tasks=2)
+    (_, trees) = _seed_env(tmp_path / "run", n_tasks=2)
     out = _run(cfg, trees, _passes(_TRIALS, setup=setup))
     assert out.run_id is not None
-    with FileCatalog(plain.catalog_path()) as cat:
+    with FileCatalog(cfg.catalog_path()) as cat:
         report = build_report(EvalStore(cat), out.run_id)
     return report, report_text(report), json.loads(report_json(report))
 

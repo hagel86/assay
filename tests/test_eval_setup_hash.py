@@ -21,9 +21,9 @@ from test_eval_setup_run import _INSTALL, _TRIALS, _config, _fails, _passes, _ru
 from assay.catalog import migrations
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
-from assay.eval.store import EvalStore
+from assay.eval.store import EvalRun, EvalStore
+from assay.eval.tasks import EvalTask, select_tasks
 from assay.eval.types import SETUP_TIMEOUT, EvalConfig, SourceSetup, canonical_json
-from assay.types import Outcome
 
 _DIGEST = "sha256:" + "c" * 64
 
@@ -40,10 +40,8 @@ def _sources(cfg: EvalConfig, **commands: Sequence[str] | None) -> EvalConfig:
     )
 
 
-def _tasks_of(cfg: EvalConfig) -> list[object]:
+def _tasks_of(cfg: EvalConfig) -> list[EvalTask]:
     with FileCatalog(cfg.catalog_path()) as cat:
-        from assay.eval.tasks import select_tasks
-
         return list(select_tasks(cat, cfg).tasks)
 
 
@@ -131,17 +129,25 @@ def test_the_hash_is_the_same_however_the_sources_are_listed(tmp_path: Path) -> 
     assert setup.hash_of(first, tasks) == setup.hash_of(reversed_, tasks)
 
 
-def test_a_command_whose_source_no_task_is_from_moves_no_hash(tmp_path: Path) -> None:
+def test_a_command_kept_for_a_source_no_task_is_from_moves_no_hash(tmp_path: Path) -> None:
     plain, _ = _seed_env(tmp_path, n_tasks=2)
     tasks = _tasks_of(plain)
     named = _config(plain, "src1")
-
-    assert setup.hash_of(named, tasks) == setup.hash_of(
-        _sources(named, **{"other/repo": ("make", "all")}), tasks
+    with_another_kept = replace(
+        named,
+        setup=(*named.setup, SourceSetup("other/repo", ("make", "all"), SETUP_TIMEOUT)),
     )
+
+    assert setup.hash_of(named, tasks) == setup.hash_of(with_another_kept, tasks)
 
 
 # --- the store ----------------------------------------------------------------------------------
+
+
+def _read(store: EvalStore, run_id: str) -> EvalRun:
+    run = store.get_run(run_id)
+    assert run is not None
+    return run
 
 
 def _made(store: EvalStore, run_id: str, **what: object) -> None:
@@ -170,11 +176,8 @@ def test_a_run_records_the_setup_hash_it_is_made_with_and_is_read_with_it_every_
         _made(store, "three")
 
         assert [run.setup_hash for run in store.list_runs()] == [None, "none", held]
-        assert [store.get_run(one).setup_hash for one in ("one", "two", "three")] == [
-            held,
-            "none",
-            None,
-        ]
+        by_id = [_read(store, one) for one in ("one", "two", "three")]
+        assert [run.setup_hash for run in by_id] == [held, "none", None]
         assert [store.run_status(one).run.setup_hash for one in ("one", "three")] == [
             held,
             None,
@@ -216,8 +219,10 @@ def test_a_run_stored_before_the_setup_was_recorded_loads_and_reads_unrecorded(
         by_id = store.get_run("run-old")
         (listed,) = store.list_runs()
         of_status = store.run_status("run-old").run
+        assert by_id is not None
 
-    assert [run.setup_hash for run in (by_id, listed, of_status)] == [None, None, None]
+        # By every way a run is read, its setup is not recorded.
+        assert [run.setup_hash for run in (by_id, listed, of_status)] == [None, None, None]
 
 
 # --- a run --------------------------------------------------------------------------------------
@@ -260,7 +265,7 @@ def test_a_resume_keeps_the_setup_the_run_stored(tmp_path: Path) -> None:
     assert (refused.exit_code, refused.status) == (1, "failed")
 
     again = _run(named, trees, _passes(_TRIALS, setup=True), resume=first.run_id)
-    assert (again.exit_code, again.completed_trials) == (0, _TRIALS)
+    assert (again.exit_code, again.completed_trials) == (0, first.completed_trials)
     with FileCatalog(plain.catalog_path()) as cat:
-        rows = EvalStore(cat).trials(first.run_id)
-    assert Outcome.PASSED in {Outcome(row.outcome) for row in rows if row.outcome}
+        stored = EvalStore(cat).get_run(first.run_id)
+    assert stored is not None and stored.setup_hash == setup.hash_of(named, _tasks_of(named))

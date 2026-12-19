@@ -20,6 +20,7 @@ a token of the trial's through.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ from assay.eval.store import EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
 from assay.eval.trial import TrialExecution, TrialOutcome
-from assay.eval.types import ArmSpec, EvalConfig, ReplaySpec, SourceSetup
+from assay.eval.types import ArmSpec, EvalConfig, ReplaySpec, SourceSetup, canonical_json
 from assay.types import Outcome
 
 SETUP_FAILED = "setup_failed"
@@ -317,10 +318,42 @@ def note_unused(
             )
 
 
+# What a run records of its setup where no task of it is from a source the config names a
+# command for: such a run ran blind, as every run did before any had a setup command.
 NO_SETUP = "none"
 
 
 def hash_of(config: EvalConfig, tasks: Sequence[EvalTask]) -> str:
-    """STUB: no hash is made of any setup."""
-    _ = config, tasks
-    return ""
+    """What a run is to record of its setup: :data:`NO_SETUP` where no task of ``tasks`` is
+    from a source the config names a command for, and else a digest of each command with its
+    time, by source — over the sources the run's tasks are from and no other, so that a
+    command kept for a source whose tasks left the selection moves no hash.
+
+    The form is kept from one version to the next: a run's hash is read by whatever compares
+    it later.
+    """
+    sources = {task.source_id for task in tasks}
+    held = tuple(
+        sorted(
+            (one.source_id, one.command, one.timeout)
+            for one in config.setup
+            if one.source_id in sources
+        )
+    )
+    if not held:
+        return NO_SETUP
+    return "sha256:" + hashlib.sha256(canonical_json(held).encode("utf-8")).hexdigest()
+
+
+def same_setup(one: str | None, two: str | None) -> bool:
+    """Whether two runs' setup is the same, as far as a comparison is told of it. Two runs
+    that recorded the same are. A run that recorded no setup ran before any trial ran one, so
+    it is as one that recorded :data:`NO_SETUP`; with a run that recorded a command it is not."""
+    if one == two:
+        return True
+    return NO_SETUP in (one, two) and None in (one, two)
+
+
+def setup_said(held: str | None) -> str:
+    """A run's recorded setup as a line of comparison names it."""
+    return "not recorded" if held is None else held
