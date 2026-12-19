@@ -119,33 +119,6 @@ def _block(file: PatchFile) -> str:
     return f"diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{diff}"
 
 
-def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Split | Rejected:
-    tests = [file for file in files if is_test_path(file.path, test_paths)]
-    gold = [file for file in files if not is_test_path(file.path, test_paths)]
-    if not gold:
-        return Rejected("empty_gold_patch")
-    if any(file.status == "changed" for file in files):
-        return Rejected("mode_change")
-    if any(_is_binary(file) for file in tests):
-        return Rejected("binary_test_patch")
-    # A gold file without patch text that the host does not call binary — a pure rename,
-    # an empty added file, a textless removal — still rejects as ``binary_gold_patch``;
-    # the pipeline re-reads that code as ``no_patch_text``. One the host does call binary
-    # (E5) is no rejection: it becomes a ``gold_binaries`` entry for the head fetch, and
-    # no text block is rendered for it.
-    if any(not file.diff and not file.is_binary for file in gold):
-        return Rejected("binary_gold_patch")
-    gold_binaries = tuple(file for file in gold if file.is_binary)
-    return Split(
-        test_patch="".join(_block(file) for file in tests),
-        gold_patch="".join(_block(file) for file in gold if not file.is_binary),
-        gold_binaries=gold_binaries,
-        ambiguous=tuple(
-            file.path for file in gold if not file.is_binary and _holds_inline_test(file)
-        ),
-    )
-
-
 # The ways a test is written, read the same way in every file (COLLECTOR 5.3): nothing is
 # keyed on the file's extension or on one ecosystem's parser. This is a heuristic that
 # sends a pull to a person, not a proof: a line a `#` comment opens or a line a
@@ -265,3 +238,30 @@ def _holds_inline_test(file: PatchFile) -> bool:
         if not line.startswith("-"):
             inside = _strings_after(line, inside)
     return False
+
+
+def split_diff(files: Sequence[PatchFile], test_paths: Sequence[str] = ()) -> Split | Rejected:
+    tests = [file for file in files if is_test_path(file.path, test_paths)]
+    gold = [file for file in files if not is_test_path(file.path, test_paths)]
+    if not gold:
+        return Rejected("empty_gold_patch")
+    if any(file.status == "changed" for file in files):
+        return Rejected("mode_change")
+    if any(_is_binary(file) for file in tests):
+        return Rejected("binary_test_patch")
+    # A gold file without patch text that the host does not call binary — a pure rename,
+    # an empty added file, a textless removal — still rejects as ``binary_gold_patch``;
+    # the pipeline re-reads that code as ``no_patch_text``. One the host does call binary
+    # (E5) is no rejection: it becomes a ``gold_binaries`` entry for the head fetch, and
+    # no text block is rendered for it.
+    if any(not file.diff and not file.is_binary for file in gold):
+        return Rejected("binary_gold_patch")
+    gold_binaries = tuple(file for file in gold if file.is_binary)
+    return Split(
+        test_patch="".join(_block(file) for file in tests),
+        gold_patch="".join(_block(file) for file in gold if not file.is_binary),
+        gold_binaries=gold_binaries,
+        ambiguous=tuple(
+            file.path for file in gold if not file.is_binary and _holds_inline_test(file)
+        ),
+    )

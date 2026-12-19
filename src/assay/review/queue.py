@@ -107,13 +107,14 @@ def item_severity(record: TaskRecord) -> int:
     excused = _BUILD_EXCUSED_SEVERITY if record.excused_tests else 0
     pulled = _PULL_STATEMENT_SEVERITY if record.tracker.statement_checked else 0
     inline = _INLINE_TESTS_SEVERITY if record.inline_tests else 0
-    return max(
+    ratings = (
         from_flags,
         _FLAKE_PRUNED_SEVERITY if record.flake_pruned else 0,
         excused,
         pulled,
         inline,
     )
+    return max(ratings)
 
 
 def item_view(
