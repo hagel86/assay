@@ -248,11 +248,22 @@ class JiraCloud:
         return tuple(links)
 
     def _comments(self, key: str) -> list[TicketComment]:
-        """Every comment on the issue, in created order, page by page until a page says
-        last: ``isLast`` true, the window reaching ``total``, or a page with no
-        comment."""
+        """Every comment on the issue, in created order, page by page.
+
+        The walk is bounded four ways, so no host can keep a resolve asking forever:
+        it ends at a page that says last (``isLast`` true), at a page with no comment,
+        at a page that holds nothing the earlier pages did not, and at the window
+        passing the ``total`` a page reported — and a site that keeps answering fresh
+        pages past the count its own total bounds is refused with the typed error,
+        naming the endpoint. The next window advances from the start this reader asked
+        for, never from the page's own: a page that answers with another window is read
+        for the comments it holds and the walk moves on all the same.
+        """
         comments: list[TicketComment] = []
+        seen: set[str] = set()
         start = 0
+        pages = 0
+        pages_cap: int | None = None
         while True:
             url = (
                 f"{self._root()}/issue/{quote(key, safe='')}/comment"
@@ -263,21 +274,31 @@ class JiraCloud:
             entries = body.get("comments")
             if not isinstance(entries, list):
                 raise JiraDataError(f"{path}: the page has no comments field")
+            fresh: list[TicketComment] = []
             for entry in entries:
                 if not isinstance(entry, dict):
                     raise JiraDataError(
                         f"{path}: a comment is a JSON {type(entry).__name__}, not an object"
                     )
-                comments.append(self._comment(entry, path))
-            if not entries or body.get("isLast") is True:
+                one = self._comment(entry, path)
+                if one.id not in seen:
+                    seen.add(one.id)
+                    fresh.append(one)
+            comments.extend(fresh)
+            if not entries or not fresh or body.get("isLast") is True:
                 return comments
-            page_start = body.get("startAt")
-            if type(page_start) is not int:
-                page_start = start
-            start = page_start + len(entries)
+            start += len(entries)
             total = body.get("total")
-            if type(total) is int and start >= total:
-                return comments
+            if type(total) is int:
+                if start >= total:
+                    return comments
+                pages_cap = -(-total // self._page_size) + 1
+            pages += 1
+            if pages_cap is not None and pages >= pages_cap:
+                raise JiraDataError(
+                    f"{path}: the site keeps answering comment pages past the "
+                    f"{total} its own page reports"
+                )
 
     def _comment(self, entry: dict[str, Any], path: str) -> TicketComment:
         """One comment: its id, its author — ``ghost`` when the site carries none — its

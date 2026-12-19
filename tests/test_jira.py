@@ -747,9 +747,10 @@ def test_pages_beyond_the_total_a_page_reports_are_the_typed_error() -> None:
     assert len(comment_calls) <= 12, comment_calls
 
 
-def test_the_next_page_starts_where_the_page_says_its_window_ends() -> None:
-    # The page's own startAt is where its window begins, even when it is not the
-    # start this reader asked for.
+def test_a_page_answering_another_window_is_read_and_the_walk_moves_on() -> None:
+    # A page may answer with a window other than the one asked for: it is read for
+    # the comments it holds, and the next window advances from what this reader
+    # asked for - never from the page's own spelling, which a lying host controls.
     page_body = {
         "startAt": 100,
         "maxResults": 100,
@@ -768,7 +769,7 @@ def test_the_next_page_starts_where_the_page_says_its_window_ends() -> None:
     assert resolved is not None
     assert [call[1] for call in backend.calls if "comment" in call[1]] == [
         COMMENTS_PAGE_0,
-        f"{COMMENTS_URL}?orderBy=created&startAt=102&maxResults=100",
+        f"{COMMENTS_URL}?orderBy=created&startAt=2&maxResults=100",
     ]
 
 
