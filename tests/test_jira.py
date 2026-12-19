@@ -217,6 +217,7 @@ def test_a_401_on_the_probe_names_neither_value() -> None:
     for text in (str(raised.value), repr(raised.value)):
         assert USER not in text
         assert TOKEN not in text
+        assert basic_header() not in text  # the assembled credential rides no message
     assert "401" in str(raised.value)
 
 
@@ -320,8 +321,12 @@ def test_a_panel_of_another_shape_is_no_tracker_side_link(body: bytes, at: str) 
 def test_a_401_on_the_panel_raises() -> None:
     backend = ScriptedBackend(page(served("issue")), raw(401, b'{"message": "refused"}'))
 
-    with pytest.raises(AuthError, match=r"rest/dev-status/1.0/issue/detail answered HTTP 401"):
+    with pytest.raises(AuthError) as raised:
         resolved_of(backend)
+
+    assert "rest/dev-status/1.0/issue/detail answered HTTP 401" in str(raised.value)
+    for text in (str(raised.value), repr(raised.value)):
+        assert basic_header() not in text  # the assembled credential rides no message
 
 
 # --- inaccessible issues ---------------------------------------------------------
