@@ -26,6 +26,7 @@ from assay.eval.report import render_json as report_json
 from assay.eval.report import render_text as report_text
 from assay.eval.store import EvalArm, EvalStore, SetupRecord
 from assay.eval.tasks import select_tasks
+from assay.eval.trees import TreeCache
 from assay.eval.types import EvalConfig
 
 _A = "sha256:" + "a" * 64
@@ -206,9 +207,9 @@ def _tasks(cfg: EvalConfig) -> list[Any]:
         return list(select_tasks(cat, cfg).tasks)
 
 
-def _reported(tmp_path: Path, cfg: EvalConfig, *, setup: bool) -> tuple[Any, str, dict[str, Any]]:
-    """The report of a run of ``cfg``, as it is built, as text and as JSON."""
-    (_, trees) = _seed_env(tmp_path / "run", n_tasks=2)
+def _reported(cfg: EvalConfig, trees: TreeCache, *, setup: bool) -> tuple[Any, str, dict[str, Any]]:
+    """The report of a run of ``cfg`` over the trees of the environment it was seeded with,
+    as it is built, as text and as JSON."""
     out = _run(cfg, trees, _passes(_TRIALS, setup=setup))
     assert out.run_id is not None
     with FileCatalog(cfg.catalog_path()) as cat:
@@ -221,10 +222,10 @@ def _lines(text: str, start: str) -> list[str]:
 
 
 def test_the_report_says_the_setup_a_run_recorded_and_each_arm_s_setup_time(tmp_path: Path) -> None:
-    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
     named = _config(plain, "src1")
 
-    report, text, as_json = _reported(tmp_path, named, setup=True)
+    report, text, as_json = _reported(named, trees, setup=True)
 
     held = setup.hash_of(named, _tasks(named))
     assert report.setup_hash == held
@@ -243,9 +244,9 @@ def test_the_report_says_the_setup_a_run_recorded_and_each_arm_s_setup_time(tmp_
 
 
 def test_the_report_says_none_where_a_run_recorded_none(tmp_path: Path) -> None:
-    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
 
-    report, text, as_json = _reported(tmp_path, plain, setup=False)
+    report, text, as_json = _reported(plain, trees, setup=False)
 
     assert report.setup_hash == "none"
     assert "setup_hash: none" in text.splitlines()
