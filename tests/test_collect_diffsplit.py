@@ -413,6 +413,9 @@ MARKERS = [
     ("describe('suite', () => {", True),
     ("}; test('after', () => {", True),
     ("{ test('inside', () => {})", True),
+    ("} test('next', () => {", True),
+    ("    test('indented', () => {", True),
+    ("atest('x'); test('y'); z('test(')", True),
     # a test attribute, annotation, decorator or macro alone on its line
     ("@Test", True),
     ("@pytest.mark.x", True),
@@ -438,6 +441,8 @@ MARKERS = [
     ("latest = load()", False),
     ("contest = load('contest/a.py')", False),
     ("self.test()", False),
+    ("self.test_x()", False),
+    ("xtest('a')", False),
     ("it('runs', () => {})", False),
     ("if it():", False),
     ("assert x == y", False),
@@ -544,9 +549,9 @@ def test_a_test_declared_after_the_string_closed_is_read() -> None:
 
 
 def test_a_string_a_removed_line_opened_shields_nothing() -> None:
-    # The removed lines stand in no file the patch builds: the added test below is not
-    # inside the string the removal took away.
-    diff = '@@ -1,4 +1,2 @@\n-EXAMPLE = """\n-def test_x():\n-"""\n+def test_x():\n+    return 1\n'
+    # The removed lines stand in no file the patch builds: the removal opens a string it
+    # never closes, and the added test below is not inside it.
+    diff = '@@ -1,2 +1,2 @@\n-EXAMPLE = """\n-more\n+def test_x():\n+    return 1\n'
 
     result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
 
@@ -573,6 +578,68 @@ def test_a_crlf_patch_is_read_the_same() -> None:
     result = split(
         make_file("src/mod.py", diff="@@ -1 +1 @@\r\n+def test_x():\r\n"), make_file("tests/x.py")
     )
+
+    assert result.ambiguous == ("src/mod.py",)
+
+
+def test_a_docstring_opened_and_closed_on_one_line_shields_nothing() -> None:
+    diff = '@@ -1,2 +1,3 @@\n+EXAMPLE = """one line"""\n+def test_x():\n'
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ("src/mod.py",)
+
+
+def test_a_single_quoted_block_shields_its_lines() -> None:
+    diff = "@@ -1,3 +1,4 @@\n+DOC = '''\n+def test_x():\n+'''\n"
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ()
+
+
+def test_a_test_declared_after_a_single_quoted_block_closed_is_read() -> None:
+    diff = "@@ -1,2 +1,3 @@\n+DOC = '''one'''\n+def test_x():\n"
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ("src/mod.py",)
+
+
+def test_the_earlier_of_two_markers_on_one_line_is_the_one_that_opens() -> None:
+    diff = "@@ -1,2 +1,3 @@\n+DOC = '''one \"\"\" two'''\n+def test_x():\n"
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ("src/mod.py",)
+
+
+def test_a_block_quoted_at_the_start_of_its_line_shields_the_next() -> None:
+    diff = '@@ -1,3 +1,4 @@\n+"""\n+def test_x():\n+"""\n'
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ()
+
+
+def test_a_block_closed_by_its_neighbouring_marker_leaves_the_next_line_free() -> None:
+    diff = "@@ -1,2 +1,3 @@\n+''''''\n+def test_x():\n"
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ("src/mod.py",)
+
+
+def test_a_marker_the_line_leaves_open_shields_the_next_line() -> None:
+    diff = '@@ -1,2 +1,3 @@\n+A = """x""" y """z\n+def test_x():\n'
+
+    result = split(make_file("src/mod.py", diff=diff), make_file("tests/x.py"))
+
+    assert result.ambiguous == ()
+
+
+def test_a_diff_the_host_sent_without_hunk_headers_is_still_read() -> None:
+    result = split(make_file("src/mod.py", diff="+def test_x():\n"), make_file("tests/x.py"))
 
     assert result.ambiguous == ("src/mod.py",)
 
