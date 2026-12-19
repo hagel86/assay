@@ -126,8 +126,13 @@ def _open_again(tree: Path) -> None:
     waiting = [tree]
     while waiting:
         here = waiting.pop()
+        # A directory that is another user's keeps its mode: it is read all the same, for
+        # what is under it may be the trial's own.
         try:
             os.chmod(here, here.stat().st_mode | stat.S_IRWXU)
+        except OSError:
+            pass
+        try:
             with os.scandir(here) as under:
                 waiting += [Path(one.path) for one in under if one.is_dir(follow_symlinks=False)]
         except OSError:
@@ -165,7 +170,12 @@ class _Tree:
 
     def copy_for_trial(self, task: EvalTask, dest: Path) -> Path:
         """`TreeCache.copy_for_trial`, and then the setup command on the copy. One that does not
-        end as it should raises ``SetupFailed``: nothing of the agent's is made after it."""
+        end as it should raises ``SetupFailed``: nothing of the agent's is made after it,
+        and the copy is opened again where the command left it closed."""
+        if dest.exists():
+            # A directory a run before left closed is opened again before the base is copied
+            # over it: a worker killed in a trial destroys no sandbox.
+            _open_again(dest)
         self.trees.copy_for_trial(task, dest)
         name = f"assay-eval-{self.trial_id}-setup-{self.copies}"
         self.copies += 1
@@ -194,8 +204,6 @@ class _Tree:
             ended = _why_it_failed(ran, self.command, self.secrets)
             if ended is None:
                 ended = f"assay: the setup command ended{_the_say_of(ran, self.secrets)}"
-            # The copy is opened again where the command closed it, so that the trial's
-            # directory is taken away as any other's is, or run over where it is kept.
             _open_again(dest)
             raise SetupFailed(
                 f"{ended}assay: its tree could not be brought back:"
@@ -212,6 +220,9 @@ class _Tree:
             SetupRecord(self.trial_id, result.wall_seconds, moved if ended is None else ()),
         )
         if ended is not None:
+            # The copy is opened again where the command left it closed, so that the trial's
+            # directory is taken away as any other's is, or run over where it is kept.
+            _open_again(dest)
             raise SetupFailed(ended)
         return dest
 
@@ -272,6 +283,12 @@ class _AfterSetup:
 
     def destroy(self, handle: SandboxHandle) -> None:
         self._sandbox.destroy(handle)
+        # Nothing changes a tree once its sandbox is gone. It is opened again where the
+        # sandbox left a directory of it closed, so that the trial's directory is taken away
+        # as any other's is.
+        for made, tree in self._made:
+            if made is handle:
+                _open_again(tree)
 
 
 def execute_trial(

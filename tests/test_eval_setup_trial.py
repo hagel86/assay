@@ -116,6 +116,18 @@ def _ran(seconds: float = 1.5, said: str = "installed\n") -> FakeExecStep:
     return FakeExecStep(ExecResult(0, False, said, "", False, seconds), _installs)
 
 
+def _blinds(work: Path) -> None:
+    """What leaves a tree the sandbox cannot read: the root made unreadable."""
+    os.chmod(work, 0o000)
+
+
+def _fails_locking(work: Path) -> None:
+    """A command that made a directory and left it unwritable before it failed."""
+    (work / "ro").mkdir()
+    (work / "ro" / "x.txt").write_text("x\n", encoding="utf-8")
+    os.chmod(work / "ro", 0o555)
+
+
 def _fixes(work: Path) -> None:
     """What the agent does: the fix, in the file the task is about."""
     (work / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
@@ -710,17 +722,27 @@ def test_a_command_that_leaves_its_tree_closed_has_the_trial_s_directory_taken_a
     assert [one.name for one in outside.iterdir()] == ["kept.txt"]
 
 
+@pytest.mark.parametrize(
+    "left",
+    [
+        pytest.param(
+            FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), _blinds),
+            id="an-unreadable-root",
+        ),
+        pytest.param(
+            FakeExecStep(ExecResult(1, False, "no such package\n", "", False, 3.0), _fails_locking),
+            id="an-unwritable-directory-after-a-failure",
+        ),
+    ],
+)
 def test_a_command_that_leaves_its_tree_closed_leaves_the_trial_free_to_run_again(
-    tmp_path: Path,
+    tmp_path: Path, left: FakeExecStep
 ) -> None:
-    # A resume gives a trial its directory again. Where the command left the copy unreadable
+    # A resume gives a trial its directory again. Where the command left a directory of the copy
+    # closed — the root unreadable, or a directory of it unwritable before the command failed —
     # and it stayed, the base could not be copied into it, and the trial failed before the
     # command was asked: so the copy is opened again, the directory is taken away, and the
     # trial's next run runs the command as the first did.
-    def blinds(work: Path) -> None:
-        os.chmod(work, 0o000)
-
-    blinding = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), blinds)
     work = tmp_path / "work"
     grader = Grader(FakeTestRunner([(0, _pass_log())]))
     with _trial(tmp_path) as (trees, task, cfg, store, cat, trial):
@@ -733,7 +755,7 @@ def test_a_command_that_leaves_its_tree_closed_leaves_the_trial_free_to_run_agai
                 task,
                 cfg.arms[0],
                 FakeAdapter(script=[_step_ok()]),
-                FakeSetupBackend(script=[blinding, _agent()]),
+                FakeSetupBackend(script=[left, _agent()]),
                 trees,
                 grader,
                 cfg,
@@ -768,6 +790,89 @@ def test_a_command_that_leaves_its_tree_closed_leaves_the_trial_free_to_run_agai
     assert second.outcome is Outcome.PASSED
     assert _asked(sandbox) == _WITH_SETUP
     assert not where.exists()
+
+
+def test_a_command_that_ends_well_and_leaves_a_directory_closed_has_the_directory_taken_away(
+    tmp_path: Path,
+) -> None:
+    # A directory the command left unreadable under a root that can be read is named in the
+    # listing, as on the Docker backend, and refused nowhere: the agent's sandbox is made over
+    # the tree. The copy is opened again once that sandbox is gone, so the trial's directory is
+    # taken away after it, and the trial's next run finds nothing closed where it makes its copy.
+    def closes(work: Path) -> None:
+        (work / "gen" / "sub").mkdir(parents=True)
+        (work / "gen" / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
+        os.chmod(work / "gen" / "sub", 0o000)
+
+    closing = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), closes)
+    sandbox = FakeSetupBackend(script=[closing, _agent()])
+
+    ran = _run(tmp_path, steps=[], sandbox=sandbox)
+
+    assert _asked(ran.sandbox) == _WITH_SETUP
+    assert not (ran.work / "trials" / ran.outcome.trial.trial_id).exists()
+
+
+def test_a_directory_a_run_before_left_closed_is_opened_again_where_the_copy_is_made(
+    tmp_path: Path,
+) -> None:
+    # A worker killed in a trial leaves its directories behind and destroys no sandbox: a
+    # directory the agent's sandbox closed stays closed where the trial's next run makes its
+    # copy. It is opened again before the base is copied over it, and the trial runs as any.
+    with _trial(tmp_path) as (trees, task, cfg, store, cat, trial):
+        closed = tmp_path / "work" / "trials" / trial.trial_id / "attempt-0" / "work" / "gen"
+        (closed / "sub").mkdir(parents=True)
+        (closed / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
+        os.chmod(closed / "sub", 0o000)
+        sandbox = FakeSetupBackend(script=[_ran(), _agent()])
+
+        outcome = setup.record_trial(
+            store,
+            cat,
+            setup.execute_trial(
+                trial,
+                task,
+                cfg.arms[0],
+                FakeAdapter(script=[_step_ok()]),
+                sandbox,
+                trees,
+                Grader(FakeTestRunner([(0, _pass_log())])),
+                cfg,
+                workdir=tmp_path / "work",
+            ),
+        )
+
+    assert outcome.outcome is Outcome.PASSED
+    assert _asked(sandbox) == _WITH_SETUP
+
+
+def test_a_directory_whose_mode_cannot_be_set_is_read_and_what_is_under_it_is_opened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A directory may be another user's, as on the Docker backend where the command runs as
+    # another: its mode cannot be set. It is read all the same, and a directory of the trial's
+    # own under it, closed, is opened.
+    chmod = os.chmod
+
+    def cannot_set_theirs(path: Any, mode: int, **what: Any) -> None:
+        if os.path.basename(path) == "theirs":
+            raise PermissionError(13, "Operation not permitted", path)
+        chmod(path, mode, **what)
+
+    monkeypatch.setattr(os, "chmod", cannot_set_theirs)
+
+    def closes(work: Path) -> None:
+        (work / "theirs" / "closed").mkdir(parents=True)
+        (work / "theirs" / "closed" / "x.txt").write_text("x\n", encoding="utf-8")
+        os.chmod(work / "theirs" / "closed", 0o000)
+        os.chmod(work, 0o000)
+
+    closing = FakeExecStep(ExecResult(0, False, "installed\n", "", False, 480.0), closes)
+
+    ran = _run(tmp_path, steps=[closing, _agent()])
+
+    assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
+    assert not (ran.work / "trials" / ran.outcome.trial.trial_id).exists()
 
 
 def test_a_file_put_where_a_directory_above_a_changed_path_stood_changes_no_outcome(
