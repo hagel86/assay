@@ -517,6 +517,33 @@ th[scope="row"] {
   white-space: normal;
 }
 
+/* the table of arms of a compare page carries more columns than a wide window holds with every
+   heading on one line too, and its headings wrap in a window of 30rem and more. Under that
+   the table scrolls sideways whatever its headings do, and a heading wrapped would take the
+   room of the rows under the heading that stays. The rule names that table by its eighth
+   column, which it has and a run's own table of pass rate per arm does not: that one is left
+   as it was, its headings on one line and the table scrolling sideways where it is wider than
+   its box */
+@media (min-width: 30rem) {
+  .pass-rate:has(th:nth-child(8)) th[scope="col"] {
+    white-space: normal;
+  }
+}
+
+/* a run's arms table carries fourteen columns in the width of a wide window, and the last,
+   an arm's cost, came shortest: one sentence in the narrowest column of all, a line to two
+   words. The cells of the arms tables, a plan's three-column one too, stand closer together,
+   and a run's keeps the room a figure of its cost needs to stand on one line */
+.arms th,
+.arms td {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+
+.arms tr > :nth-child(14) {
+  min-width: 11rem;
+}
+
 /* --- a run's progress ---------------------------------------------------------------------------- */
 
 /* the bar beside the words that name it; where the two do not fit beside each other, in a
@@ -733,13 +760,14 @@ section > h2:first-child {
 
 /* A chart is SVG the server draws in a viewBox of fixed proportions, so it scales with the
    page and never overflows it; it is drawn twice — wide, and narrow for a small window — and
-   the window's width says which is shown. It is never drawn wider than this, or its text
-   would grow past the page's own. Its colours are the chart tokens by class; no chart holds
+   the window's width says which is shown. It is never drawn wider than this: its text grows
+   with it, and at 40rem the chart's 13 units are 20 pixels, a section's heading. Its colours
+   are the chart tokens by class; no chart holds
    a style of its own, as the policy allows none. */
 .chart {
   display: block;
   width: 100%;
-  max-width: 36rem;
+  max-width: 40rem;
   height: auto;
   margin: 0.5rem 0;
 }
@@ -975,6 +1003,14 @@ section > h2:first-child {
 
   .table-wrap {
     max-height: 60vh;
+  }
+
+  /* a run's arms table scrolls sideways in a window this narrow whatever its columns take:
+     its tokens and cost columns have the room their figures need, that no row stand taller
+     than the box under its heading */
+  .arms tr > :nth-child(12),
+  .arms tr > :nth-child(14) {
+    min-width: 14rem;
   }
 
   #actions > form {
