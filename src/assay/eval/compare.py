@@ -111,6 +111,9 @@ class Comparison:
     unfinished_a: int
     unfinished_b: int
     incomplete: bool
+    # STUB: whether an arm's run was set aside, read from nowhere.
+    superseded_a: bool = False
+    superseded_b: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +149,7 @@ def compare(
     *arms: ArmRef | str,
     catalog: FileCatalog | None = None,
     config: EvalConfig | None = None,
+    include_superseded: bool = False,
 ) -> ComparisonSet:
     """Compare every pair of ``arms`` (two or more) on the tasks valid in both.
 
@@ -155,12 +159,15 @@ def compare(
     being as one that recorded ``none`` where no trial of it ran a command — is
     ``unmatched`` and gets none.
 
+    STUB: the wish to take an arm of a set-aside run is taken, and read nowhere.
+
     The resample counts come from the config the first arm's run stored, and after that
     from ``config``, as the report reads them. The random seed is that run's.
 
     An arm that is no run's, that a run does not have, or that is written some other way
     than ``RUN:ARM``, is refused with what it is and what there is to choose from.
     """
+    _ = include_superseded
     try:
         refs = tuple(a if isinstance(a, ArmRef) else ArmRef.parse(a) for a in arms)
     except ValueError as error:

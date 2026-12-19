@@ -32,6 +32,11 @@ class EvalStoreError(Exception):
     """Raised on invalid eval-store state or arguments."""
 
 
+def superseded_line(by: str | None, at: datetime, reason: str) -> str:
+    """STUB: no line is said of any mark."""
+    raise NotImplementedError
+
+
 @dataclass(frozen=True)
 class EvalRun:
     run_id: str
@@ -54,6 +59,25 @@ class EvalRun:
     # The setup the run's trials ran, by hash, or "none" where no task of the run was from a
     # source the config named a setup command for. None for a run recorded before it was kept.
     setup_hash: str | None = None
+    # When the run was set aside, which run replaces it and why it was: None, all three, for
+    # a run recorded before the columns existed, and nothing is invented for it.
+    # STUB: read from nowhere.
+    superseded_at: datetime | None = None
+    superseded_by: str | None = None
+    supersede_reason: str | None = None
+
+    @property
+    def superseded(self) -> bool:
+        """Whether the run was set aside: it stays in the catalog and keeps what it measured,
+        but it is not to be read as a result whatever its trials say."""
+        return self.superseded_at is not None
+
+    @property
+    def supersede_line(self) -> str:
+        """The mark as every way of saying it says it: "superseded by <run> on <date, UTC>:
+        <reason>", without a run where none is named."""
+        assert self.superseded_at is not None and self.supersede_reason is not None
+        return superseded_line(self.superseded_by, self.superseded_at, self.supersede_reason)
 
 
 @dataclass(frozen=True)
@@ -299,9 +323,13 @@ class EvalStore:
             ).fetchone()
             return _row_to_run(row) if row is not None else None
 
-    def list_runs(self) -> tuple[EvalRun, ...]:
+    def list_runs(self, include_superseded: bool = True) -> tuple[EvalRun, ...]:
         """Every run of the catalog, the newest first; of two made at one tick, the one made
-        after the other comes first."""
+        after the other comes first.
+
+        STUB: the wish to leave the set-aside runs out is taken, and read nowhere.
+        """
+        _ = include_superseded
         with self._catalog.transaction() as conn:
             rows = conn.execute(
                 "SELECT run_id, created_at, finished_at, status, config_hash, config_blob, "
@@ -327,6 +355,12 @@ class EvalStore:
                 "UPDATE eval_runs SET status = ?, finished_at = ? WHERE run_id = ?",
                 (status, fin, run_id),
             )
+
+    def supersede(
+        self, run_id: str, *, reason: str, by: str | None = None, at: datetime | None = None
+    ) -> EvalRun:
+        """STUB: no mark is written."""
+        raise NotImplementedError
 
     def add_arm(self, arm: EvalArm) -> None:
         """Record an arm of a run. An arm's identity is its id within the run, so a second

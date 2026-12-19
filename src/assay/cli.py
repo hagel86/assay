@@ -438,6 +438,11 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     eval_compare.add_argument("--a", action="append", default=[], metavar="RUN:ARM")
     eval_compare.add_argument("--b", action="append", default=[], metavar="RUN:ARM")
+    eval_compare.add_argument(
+        "--include-superseded",
+        action="store_true",
+        help="also take arms of runs marked superseded, which are left out by default",
+    )
     eval_compare.add_argument("--json", dest="as_json", action="store_true")
 
     eval_replay = eval_commands.add_parser(
@@ -449,6 +454,21 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     eval_replay.add_argument("--epoch", type=int, default=0, metavar="N")
     eval_replay.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
     eval_replay.add_argument("--json", dest="as_json", action="store_true")
+
+    eval_supersede = eval_commands.add_parser(
+        "supersede", help="set a run aside as replaced or broken, saying why"
+    )
+    eval_supersede.add_argument("run_id", metavar="RUN_ID")
+    eval_supersede.add_argument(
+        "--config", required=True, metavar="FILE", help="assay-eval.yaml path"
+    )
+    eval_supersede.add_argument(
+        "--reason", required=True, metavar="TEXT", help="why the run is set aside"
+    )
+    eval_supersede.add_argument(
+        "--by", default=None, metavar="RUN_ID", help="the run that replaces it"
+    )
+    eval_supersede.add_argument("--json", dest="as_json", action="store_true")
     return parser, collect
 
 
@@ -718,6 +738,14 @@ def main(argv: list[str] | None = None) -> int:
                     args.task_id,
                     args.arm,
                     epoch=args.epoch,
+                    as_json=args.as_json,
+                )
+            if args.eval_command == "supersede":
+                return eval_run.run_supersede(
+                    eval_config,
+                    args.run_id,
+                    reason=args.reason,
+                    by=args.by,
                     as_json=args.as_json,
                 )
             return eval_run.run_cli_eval(

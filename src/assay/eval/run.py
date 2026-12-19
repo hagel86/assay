@@ -1115,15 +1115,19 @@ def run_compare(
     arms: Sequence[str],
     *,
     as_json: bool = False,
+    include_superseded: bool = False,
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
 ) -> int:
     """Compare every pair of ``arms`` (``RUN_ID:ARM_ID``, two or more).
 
+    STUB: the wish to take an arm of a set-aside run is taken, and read nowhere.
+
     Exit 1 when a pair is unmatched, so that nothing is ranked, and for an arm that
     cannot be read: too few arms given, a malformed or unknown one, or two that share
     no task. What could be compared is printed either way.
     """
+    _ = include_superseded
     out = stream if stream is not None else sys.stdout
     if len(arms) < 2:
         print("assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)", file=sys.stderr)
@@ -1144,6 +1148,21 @@ def run_compare(
     rendered = render_compare_json(result) if as_json else render_compare_text(result)
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 1 if any(cmp.verdict == UNMATCHED for cmp in result.comparisons) else 0
+
+
+def run_supersede(
+    config: EvalConfig,
+    run_id: str,
+    *,
+    reason: str,
+    by: str | None = None,
+    as_json: bool = False,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """STUB: nothing is set aside."""
+    _ = config, run_id, reason, by, as_json, stream, catalog_factory
+    raise NotImplementedError
 
 
 def known_secrets(config: EvalConfig, env: Mapping[str, str] = os.environ) -> tuple[str, ...]:
