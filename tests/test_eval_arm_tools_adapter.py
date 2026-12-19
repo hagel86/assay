@@ -275,6 +275,20 @@ def test_an_adapter_that_says_nothing_of_tools_says_it_cannot_give_servers_and_h
     assert ClaudeCodeAdapter(_spec()).refused_tools(named) is None
 
 
+def test_the_default_gives_nothing_and_refuses_named_tools_naming_the_harness() -> None:
+    # An adapter that does not say how it gives tools has the interface's own: nothing is
+    # given where the arm names nothing, and an arm that names anything is refused in the
+    # harness's name, by the adapter's own answer.
+    bare = _Bare(HarnessSpec(name="bare", adapter="bare"))
+
+    assert bare.given_tools(ToolsSpec(), lambda text: text, "/assay/in") == ((), {})
+
+    with pytest.raises(ConfigError) as refused:
+        bare.given_tools(ToolsSpec(hooks=(_HOOK,)), lambda text: text, "/assay/in")
+
+    assert refused.value.problems == ("harnesses.bare: " + _REFUSED.format(kind="bare"),)
+
+
 def test_an_adapter_says_whether_it_gives_a_command_extra_arguments() -> None:
     # The generic adapter gives them, and each built on it. An adapter of another kind gives
     # none unless it says so: a run refuses an arm that names them on such a one before any
