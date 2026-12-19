@@ -33,7 +33,7 @@ from assay.catalog.records import (
 )
 from assay.catalog.store import FileCatalog
 from assay.eval import run as eval_run
-from assay.eval.baseline import read_results, record_baseline
+from assay.eval.baseline import BaselineError, read_results, record_baseline
 from assay.eval.config import parse_eval_config
 from assay.eval.store import EvalStore
 from assay.eval.tasks import Selection, select_tasks, task_set_hash
@@ -327,6 +327,44 @@ def test_the_fingerprint_is_stable_and_equal_from_a_fresh_subprocess(tmp_path: P
     assert arm.fingerprint == said.stdout.strip()
 
 
+def _record(tmp_path: Path, *, label: str, by: str | None = BY) -> str:
+    """A baseline recorded over one task with ``label`` and ``by``, its run's id."""
+    cat_dir = _seed(tmp_path)
+    entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        return record_baseline(
+            EvalStore(cat), cat, _cfg(cat_dir), _selection(cat_dir), entries, label=label, by=by
+        )
+
+
+def test_a_label_of_more_than_500_characters_refuses_the_record(tmp_path: Path) -> None:
+    with pytest.raises(BaselineError, match="500"):
+        _record(tmp_path, label="x" * 501)
+
+
+def test_a_label_that_is_no_one_line_of_text_refuses_the_record(tmp_path: Path) -> None:
+    for mark in ("\t", "\n", "\x08", "\x85", "\u2028", "\u2029"):
+        with pytest.raises(BaselineError, match="one line"):
+            _record(tmp_path, label=f"a {mark} b")
+
+
+def test_a_label_that_cannot_be_stored_as_text_refuses_the_record(tmp_path: Path) -> None:
+    with pytest.raises(BaselineError, match="cannot be stored"):
+        _record(tmp_path, label="label \ud800")
+
+
+def test_a_recorder_that_cannot_be_stored_as_text_refuses_the_record(tmp_path: Path) -> None:
+    with pytest.raises(BaselineError, match="cannot be stored"):
+        _record(tmp_path, label=LABEL, by="\ud800")
+
+
+def test_a_label_is_recorded_stripped_of_its_padding(tmp_path: Path) -> None:
+    run_id = _record(tmp_path, label=f"  {LABEL}  ")
+    run = _open(tmp_path / "cat").get_run(run_id)
+    assert run is not None
+    assert json.loads(run.baseline_json or "{}")["label"] == LABEL
+
+
 # --- the file ------------------------------------------------------------------------------------
 
 
@@ -344,6 +382,30 @@ def test_the_file_of_the_right_shape_reads_as_entries(tmp_path: Path) -> None:
         (T_A, True, 3120.0),
         (T_B, False, None),
     ]
+
+
+def test_a_file_nested_too_deeply_is_refused_as_a_baseline_error(tmp_path: Path) -> None:
+    path = tmp_path / "results.json"
+    path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    with pytest.raises(BaselineError):
+        read_results(path)
+
+
+def test_an_active_seconds_beyond_any_float_is_refused_as_a_baseline_error(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "results.json"
+    document = {"results": [{"task_id": T_A, "passed": True, "active_seconds": 10**400}]}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(BaselineError):
+        read_results(path)
+
+
+def test_a_file_that_is_no_utf_8_text_is_refused_as_a_baseline_error(tmp_path: Path) -> None:
+    path = tmp_path / "results.json"
+    path.write_bytes(b'{"results": [{"task_id": "t", \xff]}')
+    with pytest.raises(BaselineError):
+        read_results(path)
 
 
 # --- the command ---------------------------------------------------------------------------------
@@ -487,6 +549,33 @@ def test_an_entry_for_a_task_the_selection_lacks_is_refused_naming_it(
 
     assert code == 1
     assert "github:acme/other:999" in capsys.readouterr().err
+    assert _open(cat_dir).list_runs() == ()
+
+
+def test_a_command_label_that_cannot_be_stored_is_refused_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed(tmp_path)
+    results = _write(tmp_path, [{"task_id": T_A, "passed": True}])
+
+    code = cli.main(
+        [
+            "eval",
+            "baseline",
+            "record",
+            "--config",
+            str(tmp_path / "assay-eval.yaml"),
+            "--file",
+            str(results),
+            "--label",
+            "label \ud800",
+        ]
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and err.startswith("assay: "), err
+    assert "cannot be stored as text" in err
     assert _open(cat_dir).list_runs() == ()
 
 

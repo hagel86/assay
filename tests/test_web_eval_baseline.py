@@ -6,6 +6,7 @@ baseline's own page."""
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
@@ -334,6 +335,27 @@ def test_the_picker_offers_the_newest_matching_baseline(
     options = baseline_site.get("/eval/compare").text
 
     assert f"{baseline}:human" in options
+
+
+def test_a_baseline_of_another_setup_is_offered_as_the_law_pairs_it(
+    baseline_site: Site, tmp_path: Path
+) -> None:
+    from test_web_eval_pages import _compare_path
+
+    baseline = _baseline_id(tmp_path)
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET setup_hash = ? WHERE run_id = ?",
+                ("sha256:" + "e" * 64, baseline),
+            )
+
+    page = baseline_site.get(_compare_path(f"{AGENT}:arm-a")).text
+
+    # The human is matched on the task set alone, so another setup holds it not.
+    found = re.search(rf'<option value="{baseline}:human"([^>]*)>', page)
+    assert found is not None, page
+    assert "disabled" not in found[1]
 
 
 def test_the_trends_leave_baselines_out_and_say_so(baseline_site: Site, tmp_path: Path) -> None:

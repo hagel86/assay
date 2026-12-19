@@ -314,6 +314,102 @@ def test_the_default_baseline_is_the_newest_of_the_same_task_set(tmp_path: Path)
     _ = baseline
 
 
+def test_a_set_aside_baseline_stands_down_and_an_older_one_is_read(
+    tmp_path: Path,
+) -> None:
+    cat_dir, first = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        from io import StringIO
+
+        from assay.eval.baseline import record_baseline
+        from assay.eval.run import run_compare
+        from assay.eval.tasks import select_tasks
+
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        entries = read_results_text(
+            json.dumps({"results": [{"task_id": "github:acme/repo:301", "passed": False}]})
+        )
+        second = record_baseline(
+            store, cat, config, select_tasks(cat, config), entries, label="again"
+        )
+        store.supersede(second, reason="recorded twice", by="quinn")
+        report = build_report(store, "agent-run", catalog=cat, config=config)
+    carried = json.loads(render_json(report))
+    assert carried["scorecard"]["baseline"] == first
+    # The comparison reads the same way: the standing baseline, not the set-aside one.
+    held = StringIO()
+    assert run_compare(config, ["agent-run:opus"], stream=held) == 0
+
+
+def test_a_baseline_run_names_no_other_run_as_its_baseline(tmp_path: Path) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        from assay.eval.baseline import record_baseline
+        from assay.eval.tasks import select_tasks
+
+        entries = read_results_text(
+            json.dumps({"results": [{"task_id": "github:acme/repo:301", "passed": False}]})
+        )
+        record_baseline(
+            EvalStore(cat),
+            cat,
+            _cfg(tmp_path),
+            select_tasks(cat, _cfg(tmp_path)),
+            entries,
+            label="another person",
+        )
+        report = build_report(EvalStore(cat), baseline, catalog=cat, config=_cfg(tmp_path))
+    carried = json.loads(render_json(report))
+    # A baseline's own scorecard compares nothing, so it names no run as its baseline.
+    assert carried["scorecard"]["baseline"] is None
+    assert all(one["paired"] == [] for one in carried["scorecard"]["suites"])
+
+
+def test_the_call_of_fractional_scores_is_the_test_compare_runs(tmp_path: Path) -> None:
+    cat_dir, _ = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        from assay.eval.baseline import record_baseline
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        tasks = select_tasks(cat, config).tasks
+        held = [one.task_id for one in tasks][:4]
+        store.create_run(
+            run_id="frac-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("frac-run", "arm-f", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials("frac-run", [("arm-f", name, 0) for name in held])
+        planned += store.plan_trials("frac-run", [("arm-f", name, 1) for name in held])
+        planned += store.plan_trials("frac-run", [("arm-f", name, 2) for name in held])
+        # The arm passes the first of its three epochs on every task: every score a third.
+        for number, trial in enumerate(planned):
+            store.finish_trial(
+                trial.trial_id, Outcome.PASSED if number % 3 == 0 else Outcome.FAILED_TESTS
+            )
+        store.set_run_status("frac-run", "finished")
+        entries = read_results_text(
+            json.dumps({"results": [{"task_id": name, "passed": False} for name in held]})
+        )
+        record_baseline(store, cat, config, select_tasks(cat, config), entries, label="the person")
+        report = build_report(store, "frac-run", catalog=cat, config=config)
+    carried = json.loads(render_json(report))
+    paired = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["paired"]}
+    # d is -1/3 on every common task: compare's sign-flip test says p = 1/8, so the gap
+    # is not a better of the fabricated p = 0 but a tie, as `assay eval compare` calls it.
+    assert paired["arm-f"]["delta"] == pytest.approx(-1.0 / 3.0)
+    assert paired["arm-f"]["call"] == "tie"
+
+
 def test_a_run_that_is_a_baseline_prints_its_own_column_and_no_comparison(
     tmp_path: Path,
 ) -> None:

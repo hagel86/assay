@@ -1,17 +1,22 @@
-"""The two laws the human baseline adds: two runs are pairable when both are agents and
-hash alike, or when one of them is the human and the task sets are equal; and the time
-ratio is positive where both times stand, and NA where either does not."""
+"""The laws the human baseline adds: two runs are pairable when both are agents and
+hash alike, or when one of them is the human and the task sets are equal; the time
+ratio is positive where both times stand, and NA where either does not; and the reader
+of a person's results file ends in entries or a BaselineError, whatever the file holds."""
 
 from __future__ import annotations
 
-from dataclasses import replace
+import json
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from assay.eval.baseline import BaselineError, read_results
 from assay.eval.compare import pair_matched
 from assay.eval.report import time_ratio
+from assay.eval.setup import UNRECORDED_SETUP
 from assay.eval.store import EvalRun
 
 NOW = datetime(2026, 12, 19, 9, 0, tzinfo=UTC)
@@ -45,6 +50,7 @@ runs = st.sampled_from(
         _run(task_set=HASH_B),
         _run(prompt=HASH_B),
         _run(setup="sha256:c" + "c" * 55),
+        _run(setup=UNRECORDED_SETUP),
         _run(backend="human"),
         _run(backend="human", task_set=HASH_B),
     ]
@@ -55,13 +61,16 @@ runs = st.sampled_from(
 @given(runs, runs)
 def test_two_runs_are_pairable_only_as_the_law_says(a: EvalRun, b: EvalRun) -> None:
     """Matched on the task set if and only if both are agents with equal hashes, prompts and
-    setups, or one is the human and the task sets are equal."""
+    setups as a comparison reads the setups, or one is the human and the task sets are
+    equal."""
+    from assay.eval.setup import same_setup
+
     agents_alike = (
         a.sandbox_backend != "human"
         and b.sandbox_backend != "human"
         and a.task_set_hash == b.task_set_hash
         and a.prompt_hash == b.prompt_hash
-        and a.setup_hash == b.setup_hash
+        and same_setup(a.setup_hash, b.setup_hash)
     )
     human_and_same_tasks = (a.sandbox_backend == "human") != (
         b.sandbox_backend == "human"
@@ -88,4 +97,46 @@ def test_the_ratio_is_na_where_either_side_is_not_measured(
     if arm is not None and arm > 0 and human is not None and human > 0:
         return
     assert time_ratio(arm, human) == "NA"
-    _ = replace
+
+
+# --- the reader ----------------------------------------------------------------------------------
+
+READER_DOCS = st.recursive(
+    st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.floats(allow_nan=True, allow_infinity=True),
+        st.text(max_size=8),
+    ),
+    lambda one: st.one_of(
+        st.lists(one, max_size=4),
+        st.dictionaries(st.text(max_size=4), one, max_size=4),
+    ),
+    max_leaves=12,
+)
+READER_PAYLOADS = st.one_of(
+    st.binary(max_size=64),
+    READER_DOCS.map(lambda doc: json.dumps(doc).encode("utf-8")),
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(READER_PAYLOADS)
+@example(
+    payload=(
+        b'{"results": [{"task_id": "t", "passed": true, "active_seconds": ' + b"9" * 400 + b"}]}"
+    )
+)
+@example(payload=b'{"results": [\xff]}')
+@example(payload=b"[" * 100_000 + b"]" * 100_000)
+def test_the_results_reader_raises_nothing_but_a_baseline_error(payload: bytes) -> None:
+    """Whatever bytes a results file holds, reading it ends in entries or a BaselineError:
+    no crash of the interpreter's own and no half-typed error."""
+    with tempfile.TemporaryDirectory() as held:
+        path = Path(held) / "results.json"
+        path.write_bytes(payload)
+        try:
+            read_results(path)
+        except BaselineError:
+            pass

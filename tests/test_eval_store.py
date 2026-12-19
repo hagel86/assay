@@ -200,6 +200,10 @@ def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path
         "('t-infra', 'run-old', 'arm-a', 'task-1', 1, 'done', 'infra_error', NULL, 'boom', 0, 1), "
         "('t-pending', 'run-old', 'arm-a', 'task-1', 2, 'pending', NULL, NULL, NULL, NULL, NULL)"
     )
+    frozen.execute(
+        "INSERT INTO eval_artifacts (trial_id, kind, blob_ref, redacted, truncated) "
+        "VALUES ('t-pass', 'agent_stdout', 'blob-old-1', 1, 0)"
+    )
     frozen.commit()
     frozen.close()
 
@@ -215,6 +219,10 @@ def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path
 
         # The added column is live: a trial finished after the upgrade can carry a signal.
         store = EvalStore(cat)
+        # The artifact the run kept before the upgrade is read back whole.
+        assert [
+            (a.kind, a.blob_ref, a.redacted, a.truncated) for a in store.artifacts("t-pass")
+        ] == [("agent_stdout", "blob-old-1", True, False)]
         store.finish_trial("t-pending", Outcome.INFRA_ERROR, error_code="x", provider_signal="s")
         stored = next(r for r in store.trials("run-old") if r.trial_id == "t-pending")
         assert stored.provider_signal == "s"
