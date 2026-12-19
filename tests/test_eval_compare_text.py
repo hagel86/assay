@@ -190,12 +190,13 @@ def test_a_pair_unmatched_for_its_setup_alone_is_not_said_to_have_run_other_task
 def test_where_a_run_s_setup_command_is_not_recorded_the_two_are_not_said_to_differ(
     reason: str,
 ) -> None:
-    # Whether the two ran under one setup is not known where a run of them ran a command
-    # whose hash it did not record: said so, and not that they ran under different setups.
+    # The two are not said to have run under different setups where a run of them ran a
+    # command whose hash it did not record: whether they ran under one setup is not known,
+    # and the line says so.
     assert _lines(_pair(unmatched_reason=reason, verdict=UNMATCHED, better=None)) == [
         _HEAD,
         f"  verdict: unmatched ({reason})",
-        "  The two arms are not known to have run under the same setup, so they are not ranked.",
+        "  The two arms did not run under setups known to be the same, so they are not ranked.",
     ]
 
 

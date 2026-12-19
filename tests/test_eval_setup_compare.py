@@ -202,10 +202,10 @@ def test_a_run_that_ran_a_setup_command_and_recorded_no_hash_pairs_with_no_run(
 def test_runs_whose_setup_commands_nobody_recorded_are_not_said_to_differ_in_their_setups(
     tmp_path: Path,
 ) -> None:
-    # Whether two runs ran under one setup is not known where a run of them ran a command
-    # whose hash it did not record, and the command's line says so: of one such run against
-    # another, against a run that recorded a command and against one that recorded none. Two
-    # that recorded their setups are said to have run under different ones.
+    # The two are not said to have run under different setups where a run of them ran a
+    # command whose hash it did not record: of one such run against another, against a run
+    # that recorded a command and against one that recorded none. Two that recorded their
+    # setups are said to have run under different ones.
     with FileCatalog(tmp_path) as cat:
         store = EvalStore(cat)
         for run_id in ("ran", "also"):
@@ -223,7 +223,7 @@ def test_runs_whose_setup_commands_nobody_recorded_are_not_said_to_differ_in_the
             )
         ]
 
-    not_known = "  The two arms are not known to have run under the same setup, so they are not"
+    not_known = "  The two arms did not run under setups known to be the same, so they are not"
     assert lines == [
         [not_known + " ranked."],
         [not_known + " ranked."],

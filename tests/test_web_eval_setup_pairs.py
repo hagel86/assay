@@ -84,12 +84,14 @@ def tooled(paired: Site, tmp_path: Path) -> Site:
 
 def test_an_arm_of_a_run_under_another_setup_is_held_back_and_says_why(tooled: Site) -> None:
     # A run that recorded no setup and ran none: offered are the arms of runs that recorded
-    # none, and held are those of runs that recorded a command or ran one they did not record.
+    # none, held as of another setup are those of runs that recorded a command, and held
+    # saying so is that of a run which ran a command it did not record, for whether the two
+    # ran under one setup is not known.
     page = tooled.get(_compare_path(f"{PAIR}:{ARM_A}")).text
 
     assert _said(page, f"{TOOLED}:{ARM_A}") == "held another setup"
     assert _said(page, f"{ALIKE}:{ARM_A}") == "held another setup"
-    assert _said(page, f"{LOST}:{ARM_A}") == "held another setup"
+    assert _said(page, f"{LOST}:{ARM_A}") == "held a setup not recorded"
     assert _said(page, f"{BLIND}:{ARM_A}") == "offered the same tasks, prompt and setup"
 
 
@@ -113,10 +115,8 @@ def test_an_arm_of_a_run_whose_setup_command_is_not_recorded_is_held_back_saying
     # recorded: whether they ran under one setup is not known, and the picker says that.
     page = tooled.get(_compare_path(f"{LOST}:{ARM_A}")).text
 
-    assert _said(page, f"{TOOLED}:{ARM_A}") == "held a setup not recorded"
-    assert _said(page, f"{ALIKE}:{ARM_A}") == "held a setup not recorded"
-    assert _said(page, f"{BLIND}:{ARM_A}") == "held another setup"
-    assert _said(page, f"{PAIR}:{ARM_A}") == "held another setup"
+    for other in (TOOLED, ALIKE, BLIND, PAIR):
+        assert _said(page, f"{other}:{ARM_A}") == "held a setup not recorded"
 
 
 def test_an_arm_over_other_tasks_and_under_a_setup_nobody_recorded_names_both(
@@ -148,14 +148,14 @@ def test_a_pair_whose_setups_are_not_known_to_differ_is_not_said_to_have_run_und
     tooled: Site,
 ) -> None:
     # One ran a command nobody recorded: the pair is unmatched for its setup alone and is not
-    # charted together, and where the task diff would stand the page says that the two are
-    # not known to have run under one setup, and not that they ran under different setups.
+    # charted together, and where the task diff would stand the page says that the two did
+    # not run under setups known to be the same, and not that they ran under different ones.
     page = tooled.get(_compare_path(f"{LOST}:{ARM_A}", f"{TOOLED}:{ARM_A}")).text
 
     assert "<td>unmatched" in page and "Task diff" not in page
     assert (
-        '<p class="flag">These arms are not known to have run under the same setup, so they are'
-        " not charted together.</p>\n"
+        '<p class="flag">These arms did not run under setups known to be the same, so they'
+        " are not charted together.</p>\n"
     ) in page
     assert "ran under different setups" not in page
 
