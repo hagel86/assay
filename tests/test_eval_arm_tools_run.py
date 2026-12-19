@@ -12,7 +12,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 from test_eval_config import _minimal_doc
@@ -22,6 +22,13 @@ from test_eval_run_outcomes import _graded
 from assay.catalog import migrations
 from assay.catalog.store import FileCatalog
 from assay.eval.adapters import adapter_for
+from assay.eval.adapters.base import (
+    AgentProcessResult,
+    AgentReport,
+    HarnessAdapter,
+    Invocation,
+    TrialContext,
+)
 from assay.eval.config import parse_eval_config
 from assay.eval.report import build_report
 from assay.eval.report import render_json as report_json
@@ -29,7 +36,7 @@ from assay.eval.report import render_text as report_text
 from assay.eval.run import RunOutcome, run_eval
 from assay.eval.sandbox.base import ExecResult
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
-from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
+from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, ToolsSpec, canonical_json
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
 
@@ -84,10 +91,13 @@ def _sandbox(n: int, *, setup: bool = False) -> FakeBackend:
     return FakeBackend(script=steps)
 
 
-def _run(cfg: Any, trees: Any, sandbox: Any, *, adapters: Any = adapter_for) -> RunOutcome:
+def _run(
+    cfg: Any, trees: Any, sandbox: Any, *, adapters: Any = adapter_for, **what: Any
+) -> RunOutcome:
     return run_eval(
         cfg,
         adapter_factory=adapters,
+        **what,
         sandbox=sandbox,
         trees=trees,
         grader=_graded(16),
@@ -95,14 +105,16 @@ def _run(cfg: Any, trees: Any, sandbox: Any, *, adapters: Any = adapter_for) -> 
     )
 
 
-def _ran(tmp_path: Path, **arms: dict[str, Any] | None) -> tuple[Any, FakeBackend, str]:
+def _ran(
+    tmp_path: Path, *, adapters: Any = adapter_for, **arms: dict[str, Any] | None
+) -> tuple[Any, FakeBackend, str]:
     """A finished run of the arms named over the seeded catalog: its config, the sandbox and
     the run's id."""
     cfg, trees = _config(tmp_path, **arms)
     trials = _OF_AN_ARM * len(arms)
     sandbox = _sandbox(trials)
 
-    out = _run(cfg, trees, sandbox)
+    out = _run(cfg, trees, sandbox, adapters=adapters)
 
     assert (out.exit_code, out.status, out.completed_trials) == (0, "finished", trials)
     assert out.run_id is not None
@@ -232,6 +244,66 @@ def test_a_run_with_an_arm_its_adapter_cannot_give_its_tools_is_refused_before_a
     assert sandbox.calls == []
     with FileCatalog(plain.catalog_path()) as cat:
         assert EvalStore(cat).list_runs() == ()
+
+
+def test_an_arm_that_names_no_tools_is_passed_over_and_the_arms_after_it_are_asked(
+    tmp_path: Path,
+) -> None:
+    # The first arm names nothing; the one after it names a hook its adapter cannot give.
+    cfg, trees = _config(tmp_path, quiet=None, lost={"hooks": [_HOOK]})
+    cfg = replace(cfg, harnesses=(HarnessSpec(name="cc", adapter="cli", command=_CLAUDE),))
+
+    out = _run(cfg, trees, _sandbox(0))
+
+    assert (out.exit_code, out.message) == (
+        1,
+        "arm lost: the cli adapter has no way to give a harness MCP servers or hooks (harness cc)",
+    )
+
+
+def test_the_report_names_each_server_of_an_arm(tmp_path: Path) -> None:
+    cfg, _, run_id = _ran(
+        tmp_path,
+        memory={"mcp_servers": [_MEMORY, {"name": "docs", "url": "https://mcp.example.com"}]},
+    )
+
+    text, as_json = _report_of(cfg, run_id)
+
+    assert _tools_lines(text) == ["  tools: mcp_servers=memory,docs  hooks=0  args=0"]
+    assert as_json["arms"][0]["tools"] == {"mcp_servers": ["memory", "docs"], "hooks": 0, "args": 0}
+
+
+class _Noting(HarnessAdapter):
+    """An adapter that keeps the tools in each context it is asked to report on."""
+
+    kind: ClassVar[str] = "noting"
+
+    def __init__(self) -> None:
+        super().__init__(HarnessSpec(name="noting", adapter="noting"))
+        self.reported: list[ToolsSpec] = []
+
+    def refused_tools(self) -> str | None:
+        return None
+
+    def invocation(self, ctx: TrialContext) -> Invocation:
+        _ = ctx
+        return Invocation(argv=("/bin/agent",), env={}, stdin=None, files={})
+
+    def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
+        self.reported.append(ctx.tools)
+        return AgentReport(usage=None, events=(), crashed=False)
+
+
+def test_the_report_is_asked_of_the_context_with_the_arm_s_tools_as_the_invocation_is(
+    tmp_path: Path,
+) -> None:
+    adapter = _Noting()
+
+    _ran(tmp_path, adapters=lambda spec: adapter, bare=None, memory=_TOOLS)
+
+    # Once for each trial of each arm, and the arm's tools in every one.
+    assert len(adapter.reported) == 2 * _OF_AN_ARM
+    assert set(adapter.reported) == {ToolsSpec(), _arm("memory", _TOOLS).tools}
 
 
 def test_an_arm_that_names_arguments_alone_is_not_refused_for_them(tmp_path: Path) -> None:
