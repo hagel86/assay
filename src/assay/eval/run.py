@@ -385,7 +385,8 @@ def run_eval(
                 )
             if existing_run.superseded:
                 # A run that was set aside is not to be read, its results included: the resume
-                # ends here, before any trial, with the mark said in full.
+                # ends here, before any trial, with the mark said in full, on the backend the
+                # run itself ran on, as the refusals beside it answer.
                 return RunOutcome(
                     exit_code=1,
                     run_id=resume,
@@ -393,7 +394,7 @@ def run_eval(
                     planned_trials=0,
                     completed_trials=0,
                     arms=arm_ids,
-                    backend=config.sandbox.backend,
+                    backend=existing_run.sandbox_backend,
                     message=f"cannot resume a superseded run: {existing_run.supersede_line}",
                 )
             existing_trials = store.trials(resume)
@@ -983,11 +984,12 @@ def run_status(
     mark: dict[str, str | None] | None = None
     if st.run.superseded:
         at = st.run.superseded_at
-        assert at is not None
+        reason = st.run.supersede_reason
+        assert at is not None and reason is not None
         mark = {
             "by": st.run.superseded_by,
             "at": at.isoformat(),
-            "reason": st.run.supersede_reason or "",
+            "reason": reason,
         }
     if as_json:
         payload = {

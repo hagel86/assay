@@ -12,6 +12,7 @@ from typing import Any
 
 from assay._validation import require_aware
 from assay.catalog.store import FileCatalog
+from assay.config.redact import shown
 from assay.eval.sandbox.base import EgressDenial, EgressDenials
 from assay.types import Outcome
 
@@ -397,16 +398,21 @@ class EvalStore:
         """Set a run aside, in one transaction: when it was marked, which run replaces it and
         why it was.
 
-        The reason survives a strip or the store refuses, nothing written. A run that is still
-        running is refused, its trials still being to be read; a run named as its own
-        replacement and an unknown replacement are refused. Marking a run that is already
-        superseded replaces the mark, so a wrong replacement can be corrected; the run's status
-        and its finished_at are not touched.
+        The reason survives a strip and holds no control character — one line, said wherever
+        the run is read — or the store refuses, nothing written. A run that is still running
+        is refused, its trials still being to be read; a run named as its own replacement and
+        an unknown replacement are refused. Marking a run that is already superseded replaces
+        the mark, so a wrong replacement can be corrected; the run's status and its
+        finished_at are not touched.
         """
-        stripped = reason.strip() if isinstance(reason, str) else ""
-        if stripped == "":
+        if not isinstance(reason, str) or reason.strip() == "":
             raise EvalStoreError(
                 f"cannot supersede {run_id}: say why, in a reason that survives a strip"
+            )
+        stripped = reason.strip()
+        if any(ord(one) < 32 or ord(one) == 127 for one in stripped):
+            raise EvalStoreError(
+                f"cannot supersede {run_id}: say why, in a reason that is one line"
             )
         if at is not None:
             require_aware(at, "at")
@@ -420,7 +426,7 @@ class EvalStore:
             if by is not None and (
                 conn.execute("SELECT 1 FROM eval_runs WHERE run_id = ?", (by,)).fetchone() is None
             ):
-                raise EvalStoreError(f"unknown superseding run: {by!r}")
+                raise EvalStoreError(f"unknown superseding run: {shown(by)}")
             conn.execute(
                 "UPDATE eval_runs SET superseded_at = ?, superseded_by = ?, supersede_reason = ?"
                 " WHERE run_id = ?",

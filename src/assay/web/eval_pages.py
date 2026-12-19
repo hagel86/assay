@@ -1949,7 +1949,7 @@ def _trends_of(
     facet: str,
     held: str,
     unreliable: bool,
-    superseded: bool = False,
+    superseded: bool,
     baselines: bool = False,
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on

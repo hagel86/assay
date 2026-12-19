@@ -565,8 +565,9 @@ def build_report(
     mark = None
     if run.superseded:
         at = run.superseded_at
-        assert at is not None
-        mark = SupersededRun(by=run.superseded_by, at=at, reason=run.supersede_reason or "")
+        reason = run.supersede_reason
+        assert at is not None and reason is not None
+        mark = SupersededRun(by=run.superseded_by, at=at, reason=reason)
     all_trials = store.trials(run_id)
     if not any(t.status == "done" for t in all_trials):
         raise EmptyReportError(f"run {run_id!r} has no results (0 finished trials)")

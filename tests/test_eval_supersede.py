@@ -27,6 +27,7 @@ from assay.eval.config import parse_eval_config
 from assay.eval.report import build_report
 from assay.eval.report import render_json as render_report_json
 from assay.eval.report import render_text as render_report_text
+from assay.eval.run import RunOutcome
 from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
 from assay.testing.fake_sandbox import FakeBackend
@@ -48,6 +49,7 @@ def _seed(
     status: str = "finished",
     task_set: str = HASH,
     clock: FakeClock | None = None,
+    backend: str = "docker",
 ) -> Path:
     """A catalog holding one run per id, one arm each and, over task ``t0``, one trial that
     passed — so a report of the run has something to stand on."""
@@ -63,7 +65,7 @@ def _seed(
                 task_set_hash=task_set,
                 prompt_hash=HASH,
                 seed=11,
-                sandbox_backend="docker",
+                sandbox_backend=backend,
                 budget_json="{}",
                 assay_version="0.1.0",
             )
@@ -173,6 +175,8 @@ def test_a_v19_catalog_migrates_to_20_keeping_every_row_and_reading_none(tmp_pat
 def test_supersede_marks_a_finished_run_and_every_way_of_reading_it_agrees(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, "run-1", "run-2")
     store = _open(cat_dir)
+    before = store.get_run("run-1")
+    assert before is not None and before.finished_at is not None
     marked = store.supersede("run-1", reason=f"  {WHY}  ", by="run-2", at=AT)
 
     assert marked.superseded is True
@@ -181,7 +185,7 @@ def test_supersede_marks_a_finished_run_and_every_way_of_reading_it_agrees(tmp_p
     # The reason is stored stripped.
     assert marked.supersede_reason == WHY
     # The mark does not say the run anything it was not: it finished, and finished when it did.
-    assert (marked.status, marked.finished_at) == ("finished", marked.finished_at)
+    assert (marked.status, marked.finished_at) == ("finished", before.finished_at)
     assert store.get_run("run-1") == marked
 
     # Every run is listed by default, the marked one included.
@@ -248,6 +252,82 @@ def test_a_running_run_is_refused(tmp_path: Path) -> None:
     assert store.get_run("run-1") == before
 
 
+def test_a_supersede_at_a_naive_instant_is_refused_naming_at(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(Exception, match="at must be"):
+        store.supersede("run-1", reason=WHY, at=datetime(2026, 12, 18, 12, 0))
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_reason_of_none_is_refused_with_nothing_written(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+    before = store.get_run("run-1")
+
+    with pytest.raises(EvalStoreError, match="say why"):
+        store.supersede("run-1", reason=None)  # type: ignore[arg-type]
+
+    assert store.get_run("run-1") == before
+
+
+def test_a_reason_holding_a_newline_is_refused_with_nothing_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    before = _open(cat_dir).get_run("run-1")
+
+    code = eval_run.run_supersede(
+        _cfg(cat_dir),
+        "run-1",
+        reason="first line\nsecond line",
+        by="run-2",
+        stream=StringIO(),
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1, err
+    assert "one line" in err
+    assert _open(cat_dir).get_run("run-1") == before
+
+
+def test_a_reason_holding_a_tab_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="one line"):
+        store.supersede("run-1", reason="first\tsecond")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_reason_holding_the_delete_character_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="one line"):
+        store.supersede("run-1", reason="first\x7fsecond")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_by_pasted_credential_is_not_echoed(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError) as excinfo:
+        store.supersede("run-1", reason=WHY, by="ghp_" + "0123456789abcdef" * 2)
+
+    assert "str" in str(excinfo.value)
+    assert "ghp_" not in str(excinfo.value)
+
+
 def test_a_second_supersede_replaces_the_mark_and_moves_nothing_else(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, "run-1", "run-2")
     store = _open(cat_dir)
@@ -306,6 +386,14 @@ def test_the_command_prints_json_with_the_mark_exactly(tmp_path: Path) -> None:
     )
 
     assert code == 0
+    assert out.getvalue() == (
+        "{\n"
+        '  "run_id": "run-1",\n'
+        '  "superseded_at": "2026-12-18T12:00:00+00:00",\n'
+        '  "superseded_by": "run-2",\n'
+        '  "supersede_reason": "replaced by the rerun"\n'
+        "}\n"
+    )
     said = json.loads(out.getvalue())
     assert said == {
         "run_id": "run-1",
@@ -482,6 +570,43 @@ def test_compare_refuses_an_arm_of_a_run_superseded_without_a_replacement(
     assert "superseded by run" not in str(excinfo.value)
 
 
+def test_an_unmatched_pair_carries_zero_counts_and_the_marks(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        store.supersede("run-1", reason=WHY, by="run-2", at=AT)
+        with pytest.raises(EvalStoreError):
+            compare(store, "run-1:arm-a", "run-2:arm-a", catalog=cat, config=_cfg(cat_dir))
+        store.create_run(
+            run_id="run-3",
+            config_hash=HASH,
+            config_blob=HASH,
+            task_set_hash="sha256:" + "b" * 64,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("run-3", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        (trial,) = store.plan_trials("run-3", [("arm-a", "t0", 0)])
+        store.finish_trial(trial.trial_id, Outcome.PASSED)
+        result = compare(
+            store,
+            "run-1:arm-a",
+            "run-3:arm-a",
+            catalog=cat,
+            config=_cfg(cat_dir),
+            include_superseded=True,
+        )
+
+    (pair,) = result.comparisons
+    assert pair.verdict == "unmatched"
+    assert pair.unmatched_reason is not None
+    assert (pair.a_pass_b_fail, pair.b_pass_a_fail, pair.both_pass, pair.both_fail) == (0, 0, 0, 0)
+    assert (pair.superseded_a, pair.superseded_b) == (True, False)
+
+
 def test_compare_takes_a_superseded_arm_when_asked_and_the_json_says_so_per_arm(
     tmp_path: Path,
 ) -> None:
@@ -499,7 +624,7 @@ def test_compare_takes_a_superseded_arm_when_asked_and_the_json_says_so_per_arm(
         )
 
     (pair,) = result.comparisons
-    assert pair.verdict == "tie"
+    assert pair.unmatched_reason is None
     assert (pair.superseded_a, pair.superseded_b) == (True, False)
     carried = json.loads(render_json(result))["comparisons"][0]
     assert carried["superseded_a"] is True and carried["superseded_b"] is False
@@ -544,6 +669,19 @@ def test_the_report_of_a_run_nobody_set_aside_says_none(tmp_path: Path) -> None:
 
     assert "SUPERSEDED" not in render_report_text(report)
     assert json.loads(render_report_json(report)).get("superseded") is None
+
+
+def test_trends_default_leaves_a_marked_run_out(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        store.supersede("run-1", reason=WHY, by="run-2", at=AT)
+        from assay.eval.metrics import trends
+
+        found = trends(store, cat, _cfg(cat_dir), (HASH, HASH), "model", "fake")
+
+    named = [moment.run.run_id for one in found.series for moment in one.moments]
+    assert "run-1" not in named and "run-2" in named
 
 
 def test_status_says_the_mark_in_text(tmp_path: Path) -> None:
@@ -601,11 +739,30 @@ def test_a_resume_of_a_superseded_run_is_refused_before_any_trial(tmp_path: Path
 
     out = eval_run.run_eval(_cfg(cat_dir), resume="run-1", **doubles)
 
-    assert out.exit_code == 1
-    assert out.run_id == "run-1"
-    assert out.message == f"cannot resume a superseded run: {SAID}"
+    assert out == RunOutcome(
+        exit_code=1,
+        run_id="run-1",
+        status="failed",
+        planned_trials=0,
+        completed_trials=0,
+        arms=tuple(a.id for a in _cfg(cat_dir).arms),
+        backend="docker",
+        message=f"cannot resume a superseded run: {SAID}",
+    )
     assert isinstance(doubles["sandbox"], FakeBackend)
     assert doubles["sandbox"].calls == []
+
+
+def test_the_refusal_of_a_resume_names_the_backend_the_run_ran_on(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1", "run-2", backend="openshell")
+    with FileCatalog(cat_dir) as cat:
+        EvalStore(cat).supersede("run-1", reason=WHY, by="run-2", at=AT)
+
+    out = eval_run.run_eval(_cfg(cat_dir), resume="run-1", **_nothing())
+
+    assert out.exit_code == 1
+    assert out.backend == "openshell", out
+    assert out.message == f"cannot resume a superseded run: {SAID}"
 
 
 def test_a_dry_run_of_a_resume_of_a_superseded_run_is_refused_too(tmp_path: Path) -> None:
