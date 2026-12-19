@@ -15,6 +15,7 @@ import json
 import math
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
@@ -78,6 +79,12 @@ class ClaudeCodeAdapter(CliAdapter):
         )
         crashed = failed_exit or (self.spec.usage != "none" and usage is None)
         return AgentReport(usage=usage, events=events, crashed=crashed)
+
+    def bundle_version(self, bundle: str) -> str | None:
+        """The version of Claude Code in ``bundle``: the ``version`` its ``package.json`` names,
+        as the npm package has it at its root. None where there is none, where it cannot be
+        read, or where it names none a page could show."""
+        return _version_in(bundle)
 
 
 def _written_format(argv: list[str]) -> str | None:
@@ -302,3 +309,26 @@ def _each(value: object) -> Iterator[dict[str, Any]]:
     """Each object of ``value`` when it is a list; nothing otherwise."""
     if isinstance(value, list):
         yield from (one for one in value if isinstance(one, dict))
+
+
+def _version_in(bundle: str) -> str | None:
+    """The ``version`` of the ``package.json`` in ``bundle``, cut of the space about it; None
+    where there is no such file, where it is no regular file — a pipe in its place has nothing
+    to read until something writes to it, and is not waited for —, where it is no JSON object,
+    or where its ``version`` is no text a page could show — not text, blank, or holding a
+    character that is none, as a lone surrogate is. A bundle is whatever was put there, under
+    whatever path: nothing of it raises, not the system's own error over a path it will not
+    name."""
+    try:
+        kept = Path(f"{bundle}/package.json")
+        if not kept.is_file():
+            return None
+        with kept.open("rb") as held:
+            read = json.loads(held.read())
+    except (OSError, ValueError, RecursionError):
+        return None
+    version = read.get("version") if isinstance(read, dict) else None
+    if not isinstance(version, str):
+        return None
+    version = version.strip()
+    return version if version and version.isprintable() else None

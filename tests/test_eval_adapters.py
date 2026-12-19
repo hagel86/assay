@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -208,3 +209,19 @@ def test_fake_adapter_scripts_invocations_records_calls_and_fails_on_unscripted(
     assert len(fake.calls) == 2
     with pytest.raises(AssertionError):
         fake.invocation(ctx)
+
+
+# --- a version off a bundle: the adapter's to read ------------------------------------------------
+
+
+def test_an_adapter_reads_no_version_off_a_bundle_unless_it_says_where_one_keeps_it(
+    tmp_path: Path,
+) -> None:
+    """The hook is the adapter's to fill. The default reads no version of any bundle, and the
+    generic ``cli`` adapter keeps it, whatever a bundle holds: it knows no harness and so no
+    place a version is kept."""
+    (tmp_path / "package.json").write_text('{"version": "2.1.3"}', encoding="utf-8")
+
+    assert FakeAdapter().bundle_version(str(tmp_path)) is None
+    assert CliAdapter(_cli_spec()).bundle_version(str(tmp_path)) is None
+    assert CliAdapter(_cli_spec()).bundle_version(str(tmp_path / "no-such-bundle")) is None

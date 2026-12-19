@@ -627,14 +627,30 @@ def _differences(before: Sequence[Moment], after: Moment) -> tuple[tuple[str, st
     reads — empty where how is only that it does — in a fixed order. Each thing is taken of
     the moment itself and of the last before it that has it: a run that finished no trial
     has no epochs, and one whose stored config cannot be read has no adapter, and neither
-    hides a change between the runs around it."""
+    hides a change between the runs around it. The harness version alone is taken of the
+    point right before: a version nobody recorded is not one two points can be alike in, so
+    it is named on each side of it and no line joins across it."""
     mine = _fields(after)
     said: list[tuple[str, str]] = []
     for kind, is_now in mine.items():
+        if kind == "harness version" and isinstance(is_now, str):
+            if before and (change := _version_change(before[-1].arm.harness_version, is_now)):
+                said.append(change)
+            continue
         was = _last_known(before, kind)
         if was is not None and is_now is not None and was != is_now:
             said.append((kind, "" if kind in _WORDLESS else f"{was} → {is_now}"))
     return tuple(said)
+
+
+def _version_change(was: str, now: str) -> tuple[str, str] | None:
+    """How the harness version changed from the point before to this one, as a difference is
+    named — or None where nothing is to be said, the two being one recorded version. A version
+    nobody recorded is unknown: from a recorded one, between two unknown ones, and into a
+    recorded one it is named, so that no line joins the two points."""
+    if was == now:
+        return None if was else ("harness version", UNKNOWN)
+    return ("harness version", f"{was or UNKNOWN} → {now or UNKNOWN}")
 
 
 def _fields(moment: Moment) -> dict[str, object]:
@@ -665,6 +681,8 @@ def _epochs_of(moment: Moment) -> int | None:
 
 
 FINISHED = "finished"  # a run's status once it has run its course
+UNKNOWN = "unknown"  # a harness version nobody recorded, as a difference or a note says it
+UNKNOWN_VERSION = "version unknown"  # the same, as a table's cell of the version says it
 _CUTS = frozenset(
     {"harness version", "adapter", "params", "budget", "epochs"}
 )  # the differences that cut a series: no line joins across them

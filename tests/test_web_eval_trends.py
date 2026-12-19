@@ -1546,3 +1546,98 @@ def test_without_an_eval_config_the_nav_holds_no_link_to_the_trends_page(
 
     assert "/eval/trends" not in body
     assert _nav_links(body) == [("/", ' aria-current="page"', "Review")]
+
+
+# --- a version nobody recorded ----------------------------------------------------------------
+
+
+UNKNOWN = "version unknown"
+UNVERSIONED: tuple[tuple[str, dict[str, Any]], ...] = (  # four runs of one series
+    ("known-1", {}),
+    ("unknown-1", {"harness_version": ""}),
+    ("unknown-2", {"harness_version": ""}),
+    ("known-2", {}),
+)
+
+
+def _unversioned(tmp_path: Path) -> None:
+    """Four finished runs of the trend cohort, one arm each: the first and the last on a
+    harness of version 1.0, and the two between on one whose version nobody recorded."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        for run_id, fields in UNVERSIONED:
+            _wave(clock, store, catalog, configs, run_id, {ARM_A: fields})
+
+
+def test_a_point_whose_version_nobody_recorded_is_joined_to_no_point_and_names_the_change(
+    site: Site, tmp_path: Path
+) -> None:
+    """A version nobody recorded is not a version two points can be alike in: a point whose
+    version is unknown is joined neither to the point before it nor to the one after. The row
+    of each point after the first names the change as it names any other, from a known version
+    to an unknown one, between two unknown ones, and from an unknown one to a known one."""
+    _unversioned(tmp_path)
+    with opened(tmp_path) as (store, catalog, configs):
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_HARNESS, "m1")
+
+    (series,) = found.series
+    assert [one.run.run_id for one in series.moments] == [run_id for run_id, _ in UNVERSIONED]
+    assert [(one.joined, one.differences) for one in series.moments] == [
+        (True, ()),
+        (False, ("harness version 1.0 → unknown",)),
+        (False, ("harness version unknown",)),
+        (False, ("harness version unknown → 1.0",)),
+    ]
+
+
+def test_two_points_on_one_recorded_version_are_joined_across_nothing_and_alike_as_before(
+    site: Site, tmp_path: Path
+) -> None:
+    """Where every point knows its version the series is joined and cut as it was: alike
+    versions are joined, and a change is named and cut."""
+    clock = FakeClock(FIRST)
+    with opened(tmp_path, clock) as (store, catalog, configs):
+        _wave(clock, store, catalog, configs, "one", {ARM_A: {}})
+        _wave(clock, store, catalog, configs, "two", {ARM_A: {}})
+        _wave(clock, store, catalog, configs, "three", {ARM_A: {"harness_version": "2.0"}})
+        _wave(clock, store, catalog, configs, "four", {ARM_A: {"harness_version": "2.0"}})
+        found = trends(store, catalog, configs[AT_HAND], (TREND, TREND), BY_HARNESS, "m1")
+
+    (series,) = found.series
+    assert [(one.joined, one.differences) for one in series.moments] == [
+        (True, ()),
+        (True, ()),
+        (False, ("harness version 1.0 → 2.0",)),
+        (True, ()),
+    ]
+
+
+def test_the_trends_table_says_a_version_nobody_recorded_is_unknown(
+    site: Site, tmp_path: Path
+) -> None:
+    """The table's column of harness versions says "version unknown" where none was recorded,
+    the chart notes the point so by harness, and the marks name what tells each point from the
+    one before it; no line is drawn across a point whose version is unknown, by model either."""
+    _unversioned(tmp_path)
+    for asked in (
+        f"{TIDES}?cohort={TREND}:{TREND}&facet=harness&fixed=m1",
+        f"{TIDES}?cohort={TREND}:{TREND}",
+    ):
+        page = site.get(asked)
+        wide, _ = svg_of(page.text)
+
+        assert page.status == 200
+        assert [(one[3], one[-1]) for one in _points(page.text)] == [
+            ("1.0", ""),
+            (UNKNOWN, "harness version 1.0 → unknown"),
+            (UNKNOWN, "harness version unknown"),
+            ("1.0", "harness version unknown → 1.0"),
+        ]
+        assert tagged(wide, "trend") == [], "no line joins a point whose version is unknown"
+    by_harness = site.get(f"{TIDES}?cohort={TREND}:{TREND}&facet=harness&fixed=m1").text
+    assert [text_of(one) for one in tagged(svg_of(by_harness)[0], "chart-note")] == [
+        "1.0",
+        "unknown",
+        "unknown",
+        "1.0",
+    ]

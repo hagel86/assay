@@ -568,7 +568,7 @@ assay.web.eval_pages.x__statement__mutmut_21@63c7315a: quote never escapes a let
 assay.web.eval_pages.x__trial_page__mutmut_68@90fcf828: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_204@eac966a5: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trial_page__mutmut_165@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
-assay.web.eval_pages.x__trend_row__mutmut_37@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
+assay.web.eval_pages.x__trend_row__mutmut_38@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__hash_short__mutmut_2@bbe06ed8: a hash is stored as its algorithm's name, one colon and its hex, so the first colon and the last are the same one
 
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
@@ -585,6 +585,13 @@ assay.eval.run.x_run_compare__mutmut_4@c4ed7044: out is the stream given, and wi
 # eval.types: two defaults written out
 assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
+# eval.run: what a run answers on each way out
+assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
+assay.eval.run.x_run_eval__mutmut_455@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.run.x_run_eval__mutmut_549@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_550@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_551@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_669@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)

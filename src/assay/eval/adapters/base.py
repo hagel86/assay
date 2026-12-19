@@ -74,6 +74,14 @@ class HarnessAdapter(ABC):
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
 
+    def bundle_version(self, bundle: str) -> str | None:
+        """The version of the harness in ``bundle``, the path of its bundle directory, where the
+        adapter knows where a bundle keeps it; None where it does not, as this default does.
+
+        The one read an adapter makes, and not of a trial: a run asks for it for each arm of a
+        harness whose config gives no version, when the run is planned."""
+        return None
+
 
 def check_adapter_contract(adapter: HarnessAdapter, ctx: TrialContext) -> None:
     """Assert determinism, credential hygiene, and resilient report parsing on an adapter."""

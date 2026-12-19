@@ -505,6 +505,36 @@ def run_eval(
             planned_total = len(existing_trials)
         else:
             run_id = str(uuid.uuid4())
+            # Each arm's record is made before the run's row is: an adapter that cannot read
+            # its bundle's version takes the run down here, with nothing half recorded.
+            records: list[EvalArm] = []
+            for arm in planned.arms:
+                harness = config.harness_by_name(arm.harness)
+                bundle = (
+                    Path(harness.bundle)
+                    if harness.bundle is not None and Path(harness.bundle).is_dir()
+                    else None
+                )
+                b_digest = bundle_digest(bundle) if bundle is not None else None
+                # The version is the config's and, where it gives none, what the harness's
+                # adapter reads off its bundle; "" where neither says. The fingerprint is over
+                # the config's harness, and none of this.
+                version = harness.version
+                if not version and bundle is not None:
+                    version = adapters[harness.name].bundle_version(str(bundle)) or ""
+                records.append(
+                    EvalArm(
+                        run_id=run_id,
+                        arm_id=arm.id,
+                        fingerprint=arm_fingerprint(config, arm, bundle_digest=b_digest),
+                        harness=harness.name,
+                        harness_version=version,
+                        bundle_digest=b_digest,
+                        credential=arm.credential,
+                        model=arm.model,
+                        params_json=json.dumps(dict(arm.params), sort_keys=True),
+                    )
+                )
             config_blob = cat.put_blob(canonical_json(config).encode("utf-8"))
             store.create_run(
                 run_id=run_id,
@@ -518,26 +548,8 @@ def run_eval(
                 budget_json=canonical_json(config.budget),
                 assay_version=__version__,
             )
-            for arm in planned.arms:
-                harness = config.harness_by_name(arm.harness)
-                b_digest = (
-                    bundle_digest(Path(harness.bundle))
-                    if harness.bundle is not None and Path(harness.bundle).is_dir()
-                    else None
-                )
-                store.add_arm(
-                    EvalArm(
-                        run_id=run_id,
-                        arm_id=arm.id,
-                        fingerprint=arm_fingerprint(config, arm, bundle_digest=b_digest),
-                        harness=harness.name,
-                        harness_version=harness.version,
-                        bundle_digest=b_digest,
-                        credential=arm.credential,
-                        model=arm.model,
-                        params_json=json.dumps(dict(arm.params), sort_keys=True),
-                    )
-                )
+            for record in records:
+                store.add_arm(record)
             store.plan_trials(
                 run_id, [(item.arm_id, item.task_id, item.epoch) for item in planned.items]
             )

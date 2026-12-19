@@ -283,12 +283,7 @@ class RunHandle:
 
 
 class HarnessAdapter(ABC):
-    """Pure adapter interface (eval harness MVP, EV5).
-
-    An adapter never touches Docker, the network, or files outside what it is handed.
-    Sandbox lifecycle, egress enforcement, credential brokering, diff extraction, and
-    grading belong to ``SandboxBackend``, ``patch.py``, and ``Grader``.
-    """
+    """Pure adapter: builds the command and parses process output without I/O."""
 
     kind: ClassVar[str]  # registry name, e.g. "cli"
 
@@ -301,6 +296,13 @@ class HarnessAdapter(ABC):
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport:
         """Parse process stdout/stderr into optional usage, replay events, and crash flag."""
+
+    def bundle_version(self, bundle: str) -> str | None:
+        """The version of the harness in ``bundle``, the path of its bundle directory, where
+        the adapter knows where a bundle keeps it; None where it does not.
+
+        The one read an adapter makes, and not of a trial: a run asks for it for each arm
+        whose config gives no version, when the run is planned."""
 ```
 
 The eval-harness adapter types (`TrialContext`, `Invocation`, `AgentProcessResult`, `Usage`, `ReplayEvent`, `AgentReport`) live in `src/assay/eval/adapters/base.py`:
@@ -355,9 +357,9 @@ class AgentReport:
     crashed: bool
 ```
 
-Every adapter passes the shared contract check (`check_adapter_contract`): `invocation` is deterministic, embeds no credential-looking value outside the backend-supplied placeholder, and does no I/O; `report` never raises on malformed output. Adding a CLI harness (such as Claude Code or Codex) is a config entry on the generic `cli` adapter (with a read-only harness bundle at `/opt/harness`), or a thin subclass overriding `report`.
+Every adapter passes the shared contract check (`check_adapter_contract`): `invocation` is deterministic, embeds no credential-looking value outside the backend-supplied placeholder, and does no I/O; `report` never raises on malformed output. The one read an adapter makes is `bundle_version`, off its harness's bundle, which a run asks for for each arm when it is planned and only where the config gives no version; the default reads none. Adding a CLI harness (such as Claude Code or Codex) is a config entry on the generic `cli` adapter (with a read-only harness bundle at `/opt/harness`), or a thin subclass overriding `report`.
 
-> **Dropped earlier interface (`prepare` / `run` / `collect` / `teardown`).** An earlier draft placed sandbox creation, process execution, diff collection, and teardown inside `HarnessAdapter` (using `PreparedRun` and `RunHandle`, which remain in `src/assay/types.py` for compatibility). That coupled every harness to container management and duplicated isolation logic across adapters. Splitting execution out into a six-operation `SandboxBackend` (Docker default, built first; OpenShell second) keeps adapters pure, trivial to test, and reusable across both backends. The eval harness also uses 0-based epochs (`epoch >= 0`) and the catalog's bare `sha256:<64 hex>` image digests directly rather than `TaskSpec.image`'s `name@sha256:...` form.
+> **Dropped earlier interface (`prepare` / `run` / `collect` / `teardown`).** An earlier draft placed sandbox creation, process execution, diff collection, and teardown inside `HarnessAdapter` (using `PreparedRun` and `RunHandle`, which remain in `src/assay/types.py` for compatibility). That coupled every harness to container management and duplicated isolation logic across adapters. Splitting execution out into a six-operation `SandboxBackend` (Docker default, built first; OpenShell second) keeps adapters free of container management, trivial to test, and reusable across both backends. The eval harness also uses 0-based epochs (`epoch >= 0`) and the catalog's bare `sha256:<64 hex>` image digests directly rather than `TaskSpec.image`'s `name@sha256:...` form.
 
 ### 3.2 Per-HUT notes
 
