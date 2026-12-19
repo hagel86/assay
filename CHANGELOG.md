@@ -141,7 +141,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
   "env": {...}}` or `{"url": ..., "headers": {...}}`, its texts rendered as the command's are —
   and the words are added to the command with the file's path in the place of `{mcp_config}`,
-  after the arm's arguments. An arm that names no server is given no file and no word, whatever
+  after the arm's arguments. The words are read by the `cli` adapter and those built on it; a
+  harness that names them for an adapter that writes no servers' file of its own is refused
+  before the run starts, naming the harness. An arm that names no server is given no file and
+  no word, whatever
   the words say. Hooks have no generic shape and are refused on a `cli` harness whatever it
   names, as are servers on a harness that names no words: the refusal says that `mcp_args` under
   the harness is how a harness declares it. The words take part in the arm's fingerprint the way

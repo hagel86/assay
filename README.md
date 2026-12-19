@@ -380,7 +380,9 @@ config file on its command, with `{mcp_config}` where the file's path goes:
 then given in one file among the trial's inputs, `assay-mcp.json`, in the shape most
 harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
 "env": {...}}` or `{"url": ..., "headers": {...}}` — and the words are added to the command
-with the file's path in the place of `{mcp_config}`. Hooks have no generic shape and are
+with the file's path in the place of `{mcp_config}`. The words are read by the `cli` adapter
+and those built on it; naming them for an adapter that writes no servers' file of its own is
+refused before the run starts, naming the harness. Hooks have no generic shape and are
 refused on a `cli` harness whatever it names, as are servers on a harness that names no
 `mcp_args`. A server's and a
 hook's texts are written before the sandbox is made, so they name neither `{credential}` nor
