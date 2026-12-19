@@ -406,6 +406,58 @@ def test_a_total_reached_stops_the_paging() -> None:
     assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
 
 
+def test_a_read_without_any_total_reads_its_two_pages() -> None:
+    # No page reports a total: nothing bounds the page count, and the walk still
+    # reads a second page and ends when a page holds nothing new.
+    page_body = {"maxResults": 100, "comments": served("comments_page1")["comments"][:1]}
+    backend = ScriptedBackend(
+        page(served("issue")),
+        page(served("dev_panel")),
+        page(page_body),
+        page(one_comment_page([])),
+    )
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == ["10001"]
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [
+        COMMENTS_PAGE_0,
+        f"{COMMENTS_URL}?orderBy=created&startAt=1&maxResults=100",
+    ]
+
+
+def test_a_repeating_page_without_a_total_ends_the_read() -> None:
+    # The same window, answered over and over, with no total to bound the count:
+    # the read ends at the page that holds nothing new, within three requests.
+    repeating = {
+        "startAt": 0,
+        "maxResults": 100,
+        "isLast": False,
+        "comments": [served("comments_page1")["comments"][0]],
+    }
+    backend = SamePageForever(repeating)
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=time.time,
+        sleep=lambda seconds: None,
+        rng=lambda: 0.5,
+    )
+    reader = JiraCloud(
+        REPO, client, host=HOST, username=USER, token=TOKEN, source_host="github.com"
+    )
+
+    resolved = reader.resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == ["10001"]
+    assert len([url for url in backend.calls if "comment" in url]) <= 3
+
+
 def test_a_comment_page_without_comments_ends_the_read() -> None:
     backend = ScriptedBackend(
         page(served("issue")), page(served("dev_panel")), page(one_comment_page([]))
@@ -721,10 +773,65 @@ class FreshPagesForever:
             "startAt": 0,
             "maxResults": 100,
             "total": 1000,
+            # far above what the backend will ever send: the pages bound is what stops it
             "isLast": False,
             "comments": [comment],
         }
         return Response(200, {}, json.dumps(filler).encode("utf-8"))
+
+
+def test_the_page_count_the_total_bounds_is_the_refusal_s_line() -> None:
+    # The most pages the total admits is its count over the page size, once over:
+    # a page number past that is the refusal, whatever the page carries.
+    class PageAfterPage:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def request(
+            self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+        ) -> Response:
+            nth = len(self.calls)
+            self.calls.append(url)
+            if nth == 0:
+                return page(served("issue"))
+            if nth == 1:
+                return page(served("dev_panel"))
+            comment = {
+                "id": str(7000 + nth),
+                "author": {"displayName": f"Worker {nth}"},
+                "created": "2026-11-02T09:00:00.000+0000",
+                "updated": "2026-11-02T09:00:00.000+0000",
+                "body": {"type": "doc", "version": 1, "content": []},
+            }
+            filler = {
+                "startAt": 0,
+                "maxResults": 100,
+                "total": 240,
+                "isLast": False,
+                "comments": [comment],
+            }
+            return Response(200, {}, json.dumps(filler).encode("utf-8"))
+
+    backend = PageAfterPage()
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=time.time,
+        sleep=lambda seconds: None,
+        rng=lambda: 0.5,
+    )
+    reader = JiraCloud(
+        REPO, client, host=HOST, username=USER, token=TOKEN, source_host="github.com"
+    )
+
+    with pytest.raises(JiraDataError, match=r"^/rest/api/3/issue/PAY-12/comment:"):
+        reader.resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    comment_calls = [url for url in backend.calls if "comment" in url]
+    assert len(comment_calls) == 4, comment_calls
 
 
 def test_pages_beyond_the_total_a_page_reports_are_the_typed_error() -> None:
@@ -762,10 +869,17 @@ def test_a_page_answering_another_window_is_read_and_the_walk_moves_on() -> None
         "total": 103,
         "comments": served("comments_page1")["comments"][:2],
     }
+    page_two = {
+        "startAt": 9,
+        "maxResults": 100,
+        "total": 103,
+        "comments": served("comments_page1")["comments"][:3],
+    }
     backend = ScriptedBackend(
         page(served("issue")),
         page(served("dev_panel")),
         page(page_body),
+        page(page_two),
         page(one_comment_page([])),
     )
 
@@ -775,6 +889,7 @@ def test_a_page_answering_another_window_is_read_and_the_walk_moves_on() -> None
     assert [call[1] for call in backend.calls if "comment" in call[1]] == [
         COMMENTS_PAGE_0,
         f"{COMMENTS_URL}?orderBy=created&startAt=2&maxResults=100",
+        f"{COMMENTS_URL}?orderBy=created&startAt=5&maxResults=100",
     ]
 
 
