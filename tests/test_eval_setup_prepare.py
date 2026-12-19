@@ -7,6 +7,7 @@ changed; the sandbox is gone when it returns, whatever came of the command."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from test_eval_docker_egress import _spec as _credentialed
 from assay.docker import ProcessRunner
 from assay.eval.sandbox.base import ExecResult, SandboxError, SandboxSpec
 from assay.eval.sandbox.docker_backend import DockerBackend
+from assay.eval.sandbox.setup import TreeNotBroughtBack
 from assay.testing.fake_sandbox import FakeExecStep
 from assay.testing.fake_setup import FakeSetupBackend
 
@@ -169,6 +171,26 @@ def test_no_gateway_is_made_for_the_command_however_much_the_trial_has(tmp_path:
     agent = backend.create(spec)
     assert len(gateways) == 1 and gateways[0].startswith("assay-eval-net-")
     assert agent.vars["credential"]
+
+
+def test_a_command_that_ended_and_left_a_tree_that_cannot_be_read_is_said_to_have_run(
+    tmp_path: Path,
+) -> None:
+    # The command ran and ended well; the tree it left cannot be read to say what it changed.
+    # How the command ended goes back with the refusal, for the trial keeps the command's time.
+    def blinds(work: Path) -> None:
+        os.chmod(work, 0o000)
+
+    spec = _spec(tmp_path / "w")
+    backend = _backend(_Runs(), blinds)
+    try:
+        with pytest.raises(TreeNotBroughtBack, match="cannot be read") as refused:
+            backend.prepare(spec, ["make"], timeout=_TIMEOUT, max_output_bytes=4096)
+    finally:
+        os.chmod(spec.work_tree, 0o700)
+
+    assert (refused.value.result.exit_code, refused.value.result.stdout) == (0, "set up")
+    assert refused.value.result.timed_out is False
 
 
 def test_none_of_what_the_harness_is_given_reaches_the_command(tmp_path: Path) -> None:

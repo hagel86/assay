@@ -605,7 +605,18 @@ class DockerBackend:
             max_output_bytes=max_output_bytes,
             offline=True,
         )
-        return result, roots(changed(before, describe(work)))
+        try:
+            after = describe(work)
+        except SandboxError as error:
+            # The command ended, and the tree it left cannot be read to say what it changed.
+            # How it ended goes back with the refusal, for the trial keeps the command's time
+            # and what it said. Imported in the method, as `changes` is.
+            from assay.eval.sandbox.setup import TreeNotBroughtBack
+
+            raise TreeNotBroughtBack(
+                f"the tree the command left cannot be read: {error}", result
+            ) from None
+        return result, roots(changed(before, after))
 
     def _tear_down(self, handle: DockerHandle, env: Mapping[str, str]) -> None:
         """Take away a handle's container, network and gateway, and remember that so."""

@@ -201,8 +201,10 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
     one above which a link stands in the tree: what would be taken away and put back under it
     is then elsewhere than in the tree. What cannot be taken away or put back for an error of
     the file system is refused as the sandbox's own, with the path named. A path that is
-    nowhere in the tree and nowhere in the base is passed over. The paths before one that is
-    refused have been put back already.
+    nowhere in the tree and nowhere in the base is passed over, and so is one above which
+    something that is no directory stands in the tree: the agent put a file where a directory
+    was, and the base's path is nowhere under it. The paths before one that is refused have
+    been put back already.
     """
     for path in moved:
         if not _under_the_root(path):
@@ -210,6 +212,8 @@ def as_before(base: Path, tree: Path, moved: Iterable[str]) -> None:
                 f"cannot put the base back under {path!r}: not a path under the tree"
             )
         now = _reached(tree, path)
+        if now is None:
+            continue
         try:
             _take_away(now)
             _put_back(base / path, now)
@@ -229,13 +233,20 @@ def under_a_link(tree: Path, path: str) -> bool:
     return False
 
 
-def _reached(tree: Path, path: str) -> Path:
+def _reached(tree: Path, path: str) -> Path | None:
     """Where ``path`` is in ``tree``, reached through its directories alone. A link standing
-    above the path in the tree refuses (:func:`under_a_link`)."""
+    above the path in the tree refuses (:func:`under_a_link`). Where something that is no
+    directory stands above it, None: nothing is under it in the tree to take away, and the
+    base's path is nowhere to be put back to."""
     if under_a_link(tree, path):
         raise SandboxError(
             f"cannot put the base back under {path}: a link stands above it in the tree"
         )
+    reached = tree
+    for part in path.split("/")[:-1]:
+        reached = reached / part
+        if not reached.is_dir() and os.path.lexists(reached):
+            return None
     return tree / path
 
 

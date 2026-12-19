@@ -549,6 +549,7 @@ class OpenShellBackend:
         # Imported in the methods and not at the module's head: a change there has the mutation
         # gate judge the whole of this file, and what it holds beside these is as it was.
         from assay.eval.sandbox.changes import changed, roots
+        from assay.eval.sandbox.setup import TreeNotBroughtBack
 
         box = self._standing(handle)
         if box.spec.credentials:
@@ -564,7 +565,15 @@ class OpenShellBackend:
         result = self.exec(
             handle, argv, stdin=None, timeout=timeout, max_output_bytes=max_output_bytes
         )
-        after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        try:
+            after = self._listing(box, seconds=300.0, cap=64 * 1024 * 1024)
+        except SandboxError as error:
+            # The command ended, and the tree it left cannot be listed to say what it changed.
+            # How it ended goes back with the refusal, for the trial keeps the command's time
+            # and what it said.
+            raise TreeNotBroughtBack(
+                f"the tree the command left cannot be read: {error}", result
+            ) from None
         return result, roots(changed(before, after))
 
     def _what_was_said(
