@@ -13,3 +13,16 @@ id = "generic-api-key"
 [[rules.allowlists]]
 description = "made-up tokens in the tests, for the generic rule alone"
 paths = ['''^tests/''']
+
+# One commit a change added wrote a made-up token in the shape of a Slack bot's, in a test,
+# and the commit after it took it out. The scan reads every commit a change adds, so that one
+# finding is passed over by its commit, file, rule and line, and nothing else of the rule is:
+# a key of the service's shape is said wherever else it is written, the tests included.
+[[rules]]
+id = "slack-bot-token"
+
+[[rules.allowlists]]
+description = "a made-up token one commit of a test wrote, taken out in the next"
+fingerprints = [
+  '''46f6ad89cce32eca49483b82702218f424351d2f:tests/test_eval_arm_tools_config.py:slack-bot-token:573''',
+]
