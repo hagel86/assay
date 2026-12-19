@@ -232,6 +232,15 @@ def _has_pending(store: EvalStore, run_id: str) -> bool:
     return any(r.status == "pending" for r in store.trials(run_id))
 
 
+def _put_back(store: EvalStore, run_id: str) -> None:
+    """Put back every trial of the run that says it is running: the run was ended while it
+    held them, and none is to be left saying it is going on. One whose result is recorded
+    does not say so, and is left as it is: putting it back could only erase it."""
+    for row in store.trials(run_id):
+        if row.status == "running":
+            store.requeue_trial(row.trial_id)
+
+
 def run_eval(
     config: EvalConfig,
     *,
@@ -593,6 +602,22 @@ def run_eval(
                 message=message,
             )
 
+        def by_user() -> RunOutcome:
+            """The run as a user's interrupt leaves it, every trial it still held put back
+            by the caller: none is left saying it is running, and a resume runs them."""
+            store.set_run_status(run_id, "interrupted")
+            done, _ = _count_done(store, run_id)
+            return RunOutcome(
+                exit_code=3,
+                run_id=run_id,
+                status="interrupted",
+                planned_trials=planned_total,
+                completed_trials=done,
+                arms=arm_ids,
+                backend=config.sandbox.backend,
+                message="interrupted by user",
+            )
+
         # Set once a trial has said the run must not go on (a credential the provider
         # rejected). Nothing more is started; what is running finishes.
         # Tokens cannot be unspent, so a resume counts what the run has used so far: every
@@ -611,47 +636,43 @@ def run_eval(
                     if not _has_pending(store, run_id):
                         break
                     return interrupted("stopped at budget.max_wall_hours")
-                trial = store.claim_trial(run_id)
-                if trial is None:
-                    break
-                arm = arm_map[trial.arm_id]
-                task = task_map[trial.task_id]
                 try:
-                    execution = execute_trial(
-                        trial,
-                        task,
-                        arm,
-                        adapters[arm.harness],
-                        active_sandbox,
-                        active_trees,
-                        active_grader,
-                        config,
-                        workdir=Path(config.workdir),
-                        keep_workdirs=keep_workdirs,
-                        secrets=secrets,
-                    )
+                    trial = store.claim_trial(run_id)
+                    if trial is None:
+                        break
+                    arm = arm_map[trial.arm_id]
+                    task = task_map[trial.task_id]
+                    try:
+                        execution = execute_trial(
+                            trial,
+                            task,
+                            arm,
+                            adapters[arm.harness],
+                            active_sandbox,
+                            active_trees,
+                            active_grader,
+                            config,
+                            workdir=Path(config.workdir),
+                            keep_workdirs=keep_workdirs,
+                            secrets=secrets,
+                        )
+                    except Exception as exc:
+                        execution = TrialExecution(
+                            trial_id=trial.trial_id,
+                            outcome=Outcome.INFRA_ERROR,
+                            error_code="worker_error",
+                            agent_log=scrub(str(exc), secrets),
+                        )
+                    record_trial(store, cat, execution, replay=config.replay)
                 except KeyboardInterrupt:
-                    store.requeue_trial(trial.trial_id)
-                    store.set_run_status(run_id, "interrupted")
-                    done, _ = _count_done(store, run_id)
-                    return RunOutcome(
-                        exit_code=3,
-                        run_id=run_id,
-                        status="interrupted",
-                        planned_trials=planned_total,
-                        completed_trials=done,
-                        arms=arm_ids,
-                        backend=config.sandbox.backend,
-                        message="interrupted by user",
-                    )
-                except Exception as exc:
-                    execution = TrialExecution(
-                        trial_id=trial.trial_id,
-                        outcome=Outcome.INFRA_ERROR,
-                        error_code="worker_error",
-                        agent_log=scrub(str(exc), secrets),
-                    )
-                record_trial(store, cat, execution, replay=config.replay)
+                    _put_back(store, run_id)
+                    return by_user()
+                except BaseException:
+                    # The trial is the run's until its result is recorded: anything else that
+                    # ends the run here puts it back first, and says of the run that it failed.
+                    _put_back(store, run_id)
+                    store.set_run_status(run_id, "failed")
+                    raise
                 guard.record(execution)
                 if stopped_for is None:
                     stopped_for = _stops_run(execution) or guard.may_start()
@@ -662,6 +683,17 @@ def run_eval(
             # of its trials was cut off first is what the count of cut-off trials in a row
             # asks, be it by the provider's limit or by an error of its own.
             finished: list[concurrent.futures.Future[TrialExecution]] = []
+
+            def let_go() -> None:
+                """What the run does before an interrupt takes it down, or before anything else
+                ends the run here: nothing more is started, and every trial of the run that
+                says it is running is put back, so that none is left saying it is going on
+                with nothing going on. A worker already on its trial runs to the end of it: the
+                pool waits for it as the run leaves."""
+                for fut in in_flight:
+                    fut.cancel()
+                _put_back(store, run_id)
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 try:
                     while True:
@@ -702,7 +734,11 @@ def run_eval(
                         )
                         for fut in [fut for fut in finished if fut in done_futs]:
                             finished.remove(fut)
-                            trial = in_flight.pop(fut)
+                            # In flight until its result is at hand. A worker that gives up
+                            # to an interrupt takes the run down from here, and the run then
+                            # puts back every trial it still holds: this one with the rest,
+                            # not left running with nothing going on.
+                            trial = in_flight[fut]
                             try:
                                 execution = fut.result()
                             except Exception as exc:
@@ -712,26 +748,21 @@ def run_eval(
                                     error_code="worker_error",
                                     agent_log=scrub(str(exc), secrets),
                                 )
+                            del in_flight[fut]
                             record_trial(store, cat, execution, replay=config.replay)
                             guard.record(execution)
                             if stopped_for is None:
                                 stopped_for = _stops_run(execution) or guard.may_start()
                 except KeyboardInterrupt:
-                    for fut, trial in list(in_flight.items()):
-                        fut.cancel()
-                        store.requeue_trial(trial.trial_id)
-                    store.set_run_status(run_id, "interrupted")
-                    done, _ = _count_done(store, run_id)
-                    return RunOutcome(
-                        exit_code=3,
-                        run_id=run_id,
-                        status="interrupted",
-                        planned_trials=planned_total,
-                        completed_trials=done,
-                        arms=arm_ids,
-                        backend=config.sandbox.backend,
-                        message="interrupted by user",
-                    )
+                    let_go()
+                    return by_user()
+                except BaseException:
+                    # Anything else that ends the run here, a worker's leaving as an error of
+                    # the run's own, goes on leaving once every trial still held is put back
+                    # and the run is said to have failed.
+                    let_go()
+                    store.set_run_status(run_id, "failed")
+                    raise
             # A rejected credential says how every trial left would end, so it comes first.
             if stopped_for is not None and _has_pending(store, run_id):
                 return interrupted(stopped_for)
