@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -211,6 +211,21 @@ def test_supersede_of_a_run_with_a_replacement_says_it_in_one_line(tmp_path: Pat
     marked = store.supersede("run-1", reason=WHY, by="run-2", at=AT)
 
     assert marked.supersede_line == SAID
+
+
+def test_the_mark_is_said_at_the_instant_the_host_does_not_keep(tmp_path: Path) -> None:
+    """The stamp is the instant in UTC wherever the host keeps its own clock: an instant
+    given two hours ahead of UTC reads two hours earlier, and still says UTC."""
+    cat_dir = _seed(tmp_path, "run-1", "run-2")
+    store = _open(cat_dir)
+    marked = store.supersede(
+        "run-1",
+        reason=WHY,
+        by="run-2",
+        at=datetime(2026, 12, 18, 14, 0, tzinfo=timezone(timedelta(hours=2))),
+    )
+
+    assert marked.supersede_line == (f"superseded by run-2 on 2026-12-18 12:00 UTC: {WHY}")
 
 
 @pytest.mark.parametrize(
