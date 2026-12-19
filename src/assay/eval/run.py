@@ -300,6 +300,31 @@ def run_eval(
                 message=message,
             )
 
+        def the_dry_run_refusal() -> str | None:
+            """What would refuse the run before any trial, asked of nothing that is made:
+            the adapters a run of the planned arms would build, the config's own backend asked
+            whether it can run a setup command, and the note of a setup command no selected
+            task is from. None where the run would plan."""
+            from assay.eval import setup as trial_setup
+            from assay.eval import tools as arm_tools
+
+            adapters = {
+                h.name: adapter_factory(h)
+                for h in config.harnesses
+                if any(a.harness == h.name for a in planned.arms)
+            }
+            backend = (
+                sandbox if sandbox is not None else backend_for(config.sandbox.backend, config)
+            )
+            trial_setup.note_unused(config, selection.tasks)
+            for refusal in (
+                arm_tools.unsupported(adapters, config.arms),
+                trial_setup.unsupported(backend) if config.setup else None,
+            ):
+                if refusal is not None:
+                    return refusal
+            return None
+
         existing_trials: tuple[EvalTrial, ...] = ()
         if resume is None:
             if len(planned.items) > config.budget.max_trials:
@@ -317,6 +342,9 @@ def run_eval(
                     ),
                 )
             if dry_run:
+                refusal = the_dry_run_refusal()
+                if refusal is not None:
+                    return not_started(refusal)
                 return RunOutcome(
                     exit_code=0,
                     run_id=None,
@@ -403,6 +431,9 @@ def run_eval(
                     message=f"run trials ({total_trials}) exceed budget.max_trials",
                 )
             if dry_run:
+                refusal = the_dry_run_refusal()
+                if refusal is not None:
+                    return not_started(refusal)
                 return RunOutcome(
                     exit_code=0,
                     run_id=resume,
@@ -1009,39 +1040,6 @@ def _denials_by_arm(st: RunStatus) -> list[tuple[str, tuple[DenialCount, ...]]]:
     return [(arm_id, count_denials(denials)) for arm_id, denials in kept.items()]
 
 
-def dry_run_refusal(
-    config: EvalConfig,
-    *,
-    arms: Sequence[str] | None = None,
-    adapter_factory: Callable[[HarnessSpec], HarnessAdapter] = adapter_for,
-) -> str | None:
-    """Why a dry run of ``config`` would be refused before its first trial, or None where it
-    would plan: the refusals a run makes before any trial, asked of nothing that is made. The
-    adapters are the ones a run of these ``arms`` would build, and the backend is the config's
-    own, which is built without reading or writing anything. An adapter of a name nothing
-    serves is said here as it is said to a run."""
-    from assay.eval import setup as trial_setup
-    from assay.eval import tools as arm_tools
-
-    wanted = set(arms) if arms is not None else None
-    planned_arms = (
-        config.arms if wanted is None else tuple(arm for arm in config.arms if arm.id in wanted)
-    )
-    adapters = {
-        harness.name: adapter_factory(harness)
-        for harness in config.harnesses
-        if any(arm.harness == harness.name for arm in planned_arms)
-    }
-    active_sandbox = backend_for(config.sandbox.backend, config)
-    for refusal in (
-        arm_tools.unsupported(adapters, config.arms),
-        trial_setup.unsupported(active_sandbox) if config.setup else None,
-    ):
-        if refusal is not None:
-            return refusal
-    return None
-
-
 def run_cli_eval(
     config: EvalConfig,
     *,
@@ -1049,50 +1047,34 @@ def run_cli_eval(
     limit: int | None = None,
     epochs: int | None = None,
     resume: str | None = None,
-    dry_run: bool,
+    dry_run: bool = False,
     include_held_out: bool = False,
-    keep_workdirs: bool,
+    keep_workdirs: bool = False,
     as_json: bool = False,
     stream: TextIO | None = None,
 ) -> int:
     """CLI entry point for ``assay eval run``."""
     out = stream if stream is not None else sys.stdout
-    refused = (
-        dry_run_refusal(config, arms=arms, adapter_factory=_CLI_ADAPTER_FACTORY)
-        if dry_run
-        else None
+    sandbox = None if dry_run else _CLI_SANDBOX_FACTORY(config)
+    trees = None if dry_run else _CLI_TREES_FACTORY(config)
+    grader = None if dry_run else _CLI_GRADER_FACTORY(config)
+    result = run_eval(
+        config,
+        arms=arms,
+        limit=limit,
+        epochs=epochs,
+        resume=resume,
+        dry_run=dry_run,
+        include_held_out=include_held_out,
+        keep_workdirs=keep_workdirs,
+        workers=config.max_parallel,
+        adapter_factory=_CLI_ADAPTER_FACTORY,
+        sandbox=sandbox,
+        trees=trees,
+        grader=grader,
+        egress_preflight=_default_egress_preflight(sandbox),
+        secrets=known_secrets(config),
     )
-    if refused is not None:
-        result = _refused_dry_run(
-            config,
-            refused,
-            resume=resume,
-            arms=arms,
-            limit=limit,
-            epochs=epochs,
-            include_held_out=include_held_out,
-        )
-    else:
-        sandbox = None if dry_run else _CLI_SANDBOX_FACTORY(config)
-        trees = None if dry_run else _CLI_TREES_FACTORY(config)
-        grader = None if dry_run else _CLI_GRADER_FACTORY(config)
-        result = run_eval(
-            config,
-            arms=arms,
-            limit=limit,
-            epochs=epochs,
-            resume=resume,
-            dry_run=dry_run,
-            include_held_out=include_held_out,
-            keep_workdirs=keep_workdirs,
-            workers=config.max_parallel,
-            adapter_factory=_CLI_ADAPTER_FACTORY,
-            sandbox=sandbox,
-            trees=trees,
-            grader=grader,
-            egress_preflight=_default_egress_preflight(sandbox),
-            secrets=known_secrets(config),
-        )
     if as_json:
         print(
             json.dumps(
@@ -1121,33 +1103,6 @@ def run_cli_eval(
         if result.message:
             print(f"assay: {result.message}", file=sys.stderr)
     return result.exit_code
-
-
-def _refused_dry_run(
-    config: EvalConfig,
-    refused: str,
-    *,
-    resume: str | None,
-    arms: Sequence[str] | None,
-    limit: int | None,
-    epochs: int | None,
-    include_held_out: bool,
-) -> RunOutcome:
-    """What a refused dry run answers: failed at exit 1, with the refusal and the counts a
-    run of the same command would plan, and nothing made or recorded."""
-    with FileCatalog(config.catalog_path()) as cat:
-        selection = select_tasks(cat, config, include_held_out=include_held_out)
-    planned = plan(config, selection, arms=arms, limit=limit, epochs=epochs)
-    return RunOutcome(
-        exit_code=1,
-        run_id=resume,
-        status="failed",
-        planned_trials=len(planned.items),
-        completed_trials=0,
-        arms=tuple(arm.id for arm in planned.arms),
-        backend=config.sandbox.backend,
-        message=refused,
-    )
 
 
 def run_report(
