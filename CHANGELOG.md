@@ -78,8 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ran whose hash is not known, and it pairs with no run. A resume keeps what the run stored.
   `assay eval report` says the setup a run recorded or that none is recorded, and for each arm
   how long its setup commands took together and over how many trials, and the paths they left
-  out of the patch. Runs made before a setup command existed were run with the agent unable
-  to run the repository's own tests, and are not comparable with runs that name a setup
+  out of the patch. The compare page and the trends page read the rule the same way: with one
+  arm chosen, an arm of a run under another setup is held back and says so; chosen all the
+  same, arms of runs under another setup are of two cohorts and only one is charted, under a
+  header that says its setup; and on the trends a point under another setup is joined to no
+  line and names the change. Runs made before a setup command existed were run with the agent
+  unable to run the repository's own tests, and are not comparable with runs that name a setup
   command.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
