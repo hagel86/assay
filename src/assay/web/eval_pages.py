@@ -1290,16 +1290,12 @@ def _cohort(t: Pen, cohort: Cohort) -> str:
         warnings=_warnings(t, cohort.members),
     )
     # Imported in the function, as `_compare_page` does.
-    from assay.eval.setup import NO_SETUP
+    from assay.eval.setup import NO_SETUP, UNRECORDED_SETUP
 
     if cohort.setup_hash == NO_SETUP:
         return header
     held = cohort.setup_hash
-    said = (
-        f"<code>{t(held[7:15])}</code>"
-        if held.startswith("sha256:")
-        else t(held.partition(" in ")[0])
-    )
+    said = f"<code>{t(held[7:15])}</code>" if held.startswith("sha256:") else t(UNRECORDED_SETUP)
     return header.replace("<dt>Tasks</dt>", f"<dt>Setup</dt><dd>{said}</dd>\n<dt>Tasks</dt>")
 
 
