@@ -136,12 +136,12 @@ def test_a_freeze_and_a_mirror_prefix_load_as_written() -> None:
     parsed = parse_environment(
         with_environment(
             freeze=["pip", "freeze"],
-            mirror_prefix="https://mirror.example.invalid/",
+            mirror_prefix="https://EXample.invalid/",
         )
     )
 
     assert parsed.freeze == ("pip", "freeze")
-    assert parsed.mirror_prefix == "https://mirror.example.invalid/"
+    assert parsed.mirror_prefix == "https://EXample.invalid/"
 
 
 def test_a_freeze_of_no_word_is_refused() -> None:
@@ -161,6 +161,8 @@ def test_a_freeze_of_no_word_is_refused() -> None:
         ("https://mirror.example.invalid /", "whitespace"),
         ("https:///x/", "no host"),
         ("https://Mirror.Example9.invalid/", "looks like a credential"),
+        ("https://mir\nror.example.invalid/", "control character"),
+        ("https://mirror.example.invalid/\x7f/", "del character"),
     ],
     ids=[
         "scheme",
@@ -171,6 +173,8 @@ def test_a_freeze_of_no_word_is_refused() -> None:
         "whitespace",
         "no-host",
         "credential",
+        "control",
+        "del",
     ],
 )
 def test_a_mirror_prefix_that_is_not_one_is_refused(prefix: str, why: str) -> None:
@@ -180,6 +184,14 @@ def test_a_mirror_prefix_that_is_not_one_is_refused(prefix: str, why: str) -> No
         "sources[0].environment.mirror_prefix: expected an http:// or https:// URL with a"
         " host, and no userinfo, query, fragment, whitespace or control character, ending in /"
     ], why
+
+
+def test_a_mirror_prefix_that_is_not_a_string_is_refused_naming_the_key() -> None:
+    problems = problems_of(with_environment(mirror_prefix=42))
+
+    assert problems == [
+        "sources[0].environment.mirror_prefix: expected a string"
+    ], problems
 
 
 def test_a_mirror_placeholder_without_a_mirror_is_refused_naming_the_key() -> None:
@@ -231,6 +243,34 @@ def test_a_credential_placeholder_in_the_freeze_is_refused() -> None:
         "sources[0].environment.freeze: a word may not name {credential}: no credential"
         " reaches these commands"
     ]
+
+
+def test_credential_placeholders_in_the_setup_and_the_freeze_are_refused_in_both() -> None:
+    """Both commands' words are read, whatever the first refusal was. Kills
+    ``assay.config.schema.x__environment__mutmut_76``: a return where a break stands
+    would leave the freeze's words unread and the environment silently dropped."""
+    problems = problems_of(
+        with_environment(
+            setup=["pip", "install", "--index-url", "{credential}"],
+            freeze=["pip", "freeze", "{credential}"],
+        )
+    )
+
+    assert problems == [
+        "sources[0].environment.setup: a word may not name {credential}: no credential"
+        " reaches these commands",
+        "sources[0].environment.freeze: a word may not name {credential}: no credential"
+        " reaches these commands",
+    ]
+
+
+def test_an_environment_that_is_not_a_mapping_is_refused_naming_the_key() -> None:
+    document = golden_document()
+    document["sources"][0]["environment"] = 42
+
+    problems = problems_of(document)
+
+    assert problems == ["sources[0].environment: expected a mapping"], problems
 
 
 def test_naming_the_freeze_and_mirror_does_not_move_the_digest() -> None:

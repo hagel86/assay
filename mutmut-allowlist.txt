@@ -666,8 +666,8 @@ assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first
 
 
 # collect.image_cache
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_36@8d154f41: None is as false as False for missing_ok, and the FileNotFoundError it makes is an OSError the very next line suppresses: the entry stands either way
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_37@4721f2cb: a missing_ok=False unlink of the renamed-away temporary raises FileNotFoundError, an OSError the very next line suppresses: the entry stands either way
+assay.collect.image_cache.xǁImageCacheǁput__mutmut_38@8d154f41: None is as false as False for missing_ok, and the FileNotFoundError it makes is an OSError the very next line suppresses: the entry stands either way
+assay.collect.image_cache.xǁImageCacheǁput__mutmut_39@4721f2cb: a missing_ok=False unlink of the renamed-away temporary raises FileNotFoundError, an OSError the very next line suppresses: the entry stands either way
 
 # collect.journal
 assay.collect.journal.xǁRunJournalǁappend__mutmut_10@1c768430: every appended line is json.dumps(..., sort_keys=True) output, pure ASCII, and the scrub inserts ASCII only, so the locale's codec writes the bytes "utf-8" writes
@@ -684,3 +684,12 @@ assay.collect.journal.x_funnel__mutmut_4@00db96a8: any state that is not finishe
 assay.collect.journal.xǁRunJournalǁ__init____mutmut_16@fb32d753: _warned is read only by its truthiness in _warn and set True there, so None is as false as False
 assay.collect.journal.xǁRunJournalǁappend__mutmut_26@bc32e024: the journal line's key order is read by no reader: every reader parses the line as JSON, and the scrub re-walks the parsed event
 assay.collect.journal.xǁRunJournalǁclose__mutmut_2@17f1cf51: the gate's own session reaches no test of it, though tests/test_survivors_journal.py's reopen test catches the reset locally
+assay.docker.x_freeze_output__mutmut_14@ed8dfc1f: the create step's scrubbed message is the freeze's to drop: a create that cannot run answers 1 with nothing printed, whatever the step said
+assay.docker.x_freeze_output__mutmut_17@d92976cb: the create step's label names itself only in the message the freeze drops, so no name is the same answer
+assay.collect.environment.x__freeze_said__mutmut_7@9cecaca5: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
+assay.collect.environment.x__freeze_said__mutmut_13@0adc69b2: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
+assay.collect.environment.x__freeze_said__mutmut_37@cd8ec247: a codec's name in another case: the frozen lock's text encodes to the same bytes as UTF-8 as with utf-8
+collect.run.x__frozen_at_build__mutmut_21@5a7baac5: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
+collect.run.x__recipe_image__mutmut_50@e7cbc144: the mirror is read by its truth alone, and None is as false as the empty string the no-mirror build is built with
+assay.config.schema.x__mirror_problem__mutmut_24@3c4aba7a: the boundary character 32 is the space, which the check's own space clause refuses already, so either bound refuses the same set
+assay.config.schema.x__mirror_problem__mutmut_25@a07b8332: the first character past the boundary is the space, which the check's own space clause refuses already, so either bound refuses the same set

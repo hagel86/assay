@@ -61,7 +61,12 @@ def test_the_first_run_builds_and_the_second_reuses(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     entry = recipe_entry("a", "acme/a", tmp_path)
-    fake = FakeDocker(inspect_id=BUILT)
+
+    def the_context_stands(call: Any) -> None:
+        """The build's context is a directory that exists while docker reads it."""
+        assert Path(str(call.argv[-1])).is_dir(), call.argv
+
+    fake = FakeDocker(inspect_id=BUILT, on_call={"build": the_context_stands})
     _out, err = collect(tmp_path, monkeypatch, capsys, [entry], fake)
     assert [call.argv[1] for call in fake.calls] == ["build", "image"]
     assert err.startswith("assay: source a: image sha256:")
@@ -81,6 +86,14 @@ def test_the_first_run_builds_and_the_second_reuses(
         for event in events_of(path)
     ]
     assert "image_built" in kinds and "image_reused" in kinds, kinds
+    built_events = [
+        event
+        for path in sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))
+        for event in events_of(path)
+        if event["kind"] == "image_built"
+    ]
+    assert [event["source"] for event in built_events] == ["a"], built_events
+    assert [event["digest"] for event in built_events] == [BUILT], built_events
 
 
 def test_a_changed_recipe_builds_again(
@@ -254,6 +267,60 @@ def freeze_entry(source: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+def test_the_once_per_image_freeze_mounts_an_assay_named_empty_tree_and_keeps_the_entry(
+    tmp_path: Path,
+) -> None:
+    """The freeze of a source with no setup runs over an empty mount of assay's own —
+    its name says whose it is — and rewriting the cache entry with the reference keeps
+    the entry as it was. Kills ``assay.collect.run.x__frozen_at_build__mutmut_12``,
+    ``_13``, ``_14`` (the mount's name) and ``_41``, ``_42`` (the fields the rewrite
+    must not lose)."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from assay.collect.image_cache import ImageCache, ImageEntry
+    from assay.collect.run import _frozen_at_build
+
+    source = SimpleNamespace(
+        id="a",
+        environment=SimpleNamespace(
+            freeze=("pip", "freeze"), setup=(), mirror_prefix="", setup_timeout=timedelta(minutes=10)
+        ),
+        secret_values=(),
+    )
+    entry = SimpleNamespace(source=source, secret_values=())
+    images = ImageCache(tmp_path / "images")
+    key = "k"
+    cached = ImageEntry(
+        image=BUILT,
+        created_at="now",
+        how="built",
+        command=("kept",),
+        lock_digest="ld",
+    )
+    images.put(key, image=cached.image, how=cached.how, command=cached.command, lock_digest="ld")
+    fake = FakeDocker(
+        create_results=[(0, "", "")],
+        start_results=[(0, "pkg==1.0\n", "")],
+        rm_results=[(0, "", "")],
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        frozen = _frozen_at_build(entry, catalog, images, key, cached, fake)  # type: ignore[arg-type]
+        assert frozen is not None
+        assert catalog.get_blob(frozen) == b"pkg==1.0\n"
+
+    create = fake.calls[0]
+    mount = str(create.argv[create.argv.index("-v") + 1])
+    assert mount.endswith(":/work"), mount
+    assert Path(mount.split(":")[0]).name.startswith("assay-freeze-"), mount
+    kept = images.get(key)
+    assert kept is not None
+    assert kept.command == ("kept",)
+    assert kept.lock_digest == "ld"
+    assert kept.frozen_lock_ref == frozen
+
+
 def test_a_freeze_with_no_setup_runs_once_per_image_and_the_record_carries_the_reference(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -353,3 +420,56 @@ def _record_of(tmp_path: Path, task_id: str) -> Any:
 
     with FileCatalog(tmp_path / "catalog") as catalog:
         return catalog.get_record(task_id)
+
+
+def test_a_source_with_a_mirror_builds_behind_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A configured mirror reaches the build as ``ASSAY_MIRROR`` — the one build
+    argument a build is ever given. Kills ``assay.collect.run.x__recipe_image__mutmut_56``."""
+    entry = recipe_entry("a", "acme/a", tmp_path)
+    entry["environment"]["mirror_prefix"] = "https://mirror.example.invalid/"
+    mirror_seen: list[str] = []
+
+    def the_mirror_rides(call: Any) -> None:
+        argv = list(call.argv)
+        if "--build-arg" in argv:
+            mirror_seen.append(str(argv[argv.index("--build-arg") + 1]))
+
+    fake = FakeDocker(inspect_id=BUILT, on_call={"build": the_mirror_rides})
+    _out, _err = collect(tmp_path, monkeypatch, capsys, [entry], fake)
+
+    assert mirror_seen == ["ASSAY_MIRROR=https://mirror.example.invalid/"], mirror_seen
+
+
+def test_a_failed_builds_tail_names_no_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A build that fails has its tail scrubbed of the secrets the source resolved.
+    Kills ``assay.collect.run.x__recipe_image__mutmut_58``."""
+    from test_collect_cli import write_config as _wc
+
+    token_var = "ASSAY_REUSE_TAIL_TOKEN"
+    token = "tok-reuse-tail-9y3nBv5"
+    entry = recipe_entry("a", "acme/a", tmp_path)
+    entry["auth"] = {"method": "token", "token_env": token_var}
+    monkeypatch.setenv(token_var, token)
+    config = _wc(tmp_path, [entry])
+    from test_collect_cli import fake_providers as _fp
+
+    _fp(monkeypatch, {"a": gated_source()})
+    fake = FakeDocker(build_results=[(1, f"posting {token} to the index", "")])
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+
+    from assay.cli import main as _main
+
+    code = _main(["collect", "--config", str(config)])
+    said = capsys.readouterr().err
+
+    assert code == 2, said
+    assert token not in said, said
+    assert "***" in said, said

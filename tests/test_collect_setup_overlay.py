@@ -373,6 +373,44 @@ def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
     assert kinds.count("image_rebuilt") == 1, kinds
 
 
+def test_a_rebuild_behind_a_mirror_builds_behind_it_and_keys_on_it(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The rebuild stands over the mirror the run has, and its entry lands under the
+    key the mirror names — a build made with another mirror is another image.
+    Kills ``assay.collect.environment.x__rebuilt_recipe_image__mutmut_18`` and ``_29``."""
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    mirror = "https://mirror.example.invalid/"
+    builds_seen: list[str] = []
+
+    def watch_builds(call: DockerCall) -> None:
+        argv = list(call.argv)
+        if argv[1] == "build" and "--build-arg" in argv:
+            builds_seen.append(str(argv[argv.index("--build-arg") + 1]))
+
+    fake = overlay_fake(
+        [FAILURE, OK], builds=[BUILT2], committed=[COMMITTED], on_call={"build": watch_builds}
+    )
+    runner = FakeTestRunner(good(1))
+
+    _result, images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, dockerfile=True, recipe=recipe, mirror=mirror
+    )
+
+    # the helper hands the recipe image in: the run's one build is the rebuild
+    assert builds_seen == [f"ASSAY_MIRROR={mirror}"], builds_seen
+    mirrored = images.get(
+        image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"), mirror=mirror)
+    )
+    assert mirrored is not None and mirrored.image == BUILT2
+    assert images.get(
+        image_key(SOURCE_ID, recipe.content_ref, hand_context_digest(tmp_path / "env"))
+    ) is None
+
+
+
+
 def test_a_failing_overlay_on_a_prebuilt_image_rejects_at_once(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
@@ -587,6 +625,33 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
     assert entry is not None and entry.frozen_lock_ref is None
     assert record_of(catalog, 1).environment.frozen_lock_ref is None
     assert "freeze" in said, said
+    said_line = [line for line in said.splitlines() if "freeze" in line][0]
+    assert said_line == {
+        "empty": f"assay: source {SOURCE_ID}: the freeze printed nothing;"
+        " the environment is recorded without a frozen lock",
+        "failing": f"assay: source {SOURCE_ID}: the freeze ended with exit 1;"
+        " the environment is recorded without a frozen lock",
+        "over-cap": f"assay: source {SOURCE_ID}: the freeze printed more than"
+        f" {5 * 1024 * 1024} bytes; the environment is recorded without a frozen lock",
+    }[how], said_line
+
+
+def test_a_freeze_printing_the_whole_cap_is_kept(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The cap excludes: a freeze printing exactly FREEZE_MAX_BYTES is a frozen lock
+    like any other — only more than the cap is refused."""
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="x" * (5 * 1024 * 1024))
+    runner = FakeTestRunner(good(1))
+
+    _result, images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    assert entry is not None and entry.frozen_lock_ref is not None
+    assert catalog.get_blob(entry.frozen_lock_ref) == b"x" * (5 * 1024 * 1024)
 
 
 def test_the_record_carries_the_mirror_prefix(
@@ -636,7 +701,7 @@ def test_the_show_names_the_frozen_lock_and_prints_its_text(
 
     assert main(["catalog", "show", "github:acme/payments-core:1", "--config", str(config)]) == 0
     out = capsys.readouterr().out
-    assert "frozen_lock" in out, out
+    assert "frozen_lock sha256:" in out, out
     assert (
         main(
             [

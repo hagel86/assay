@@ -829,6 +829,9 @@ def test_the_freeze_creates_by_digest_mounts_the_tree_and_answers_the_stdout() -
         "freeze",
     ]
     assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    # the container's own name: assay's, and one of a kind, so a freeze beside other
+    # docker work never lands on a container that exists
+    assert re.fullmatch(r"assay-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", name)
     assert list(start.argv) == ["docker", "start", "-a", name]
     assert list(remove.argv) == ["docker", "rm", "-f", name]
 
@@ -852,28 +855,42 @@ def test_a_freeze_that_exits_non_zero_answers_its_code_and_what_it_printed() -> 
     assert (code, stdout) == (1, "pip: no such command")
 
 
-def test_a_freeze_over_its_time_box_answers_no_code_and_what_was_printed() -> None:
+def test_a_freeze_over_its_time_box_answers_124_and_what_was_printed() -> None:
+    """124 is the box's answer, and the output is whatever the freeze managed to
+    print before it was killed — either answer is the collector's to say on stderr."""
     fake = FakeProcess(
         [
             (0, "", ""),
-            subprocess.TimeoutExpired("docker start", 600.0),
+            subprocess.TimeoutExpired(
+                "docker start", 600.0, output=b"package==1.0\n", stderr=b"warmup"
+            ),
             (0, "", ""),
         ]
     )
 
     code, stdout = freeze(fake)
 
-    assert code != 0, code
-    assert stdout == ""
+    assert (code, stdout) == (124, "package==1.0\n\nwarmup")
 
 
-def test_a_freeze_whose_start_cannot_run_answers_no_code_and_no_output() -> None:
+def test_a_freeze_whose_start_cannot_run_answers_1_and_no_output() -> None:
+    """A start that exits non-zero says so; a start the CLI cannot even start is the
+    same no-reference answer, 1 with nothing printed."""
     fake = FakeProcess([(0, "", ""), (1, "", "no such image"), (0, "", "")])
+    assert freeze(fake) == (1, "no such image")
+
+    gone = FakeProcess([(0, "", ""), OSError("the docker CLI is gone"), (0, "", "")])
+
+    assert freeze(gone) == (1, "")
+
+
+def test_a_freeze_whose_create_fails_answers_1_and_no_output() -> None:
+    fake = FakeProcess([(1, "", "cannot create a container of that digest"), (0, "", "")])
 
     code, stdout = freeze(fake)
 
-    assert code != 0
-    assert stdout == ""
+    assert (code, stdout) == (1, "")
+    assert [call.argv[1] for call in fake.calls] == ["create", "rm"]
 
 
 def test_a_freeze_image_not_pinned_by_digest_is_refused_before_any_process() -> None:
