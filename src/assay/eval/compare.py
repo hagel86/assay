@@ -219,8 +219,13 @@ def _load_arm(store: EvalStore, ref: ArmRef, run: EvalRun) -> _Arm:
             held = ", ".join(f"run {held_by!r}" for held_by in elsewhere)
             said += f". Arm {ref.arm_id!r} is in {held}"
         raise EvalStoreError(said)
+    # Imported here and not at the module's head, as `_unmatched_reason` does: a line there has
+    # the mutation gate mutate the whole of this file. The run is read with its setup as a
+    # comparison is to take it, for the reason an unmatched pair carries.
+    from assay.eval.setup import as_compared
+
     trials = store.trials(ref.run_id, arm_id=ref.arm_id)
-    return _Arm(ref, run, trials, task_scores(trials))
+    return _Arm(ref, as_compared(store, run), trials, task_scores(trials))
 
 
 def _finished(trial: EvalTrial) -> bool:

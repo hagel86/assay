@@ -23,7 +23,7 @@ import dataclasses
 import hashlib
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
@@ -45,7 +45,7 @@ from assay.eval.sandbox.base import (
 )
 from assay.eval.sandbox.changes import as_before
 from assay.eval.sandbox.setup import SetupSandbox, setup_spec
-from assay.eval.store import EvalStore, EvalTrial, SetupRecord
+from assay.eval.store import EvalRun, EvalStore, EvalTrial, SetupRecord
 from assay.eval.tasks import EvalTask
 from assay.eval.trees import TreeCache
 from assay.eval.trial import TrialExecution, TrialOutcome
@@ -322,6 +322,11 @@ def note_unused(
 # command for: such a run ran blind, as every run did before any had a setup command.
 NO_SETUP = "none"
 
+# What a comparison reads of a run that recorded no hash where a trial of it kept a setup
+# command: one ran, and which is not known, so no run's setup is the same as its. Kept by no
+# run, and said as what it is: not recorded.
+UNRECORDED_SETUP = "not recorded"
+
 
 def hash_of(config: EvalConfig, tasks: Sequence[EvalTask]) -> str:
     """What a run is to record of its setup: :data:`NO_SETUP` where no task of ``tasks`` is
@@ -345,12 +350,24 @@ def hash_of(config: EvalConfig, tasks: Sequence[EvalTask]) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(held).encode("utf-8")).hexdigest()
 
 
+def as_compared(store: EvalStore, run: EvalRun) -> EvalRun:
+    """``run`` as a comparison reads its setup. Where it recorded no hash and a trial of it kept
+    a setup command, a command ran whose hash is not known: :data:`UNRECORDED_SETUP` stands in
+    for it, and no run's setup is read as the same as its. Else the run as it is, and what a
+    run that recorded none is against another is :func:`same_setup`'s to say."""
+    if run.setup_hash is None and store.setup_records(run.run_id):
+        return replace(run, setup_hash=UNRECORDED_SETUP)
+    return run
+
+
 def same_setup(one: str | None, two: str | None) -> bool:
     """Whether two runs' setup is the same, as far as a comparison is told of it. Two runs
-    that recorded the same are. A run that recorded no setup ran before any trial ran one, so
-    it is as one that recorded :data:`NO_SETUP`; with a run that recorded a command it is not."""
+    that recorded the same are. A run that recorded no setup hash is as one that recorded
+    :data:`NO_SETUP`, since no trial of it kept a command (:func:`as_compared`); with a run
+    that recorded a command it is not. A run whose command is not recorded is the same as no
+    run's."""
     if one == two:
-        return True
+        return one != UNRECORDED_SETUP
     return NO_SETUP in (one, two) and None in (one, two)
 
 
