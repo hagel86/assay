@@ -75,6 +75,8 @@ def a_view_environment() -> EnvironmentRef:
         dockerfile_ref="view-dockerfile-ref-9",
         test_cmd=("view_py", "-m", "view_pytest", "view/tests"),
         log_parser="view_log_parser",
+        setup=("view_pip", "install"),
+        lock_digest="view-lock-digest-3",
     )
 
 
@@ -152,6 +154,8 @@ def test_show_json_names_every_view_field_with_the_value_its_own_record_holds(
         "dockerfile_ref": "view-dockerfile-ref-9",
         "test_cmd": ["view_py", "-m", "view_pytest", "view/tests"],
         "log_parser": "view_log_parser",
+        "setup": ["view_pip", "install"],
+        "lock_digest": "view-lock-digest-3",
     }
     assert view["gates"] == {
         "g1_oracle": True,
