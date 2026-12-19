@@ -21,7 +21,9 @@ import assay.eval.run as run_module
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.eval.config import config_hash_without_budget, parse_eval_config
-from assay.eval.run import run_cli_eval
+from assay.eval.run import RunOutcome, run_cli_eval
+from assay.eval.sandbox.base import ExecResult
+from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
 from assay.testing.fake_sandbox import FakeBackend
@@ -269,3 +271,70 @@ def test_a_refused_dry_run_answers_with_the_counts_of_the_command(
     assert said_json["status"] == "failed"
     assert said_json["run_id"] is None
     _holds_no_run(cfg)
+
+
+def test_the_command_hands_the_run_what_was_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1, with_cred=True)
+    harness = replace(plain.harnesses[0])
+    cfg = replace(plain, harnesses=(harness,))
+    monkeypatch.setenv("ASSAY_CLAUDE_TOKEN", "the token the gateway holds")
+    sandbox = object()
+    trees = object()
+    grader = object()
+    asked: dict[str, Any] = {}
+
+    def recorder(config: Any, **kwargs: Any) -> Any:
+        asked.update(kwargs)
+        return RunOutcome(
+            exit_code=0,
+            run_id="run-x",
+            status="finished",
+            planned_trials=1,
+            completed_trials=1,
+            arms=tuple(arm.id for arm in config.arms),
+            backend=config.sandbox.backend,
+        )
+
+    monkeypatch.setattr(run_module, "run_eval", recorder)
+    monkeypatch.setattr(run_module, "_CLI_SANDBOX_FACTORY", lambda config: sandbox)
+    monkeypatch.setattr(run_module, "_CLI_TREES_FACTORY", lambda config: trees)
+    monkeypatch.setattr(run_module, "_CLI_GRADER_FACTORY", lambda config: grader)
+
+    class _Docker(DockerBackend):
+        pass
+
+    monkeypatch.setattr(
+        run_module,
+        "_CLI_SANDBOX_FACTORY",
+        lambda config: _Docker(upstreams=(), gateway_image=config.sandbox.gateway_image),
+    )
+
+    said = io.StringIO()
+    code = run_cli_eval(
+        cfg,
+        arms=["arm-a"],
+        limit=1,
+        epochs=1,
+        dry_run=False,
+        include_held_out=True,
+        keep_workdirs=True,
+        stream=said,
+    )
+
+    assert code == 0
+    assert asked["arms"] == ["arm-a"]
+    assert asked["limit"] == 1
+    assert asked["epochs"] == 1
+    assert asked["resume"] is None
+    assert asked["dry_run"] is False
+    assert asked["include_held_out"] is True
+    assert asked["keep_workdirs"] is True
+    assert asked["workers"] == cfg.max_parallel
+    assert asked["adapter_factory"] is run_module._CLI_ADAPTER_FACTORY
+    assert isinstance(asked["sandbox"], DockerBackend)
+    assert asked["trees"] is trees
+    assert asked["grader"] is grader
+    assert asked["egress_preflight"] is not None
+    assert asked["secrets"] == ("the token the gateway holds",)
