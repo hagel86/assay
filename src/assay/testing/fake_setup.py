@@ -73,14 +73,12 @@ class FakeSetupBackend(FakeBackend):
 
     def _after(self, tree: Path, ended: ExecResult) -> dict[str, str]:
         """The tree as the command left it, as the Docker backend reads it after the command;
-        a tree that cannot be read is refused as that backend refuses it, with how the command
-        ended."""
+        a tree that cannot be read is refused as that backend refuses it, in the same words,
+        with how the command ended."""
         try:
             return describe(tree)
         except SandboxError as error:
-            raise TreeNotBroughtBack(
-                f"the tree the command left cannot be read: {error}", ended
-            ) from None
+            raise TreeNotBroughtBack(str(error), ended) from None
 
     def copy_out(self, handle: SandboxHandle, dest: Path, *, exclude: Sequence[str] = ()) -> None:
         assert isinstance(handle, FakeHandle)

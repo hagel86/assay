@@ -667,8 +667,7 @@ def test_a_command_that_ran_and_left_a_tree_that_cannot_be_read_is_said_to_have_
     assert (ran.outcome.outcome, ran.outcome.error_code) == (Outcome.INFRA_ERROR, "setup_failed")
     assert ran.log == (
         "assay: the setup command ended after 480.00s\ninstalled\n"
-        "assay: its tree could not be brought back: the tree the command left cannot be read:"
-        " cannot read the work tree\n"
+        "assay: its tree could not be brought back: cannot read the work tree\n"
     )
     assert ran.records == (SetupRecord(ran.outcome.trial.trial_id, 480.0, ()),)
     assert _asked(ran.sandbox) == ["create", "setup", "destroy"]

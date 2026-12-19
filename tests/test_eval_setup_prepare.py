@@ -184,7 +184,7 @@ def test_a_command_that_ended_and_left_a_tree_that_cannot_be_read_is_said_to_hav
     spec = _spec(tmp_path / "w")
     backend = _backend(_Runs(), blinds)
     try:
-        with pytest.raises(TreeNotBroughtBack, match="cannot be read") as refused:
+        with pytest.raises(TreeNotBroughtBack, match="^cannot read the work tree$") as refused:
             backend.prepare(spec, ["make"], timeout=_TIMEOUT, max_output_bytes=4096)
     finally:
         os.chmod(spec.work_tree, 0o700)

@@ -571,9 +571,7 @@ class OpenShellBackend:
             # The command ended, and the tree it left cannot be listed to say what it changed.
             # How it ended goes back with the refusal, for the trial keeps the command's time
             # and what it said.
-            raise TreeNotBroughtBack(
-                f"the tree the command left cannot be read: {error}", result
-            ) from None
+            raise TreeNotBroughtBack(str(error), result) from None
         return result, roots(changed(before, after))
 
     def _what_was_said(
