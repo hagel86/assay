@@ -17,16 +17,19 @@ from unittest import mock
 
 import pytest
 from test_eval_run import _adapter_factory, _seed_env
+from test_eval_run_outcomes import _graded
 
 import assay.eval.run as run_module
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.eval.config import config_hash_without_budget, parse_eval_config
-from assay.eval.run import RunOutcome, run_cli_eval
+from assay.eval.grader import Grader
+from assay.eval.run import RunOutcome, run_eval, run_cli_eval
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
 from assay.testing.fake_sandbox import FakeBackend
+from assay.testing.fake_testrunner import FakeTestRunner
 
 _SERVER = {"name": "memory", "command": ["node", "{bundle_dir}/memory/index.js"]}
 _HOOK = {"event": "Stop", "command": ["true"]}
@@ -458,3 +461,45 @@ def test_the_grader_is_built_of_the_config(tmp_path: Path, monkeypatch: pytest.M
 
     assert code == 0
     assert built == [plain]
+
+
+def test_a_dry_run_of_run_eval_itself_refuses_as_a_run_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, trees = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, arms=(_arm({"mcp_servers": [_SERVER]}),))
+    sandbox = FakeBackend()
+
+    said = run_eval(
+        cfg,
+        dry_run=True,
+        adapter_factory=_adapter_factory(0),
+        sandbox=sandbox,
+        trees=trees,
+        grader=_graded(0),
+    )
+
+    assert said.status == "failed"
+    assert said.exit_code == 1
+    read = capsys.readouterr()
+    assert "arm one: the cli adapter has no way to give a harness MCP servers: mcp_args" in read.err
+    assert sandbox.calls == []
+    _holds_no_run(cfg)
+
+
+def test_a_dry_run_says_of_a_setup_command_no_task_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plain, trees = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, setup=(SourceSetup("src-gone", ("make", "deps")),))
+
+    said = run_eval(
+        cfg,
+        dry_run=True,
+        adapter_factory=_adapter_factory(0),
+        sandbox=FakeBackend(),
+        trees=trees,
+        grader=_graded(0),
+    )
+
+    assert said.status == "dry_run"
+    assert said.exit_code == 0
+    assert "no selected task is from it" in capsys.readouterr().err
