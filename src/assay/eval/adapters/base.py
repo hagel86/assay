@@ -145,6 +145,16 @@ def check_adapter_contract(adapter: HarnessAdapter, ctx: TrialContext) -> None:
         assert not looks_like_credential(val), (
             f"adapter.invocation embedded a credential in env[{key!r}]"
         )
+    # The files are written among the trial's inputs before any sandbox is made, so the
+    # placeholder is nowhere to be filled there: written into one, the credential's stand-in
+    # is kept with the trial, and so is a word nothing will fill.
+    for name, held in inv1.files.items():
+        said = held.decode("utf-8", errors="replace")
+        if placeholder and placeholder in said:
+            raise AssertionError(f"adapter.invocation embedded a credential in {name!r}")
+        for word in ("{credential}", "{base_url}"):
+            if word in said:
+                raise AssertionError(f"adapter.invocation left {word} unfilled in {name!r}")
 
     for sample in ("", "not json", '{"usage": {"input_tokens": 1'):
         rep = adapter.report(
