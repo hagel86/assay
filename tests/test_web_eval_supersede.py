@@ -160,6 +160,35 @@ def test_a_superseded_run_makes_no_point_of_its_own_in_the_table(
     assert "1 superseded run of this cohort is left out" in default
 
 
+def test_a_cohort_of_only_superseded_runs_says_so_and_offers_the_link(
+    site: Site, tmp_path: Path
+) -> None:
+    """A cohort whose every run was set aside draws no timeline, and the page still says
+    what was left out and where to ask for it."""
+    _supersede(tmp_path, DAY, by=RUN)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(MARK_AT)) as catalog:
+        store = EvalStore(catalog)
+        store.set_run_status(RUN, "finished")
+        store.supersede(RUN, reason=WHY, by=DAY)
+    page = site.get(f"/eval/trends?cohort={HASH}:{HASH}&facet=model&fixed=fake").text
+    assert "No points to plot" in page
+    assert "2 superseded runs of this cohort are left out" in page
+    assert "superseded=1" in page
+
+
+def test_a_reason_holding_markup_is_escaped(site: Site, tmp_path: Path) -> None:
+    """A reason is data, not markup: the runs list and the run's own page say it escaped."""
+    why = "say <script>alert(1)</script>"
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(MARK_AT)) as catalog:
+        EvalStore(catalog).supersede(DAY, reason=why, by=RUN)
+    page = site.get("/eval/").text
+    assert "&lt;script&gt;" in page
+    assert "<script>" not in page
+    page = site.get(f"/eval/run/{DAY}").text
+    assert "&lt;script&gt;" in page
+    assert "<script>alert" not in page
+
+
 def test_a_run_marked_after_the_fact_keeps_its_page_and_its_report(
     site: Site, tmp_path: Path
 ) -> None:
@@ -210,39 +239,6 @@ def test_two_superseded_runs_of_one_cohort_are_said_in_the_plural_and_the_link(
         f'href="/eval/trends?cohort={cohort}&amp;facet=model&amp;fixed=fake'
         '&amp;superseded=1">Draw superseded runs</a>'
     ) in page
-
-
-def _old_plural(site: Site, tmp_path: Path) -> None:
-    _supersede(tmp_path, DAY, by=RUN)
-    config = load_eval_config(tmp_path / "assay-eval.yaml")
-    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(MARK_AT)) as catalog:
-        store = EvalStore(catalog)
-        store.create_run(
-            run_id="other-2026-12-13",
-            config_hash="sha256:" + "a" * 64,
-            config_blob=catalog.put_blob(b"{}"),
-            task_set_hash="sha256:" + "e" * 64,
-            prompt_hash="sha256:" + "e" * 64,
-            seed=11,
-            sandbox_backend="docker",
-            budget_json="{}",
-            assay_version="0.1.0",
-        )
-        store.add_arm(
-            EvalArm("other-2026-12-13", "arm-a", "h", "fake", "1.0", None, None, "m1", "{}")
-        )
-        store.set_run_status("other-2026-12-13", "finished")
-        store.supersede("other-2026-12-13", reason=WHY, at=MARK_AT)
-        cohort_runs = [run.run_id for run in store.list_runs()]
-
-    page = site.get(f"/eval/trends?cohort={HASH}:{HASH}&facet=model&fixed=fake").text
-
-    assert "2 superseded runs of this cohort are left out" in page or (
-        # the second run is of another cohort; its leave-out is said in its own cohort view
-        "1 superseded run of this cohort is left out" in page and "other-2026-12-13" in cohort_runs
-    )
-    assert "cohort=" in page
-    _ = config
 
 
 def _flattened(page: str) -> str:
