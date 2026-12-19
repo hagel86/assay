@@ -100,8 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are written before any sandbox is made, so a server's command, environment, address and
   headers, and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which
   a sandbox gives after, nor a placeholder nothing fills; an argument may name them, being
-  filled as the command is. An address that holds a credential — a password in its user
-  information, or a user's name or a value of its query that looks like one — is refused. An
+  filled as the command is, whatever format spec or conversion follows it. An address that
+  holds a credential — a password in its user information, or a user's name, a value of its
+  query or a word bare in it that looks like one, read as it is written and as its
+  percent-encoding decodes — is refused, and so is one in no form to read. An
   adapter that knows no way to pass servers or hooks refuses them naming its harness, as the
   generic `cli` adapter does, and one that gives a command no extra arguments refuses them: a
   run with such an arm is refused before any trial. A server reached at an address is reached
