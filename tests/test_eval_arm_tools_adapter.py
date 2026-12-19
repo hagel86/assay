@@ -25,13 +25,10 @@ from assay.eval.types import EvalConfig, HarnessSpec, Hook, McpServer, ToolsSpec
 
 _COMMAND = ("/opt/harness/bin/claude", "-p", "--model", "{model}")
 _STREAM = ("--output-format", "stream-json", "--verbose")
-_PLACEHOLDER = "tok_placeholder_xyz"
 _SERVER = McpServer(
     "memory", ("node", "{bundle_dir}/memory/index.js"), (("MEMORY_DIR", "{workdir}/.memory"),)
 )
-_REMOTE = McpServer(
-    "docs", url="https://mcp.example.com/mcp", headers=(("Authorization", "Bearer {credential}"),)
-)
+_REMOTE = McpServer("docs", url="https://mcp.example.com/mcp", headers=(("X-Tenant", "docs"),))
 _HOOK = Hook("PreToolUse", ("python3", "{bundle_dir}/hooks/log.py"), "Write")
 _ARGS = ("--disallowedTools", "WebFetch")
 _SERVER_YAML: dict[str, Any] = {"name": "memory", "url": "https://mcp.example.com"}
@@ -98,7 +95,7 @@ def test_the_servers_and_the_hooks_are_given_to_claude_code_by_its_own_mechanism
             "docs": {
                 "type": "http",
                 "url": "https://mcp.example.com/mcp",
-                "headers": {"Authorization": f"Bearer {_PLACEHOLDER}"},
+                "headers": {"X-Tenant": "docs"},
             },
         }
     }
@@ -253,12 +250,13 @@ def test_an_adapter_that_says_nothing_of_tools_says_it_cannot_give_servers_and_h
     assert ClaudeCodeAdapter(_spec()).refused_tools() is None
 
 
-def test_the_extra_arguments_are_every_command_s_to_give() -> None:
-    inv = _Bare(HarnessSpec(name="bare", adapter="bare")).invocation(
-        _with(ToolsSpec(args=("--quick",)))
-    )
-
-    assert inv.argv == ("/bin/agent", "--model", "sonnet-4")
+def test_an_adapter_says_whether_it_gives_a_command_extra_arguments() -> None:
+    # The generic adapter gives them, and each built on it. An adapter of another kind gives
+    # none unless it says so: a run refuses an arm that names them on such a one before any
+    # trial, rather than record as given what the command never had.
+    assert CliAdapter(_spec()).gives_arguments() is True
+    assert ClaudeCodeAdapter(_spec()).gives_arguments() is True
+    assert _Bare(HarnessSpec(name="bare", adapter="bare")).gives_arguments() is False
 
 
 def test_what_is_said_of_a_run_whose_adapter_cannot_give_an_arm_its_tools() -> None:

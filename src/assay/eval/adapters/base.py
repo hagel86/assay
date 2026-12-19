@@ -100,6 +100,11 @@ class HarnessAdapter(ABC):
                 raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
         return (), {}
 
+    def gives_arguments(self) -> bool:
+        """Whether this adapter gives an arm's extra arguments to its harness's command. A
+        stub: the tests that say of each adapter whether it does fail on it."""
+        return False
+
     def bundle_version(self, bundle: str) -> str | None:
         """The version of the harness in ``bundle``, the path of its bundle directory, where the
         adapter knows where a bundle keeps it; None where it does not, as this default does.

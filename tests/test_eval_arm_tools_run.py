@@ -299,25 +299,45 @@ def test_the_report_is_asked_of_the_context_with_the_arm_s_tools_as_the_invocati
 ) -> None:
     adapter = _Noting()
 
-    _ran(tmp_path, adapters=lambda spec: adapter, bare=None, memory=_TOOLS)
+    # No argument is named: this adapter gives none, and a run would refuse the arm for them.
+    servers_and_hooks = {"mcp_servers": [_MEMORY], "hooks": [_HOOK]}
+    _ran(tmp_path, adapters=lambda spec: adapter, bare=None, memory=servers_and_hooks)
 
     # Once for each trial of each arm, and the arm's tools in every one.
     assert len(adapter.reported) == 2 * _OF_AN_ARM
-    assert set(adapter.reported) == {ToolsSpec(), _arm("memory", _TOOLS).tools}
+    assert set(adapter.reported) == {ToolsSpec(), _arm("memory", servers_and_hooks).tools}
 
 
-def test_an_arm_that_names_arguments_alone_is_not_refused_for_them(tmp_path: Path) -> None:
+def test_an_arm_that_names_arguments_alone_has_them_added_to_its_command(tmp_path: Path) -> None:
+    cfg, sandbox, run_id = _ran(tmp_path, quiet={"args": ["--quiet", "--effort", "low"]})
+
+    said = {arm: argv for arm, _, argv in _trials_of(cfg, sandbox, run_id)}
+
+    assert said["quiet"] == (*_CLAUDE[:3], "m", "--quiet", "--effort", "low", *_STREAM)
+
+
+def test_a_run_with_an_arm_naming_arguments_where_no_adapter_gives_them_is_refused(
+    tmp_path: Path,
+) -> None:
+    # Such an adapter would run the command without them, and the run would keep them as
+    # given. Refused before any trial, as an arm naming a server its adapter cannot give is.
     plain, trees = _seed_env(tmp_path, n_tasks=2)
-    cfg = replace(
-        plain,
-        arms=tuple(
-            replace(arm, tools=_arm(arm.id, {"args": ["--quiet"]}).tools) for arm in plain.arms
-        ),
+    arms = tuple(
+        replace(arm, tools=_arm(arm.id, {"args": ["--quiet"]}).tools) for arm in plain.arms
     )
+    cfg = replace(plain, arms=arms)
+    # Scripted for a run that would go on: nothing of it is asked for.
+    sandbox = _sandbox(_OF_AN_ARM * len(arms))
 
-    out = _run(cfg, trees, _sandbox(_OF_AN_ARM * 2), adapters=_adapter_factory(8))
+    out = _run(cfg, trees, sandbox, adapters=_adapter_factory(8))
 
-    assert (out.exit_code, out.completed_trials) == (0, _OF_AN_ARM * 2)
+    assert (out.exit_code, out.message) == (
+        1,
+        f"arm {arms[0].id}: the fake adapter gives a command no extra arguments (harness fake)",
+    )
+    assert sandbox.calls == []
+    with FileCatalog(plain.catalog_path()) as cat:
+        assert EvalStore(cat).list_runs() == ()
 
 
 # --- what is recorded ---------------------------------------------------------------------------

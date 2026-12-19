@@ -37,7 +37,7 @@ _SERVER = {
 _REMOTE = {
     "name": "docs",
     "url": "https://mcp.example.com/mcp",
-    "headers": {"Authorization": "Bearer {credential}"},
+    "headers": {"X-Tenant": "docs"},
 }
 _HOOK = {
     "event": "PreToolUse",
@@ -326,9 +326,7 @@ def test_a_tools_block_that_cannot_be_read_is_refused_naming_what_is_wrong(
 _SERVER_T = McpServer(
     "memory", ("node", "{bundle_dir}/memory/index.js"), (("MEMORY_DIR", "{workdir}/.memory"),)
 )
-_REMOTE_T = McpServer(
-    "docs", url="https://mcp.example.com/mcp", headers=(("Authorization", "Bearer {credential}"),)
-)
+_REMOTE_T = McpServer("docs", url="https://mcp.example.com/mcp", headers=(("X-Tenant", "docs"),))
 _HOOK_T = Hook("PreToolUse", ("python3", "{bundle_dir}/hooks/log.py"), "Write")
 _LOCAL = McpServer("memory", ("node", "x.js"))
 
@@ -395,3 +393,126 @@ def test_the_tools_stand_in_the_config_s_form_only_where_any_is_named() -> None:
     assert '"tools":{"args":["--quiet"],"hooks":[],"mcp_servers":[]}' in canonical_json(
         parse_eval_config(_doc(tools={"args": ["--quiet"]}))
     )
+
+
+# --- what a server's and a hook's texts name ----------------------------------------------------
+
+
+_LATE = "names {{{named}}}, which a sandbox gives after the trial's inputs are written"
+
+
+@pytest.mark.parametrize(
+    ("tools", "path", "named"),
+    [
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "command": ["node", "{credential}/x.js"]}]},
+            "arms[0].tools.mcp_servers[0].command[1]",
+            "credential",
+            id="a-server-s-command",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "env": {"TOKEN": "{credential}"}}]},
+            "arms[0].tools.mcp_servers[0].env.TOKEN",
+            "credential",
+            id="a-server-s-environment",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"Authorization": "Bearer {credential}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.Authorization",
+            "credential",
+            id="a-server-s-headers",
+        ),
+        pytest.param(
+            {"mcp_servers": [{"name": "docs", "url": "https://{base_url}/mcp"}]},
+            "arms[0].tools.mcp_servers[0].url",
+            "base_url",
+            id="a-server-s-address",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "command": ["sh", "-c", "curl {base_url}/x"]}]},
+            "arms[0].tools.hooks[0].command[2]",
+            "base_url",
+            id="a-hook-s-command",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "matcher": "{credential}"}]},
+            "arms[0].tools.hooks[0].matcher",
+            "credential",
+            id="a-hook-s-matcher",
+        ),
+    ],
+)
+def test_a_server_s_or_a_hook_s_text_names_no_placeholder_a_sandbox_gives(
+    tools: Any, path: str, named: str
+) -> None:
+    # A server's and a hook's are written among the trial's inputs before any sandbox is
+    # made. The gateway's address and the session's placeholder are the sandbox's to give
+    # after: in the file they would stand empty, and the harness would read them so.
+    assert _refused(tools) == (f"{path}: {_LATE.format(named=named)}",)
+
+
+def test_an_argument_may_name_what_a_sandbox_gives() -> None:
+    # Added to the command, it is filled as the command is, after the sandbox is made.
+    args = ["--session", "{credential}", "--gateway", "{base_url}"]
+
+    assert _arm(_doc(tools={"args": args})).tools == ToolsSpec(args=tuple(args))
+
+
+@pytest.mark.parametrize(
+    ("tools", "path"),
+    [
+        pytest.param(
+            {"mcp_servers": [{"name": "docs", "url": "https://{nope}.example.com/mcp"}]},
+            "arms[0].tools.mcp_servers[0].url",
+            id="a-server-s-address",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "matcher": "{nope}"}]},
+            "arms[0].tools.hooks[0].matcher",
+            id="a-hook-s-matcher",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "env": {"{nope}": "x"}}]},
+            "arms[0].tools.mcp_servers[0].env.{nope}",
+            id="a-server-s-environment-s-key",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X-{nope}": "x"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X-{nope}",
+            id="a-server-s-headers-name",
+        ),
+    ],
+)
+def test_a_server_s_or_a_hook_s_text_names_no_placeholder_nothing_fills(
+    tools: Any, path: str
+) -> None:
+    # Refused as the config loads, and not as every trial fails where its harness is asked
+    # for an invocation.
+    assert _refused(tools) == (f"{path}: unknown placeholder '{{nope}}'",)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(
+            "https://mcp.example.com/mcp?token=ghp_0123456789abcdefghij", id="a-query-s-value"
+        ),
+        pytest.param("https://user:hunter2@mcp.example.com/mcp", id="a-password"),
+        pytest.param("https://ghp_0123456789abcdefghij@mcp.example.com/mcp", id="the-user-s-name"),
+    ],
+)
+def test_an_address_that_holds_a_credential_is_refused_as_a_word_holding_one_is(url: str) -> None:
+    # Kept with the run and written into the sandbox as it is, an address is refused where a
+    # word would be.
+    assert _refused({"mcp_servers": [{"name": "docs", "url": url}]}) == (
+        "arms[0].tools.mcp_servers[0].url: looks like it holds a credential",
+    )
+
+
+@pytest.mark.parametrize(
+    "url", ["https://user@mcp.example.com/mcp", "https://mcp.example.com/mcp?id=5&v=1"]
+)
+def test_an_address_with_a_user_s_name_or_a_query_holds_no_credential(url: str) -> None:
+    (server,) = _arm(_doc(tools={"mcp_servers": [{"name": "docs", "url": url}]})).tools.mcp_servers
+
+    assert server.url == url
