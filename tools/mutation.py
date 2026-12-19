@@ -93,6 +93,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -309,7 +310,7 @@ def _touched_functions(root: Path, base: str, name: str) -> tuple[str, ...] | No
     return tuple(sorted(touched)) or None
 
 
-def _mutant_names(root: Path, name: str) -> list[str]:
+def _mutant_names(root: Path, name: str) -> tuple[str, ...]:
     """The names mutmut's generator gives the mutants of the source file ``name`` under
     ``root``, as it gives them: without the module, ``x_f__mutmut_1``. A file that cannot be
     read, or that mutmut refuses, fails the run and is named, as one that does not parse is.
@@ -321,12 +322,20 @@ def _mutant_names(root: Path, name: str) -> list[str]:
         raise MutationError(f"{name}: not text ({error})") from error
     except OSError as error:
         raise MutationError(f"{name}: cannot be read ({error})") from error
+    return _generated(name, text)
+
+
+@functools.cache
+def _generated(name: str, text: str) -> tuple[str, ...]:
+    """The mutants of the file ``name`` holding ``text``, made once for that content in a run.
+    For a large file the generating is the slow step of a plan, and a plan asks twice — which
+    functions have mutants, and how many each — as a shard job does again for its part."""
     try:
         from mutmut.mutation.file_mutation import mutate_file_contents
     except ImportError as error:
         raise MutationError("mutmut is not installed: uv sync --all-groups") from error
     try:
-        return list(mutate_file_contents(name, text).mutant_names)
+        return tuple(mutate_file_contents(name, text).mutant_names)
     except Exception as error:  # mutmut's ways of refusing a file are its own
         raise MutationError(f"{name}: mutmut makes no mutant of it ({error})") from error
 

@@ -377,6 +377,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the run 36m00s; in eight, of 144 to 147 mutants, the slowest took 22m13s and the run 23m01s.
   About nine minutes of a shard go before its mutants begin to run, so that is the floor a shard
   has now.
+- `tools.mutation` asks mutmut's generator for a changed file's mutants once in a run. Its plan
+  asked twice — once to learn which of a file's functions have any, and once to count and name
+  them per function — and a shard job, which makes the plan again before it cuts its part out,
+  asked as much again. Measured on one machine over one changed file of 1,576 mutants, twice
+  before and twice after: the plan step took 48.3 s and 48.5 s, and takes 24.1 s and 24.5 s.
+  What a shard spends before its first mutant is otherwise mutmut's own, and is as it was: in
+  every shard one statistics session over the whole test suite, a clean run of the tests of its
+  functions and a forced-fail check. No mutant is judged less: the same names are asked for.
 - The clone a run makes of a source reached over a transport (`https://`, `ssh://`,
   `git@host:path`) is kept between runs, in a directory of the catalog's own inside one of
   the account's under the system's temporary directory (both with no access for any other
