@@ -20,10 +20,15 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from assay.collect.record import strip_html_comments
-from assay.trackers.base import Candidate, TicketComment
+from assay.trackers.base import Candidate, DevLink, TicketComment
 
 CLOSING_SOURCE = "closing_reference"  # link_sources value of step 1
 REGEX_SOURCE = "regex"  # link_sources value of step 2
+DEV_PANEL_SOURCE = "dev_panel"  # link_sources value of a ticket's development panel
+
+# The key pattern a jira tracker links by when neither the tracker nor the source
+# configures one: a Jira project key, upper case letters and digits, a dash, a number.
+JIRA_KEY_PATTERN = r"\b([A-Z][A-Z0-9]+-\d+)\b"
 
 CLOSING_KEYWORDS: tuple[str, ...] = (
     "close",
@@ -181,12 +186,22 @@ def hints_before(
     )
 
 
+def dev_panel_link(links: Sequence[DevLink], *, repo: str, number: int) -> bool:
+    """Whether the ticket's development panel holds the candidate's pull: an entry
+    whose pull number is the candidate's and whose URL path is ``/{owner}/{repo}/
+    pull/{number}`` for the candidate's repository, compared without case."""
+    raise NotImplementedError("dev_panel_link")
+
+
 __all__ = [
     "CLOSING_KEYWORDS",
     "CLOSING_SOURCE",
+    "DEV_PANEL_SOURCE",
+    "JIRA_KEY_PATTERN",
     "Link",
     "LinkAmbiguous",
     "REGEX_SOURCE",
+    "dev_panel_link",
     "hints_before",
     "link",
     "link_keys",

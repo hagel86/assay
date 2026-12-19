@@ -39,7 +39,9 @@ class ProviderRequest:
     """What a provider or tracker factory is given when the run builds one.
 
     ``token`` is the value the source's ``auth`` reference resolved to and ``token_name``
-    its name: rate-limit budgets are shared per (host, token name).
+    its name: rate-limit budgets are shared per (host, token name). ``username`` is the
+    value a tracker's ``username_env`` resolved to, for the trackers that authenticate
+    with a username beside the token.
     """
 
     source: SourceConfig
@@ -49,6 +51,7 @@ class ProviderRequest:
     rate_limit: RateLimitConfig
     backend: Backend
     sleep: Callable[[float], None]
+    username: str | None = None
 
 
 ProviderFactory = Callable[[ProviderRequest], SourceProvider]
@@ -110,6 +113,12 @@ def _github_issues(tracker: IssueTrackerConfig, request: ProviderRequest) -> Iss
     )
 
 
+def _jira(tracker: IssueTrackerConfig, request: ProviderRequest) -> IssueTracker | None:
+    """Jira Cloud: the site its ``host`` names, the Basic credential of its own
+    ``username_env`` and ``token_env``, the client carrying no token of its own."""
+    raise NotImplementedError("_jira")
+
+
 def _default_runner() -> TestRunner:
     return DockerTestRunner()
 
@@ -123,7 +132,11 @@ def _default_backend() -> Backend:
 
 
 _PROVIDERS: dict[str, ProviderFactory] = {"github": _github}
-_TRACKERS: dict[str, TrackerFactory] = {"none": _none_tracker, "github_issues": _github_issues}
+_TRACKERS: dict[str, TrackerFactory] = {
+    "none": _none_tracker,
+    "github_issues": _github_issues,
+    "jira": _jira,
+}
 _RUNNER: Callable[[], TestRunner] = _default_runner
 _BUILD_PROCESS: Callable[[], ProcessRunner] = _default_build_process
 _BACKEND: Callable[[], Backend] = _default_backend

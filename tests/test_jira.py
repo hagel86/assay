@@ -1,0 +1,831 @@
+"""The ``jira`` tracker: the ticket mapping, the development panel, Basic
+authentication, the typed errors, the built-in key pattern, and the run and pipeline
+wiring that builds the tracker and probes it once.
+
+Every scripted response lives under ``tests/fixtures/jira/``, written by hand in the
+shapes the Jira Cloud REST v3 documents describe (a fake site's data only); the adapter
+runs against the real ``HttpClient`` over a scripted backend, never a socket.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import GitRepo
+from test_collect_cli import source_entry, write_config
+from test_collect_pipeline import History, decision_of, good, make_effective, record_of, run_once
+from test_transport import ScriptedBackend
+
+import assay.collect.registry as registry
+from assay.catalog.records import TrackerInfo
+from assay.catalog.store import FileCatalog
+from assay.cli import main
+from assay.collect.record import build_statement
+from assay.config.loader import load_config
+from assay.config.schema import IssueTrackerConfig, RateLimitConfig, RetryConfig
+from assay.sources.base import Commit, SourceProvider
+from assay.testing.fake_testrunner import FakeTestRunner
+from assay.testing.fake_tracker import FakeTracker
+from assay.trackers.base import Candidate, DevLink
+from assay.trackers.jira import JiraCloud, JiraDataError
+from assay.trackers.linking import (
+    DEV_PANEL_SOURCE,
+    JIRA_KEY_PATTERN,
+    REGEX_SOURCE,
+    LinkAmbiguous,
+    dev_panel_link,
+)
+from assay.transport import HttpClient, RateLimiters, Response
+from assay.transport.http import AuthError, HttpStatusError
+
+HOST = "example.atlassian.net"
+ROOT = f"https://{HOST}/rest/api/3"
+USER = "collector-bot@example.invalid"  # made up: no real account holds it
+TOKEN = "jira-tok-7f3Kq9WmZx"  # made up: no real credential has this shape
+REPO = "acme/payments-core"
+MYSELF_URL = f"{ROOT}/myself"
+ISSUE_URL = f"{ROOT}/issue/PAY-12"
+PANEL_URL = (
+    f"https://{HOST}/rest/dev-status/1.0/issue/detail"
+    "?issueId=10010&applicationType=GitHub&dataType=pullrequest"
+)
+COMMENTS_URL = f"{ROOT}/issue/PAY-12/comment"
+COMMENTS_PAGE_0 = f"{COMMENTS_URL}?orderBy=created&startAt=0&maxResults=100"
+COMMENTS_PAGE_2 = f"{COMMENTS_URL}?orderBy=created&startAt=2&maxResults=100"
+TICKET_CREATED = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)  # the +0530 stamp's instant
+FIRST_COMMIT = datetime(2026, 11, 2, 10, 30, tzinfo=UTC)
+TICKET_BODY = "Charges time out, then refunds lag behind.\n\n- retry the refund"
+
+FIXTURES = Path(__file__).parent / "fixtures" / "jira"
+
+
+def served(name: str) -> Any:
+    """A scripted body, written by hand in the documented shape of its endpoint."""
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def page(body: Any, status: int = 200) -> Response:
+    return Response(status, {}, json.dumps(body).encode("utf-8"))
+
+
+def raw(status: int, body: bytes) -> Response:
+    return Response(status, {}, body)
+
+
+def basic_header() -> str:
+    """The Authorization header the two values build."""
+    joined = f"{USER}:{TOKEN}".encode()
+    return "Basic " + base64.b64encode(joined).decode("ascii")
+
+
+def tracker(backend: ScriptedBackend, **overrides: Any) -> JiraCloud:
+    """The adapter over the scripted backend; the client holds no token — Basic rides
+    the adapter's own header."""
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=overrides.pop("clock", time.time),
+        sleep=overrides.pop("sleep", lambda seconds: None),
+        rng=lambda: 0.5,
+    )
+    overrides.setdefault("username", USER)
+    overrides.setdefault("token", TOKEN)
+    return JiraCloud(REPO, client, host=HOST, **overrides)
+
+
+def candidate(first_commit_at: datetime | None = None, **kw: Any) -> Candidate:
+    return Candidate(
+        repo=REPO,
+        pull_number=5,
+        title="Fix refund lag",
+        body="See PAY-12",
+        commit_messages=("fix refund lag",),
+        first_commit_at=first_commit_at,
+        **kw,
+    )
+
+
+def resolved_of(backend: ScriptedBackend, **overrides: Any) -> Any:
+    return tracker(backend, **overrides).resolve(candidate())
+
+
+def issue_flow(*panel: Response) -> list[Response]:
+    """The responses one resolve reads: the issue, the panel, the two comment pages."""
+    return [
+        page(served("issue")),
+        *panel,
+        page(served("comments_page1")),
+        page(served("comments_page2")),
+    ]
+
+
+# --- the pure development-panel match --------------------------------------------
+
+
+def the_pull_link(url: str) -> DevLink:
+    return DevLink(kind="pull", sha=None, pull_number=5, url=url)
+
+
+def test_the_panel_holding_the_pull_is_matched_without_case() -> None:
+    assert dev_panel_link(
+        [the_pull_link("https://github.com/acme/payments-core/pull/5")], repo=REPO, number=5
+    )
+    assert dev_panel_link(
+        [the_pull_link("https://github.com/ACME/Payments-Core/pull/5")], repo=REPO, number=5
+    )
+
+
+def test_a_panel_link_of_another_repository_or_number_is_not_the_candidate_s() -> None:
+    links = [the_pull_link("https://github.com/acme/payments-core/pull/5")]
+    assert not dev_panel_link(links, repo=REPO, number=6)
+    assert not dev_panel_link(
+        [DevLink("pull", None, 99, "https://github.com/acme/other/pull/99")],
+        repo=REPO,
+        number=99,
+    )
+    assert not dev_panel_link(
+        [DevLink("commit", "abc123", None, f"https://github.com/{REPO}/commit/abc123")],
+        repo=REPO,
+        number=5,
+    )
+    assert not dev_panel_link([], repo=REPO, number=5)
+
+
+def test_a_url_that_is_not_this_repository_s_pull_matches_nothing() -> None:
+    weird = [
+        the_pull_link("https://github.com/acme/payments-core/pull/5/commits"),
+        the_pull_link("https://github.com/other/placements/pull/5"),
+        the_pull_link("not a url at all"),
+        the_pull_link("https://github.com/acme/payments-core/issues/5"),
+    ]
+    assert not dev_panel_link(weird, repo=REPO, number=5)
+
+
+# --- the probe -------------------------------------------------------------------
+
+
+def test_the_probe_reads_myself_once_with_the_basic_header() -> None:
+    backend = ScriptedBackend(page(served("myself")))
+
+    tracker(backend).probe()
+
+    assert [(method, url) for method, url, _ in backend.calls] == [("GET", MYSELF_URL)]
+    headers = backend.calls[0][2]
+    assert headers["Accept"] == "application/json"
+    assert headers["Authorization"] == basic_header()
+    assert TOKEN not in backend.calls[0][1]
+
+
+def test_an_anonymous_tracker_sends_no_authorization_header() -> None:
+    backend = ScriptedBackend(page(served("myself")))
+
+    tracker(backend, username=None, token=None).probe()
+
+    headers = backend.calls[0][2]
+    assert "Authorization" not in headers, headers
+
+
+def test_a_username_without_a_token_authenticates_nothing() -> None:
+    # Only the pair builds the Basic header: half a credential is no credential, and
+    # must not be sent as one.
+    backend = ScriptedBackend(page(served("myself")))
+
+    tracker(backend, token=None).probe()
+
+    assert "Authorization" not in backend.calls[0][2], backend.calls[0][2]
+
+
+def test_a_401_on_the_probe_names_neither_value() -> None:
+    backend = ScriptedBackend(raw(401, b'{"message": "refused"}'))
+
+    with pytest.raises(AuthError) as raised:
+        tracker(backend).probe()
+
+    for text in (str(raised.value), repr(raised.value)):
+        assert USER not in text
+        assert TOKEN not in text
+    assert "401" in str(raised.value)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_refused_probe_raises(status: int) -> None:
+    backend = ScriptedBackend(raw(status, b"{}"))
+
+    with pytest.raises(HttpStatusError) as raised:
+        tracker(backend).probe()
+
+    assert str(status) in str(raised.value)
+
+
+# --- the ticket mapping ----------------------------------------------------------
+
+
+def test_resolve_maps_the_issue_endpoint_to_the_ticket() -> None:
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel"))))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None, "a pull whose key names a live ticket must resolve"
+    assert [call[1] for call in backend.calls] == [
+        ISSUE_URL,
+        PANEL_URL,
+        COMMENTS_PAGE_0,
+        COMMENTS_PAGE_2,
+    ]
+    assert resolved.ticket.key == "PAY-12"
+    assert resolved.ticket.title == "Refund lag after a timed-out charge"
+    assert resolved.ticket.body == TICKET_BODY
+    assert resolved.ticket.state == "In Progress"
+    assert resolved.ticket.project == "PAY"
+    assert resolved.ticket.created_at == TICKET_CREATED  # the +0530 stamp's instant
+    assert resolved.ticket.dev_links == (
+        DevLink("pull", None, 5, "https://github.com/acme/payments-core/pull/5"),
+    )
+    assert resolved.link_sources == (DEV_PANEL_SOURCE,)
+    assert resolved.hints == ()  # no first-commit time, no hints
+
+
+def test_the_panel_having_another_repository_s_pull_leaves_the_regex_source() -> None:
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel_other"))))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None
+    assert resolved.link_sources == (REGEX_SOURCE,)
+    assert resolved.ticket.dev_links == (
+        DevLink("pull", None, 99, "https://github.com/acme/other-repo/pull/99"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "at"),
+    [(raw(403, b'{"message": "no development tools"}'), "403"), (raw(404, b"{}"), "404")],
+)
+def test_a_panel_that_cannot_be_read_leaves_the_regex_source(answer: Response, at: str) -> None:
+    backend = ScriptedBackend(*issue_flow(answer))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None
+    assert resolved.link_sources == (REGEX_SOURCE,)
+    assert resolved.ticket.dev_links == ()
+    assert [call[1] for call in backend.calls] == [
+        ISSUE_URL,
+        PANEL_URL,
+        COMMENTS_PAGE_0,
+        COMMENTS_PAGE_2,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "at"),
+    [
+        (b"<html>not json</html>", "not JSON"),
+        (b'["a list", "not an object"]', "a list"),
+        (b'{"translates": {}}', "no detail"),
+        (b'{"detail": "a string"}', "a string detail"),
+        (b'{"detail": [{"pullRequests": 7}]}', "pullRequests not a list"),
+    ],
+)
+def test_a_panel_of_another_shape_is_no_tracker_side_link(body: bytes, at: str) -> None:
+    backend = ScriptedBackend(
+        page(served("issue")),
+        Response(200, {}, body),
+        page(served("comments_page1")),
+        page(served("comments_page2")),
+    )
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None
+    assert resolved.link_sources == (REGEX_SOURCE,)
+    assert resolved.ticket.dev_links == ()
+
+
+def test_a_401_on_the_panel_raises() -> None:
+    backend = ScriptedBackend(page(served("issue")), raw(401, b'{"message": "refused"}'))
+
+    with pytest.raises(AuthError):
+        resolved_of(backend)
+
+
+# --- inaccessible issues ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_refused_issue_is_no_ticket(status: int) -> None:
+    # One ticket's restriction (403) or one gone (404) is not the source's error: the
+    # pull skips as no_linked_ticket instead of stalling its source forever. This is
+    # where jira differs from github_issues, whose 403 aborts the source.
+    backend = ScriptedBackend(raw(status, b'{"message": "restricted"}'))
+
+    reader = tracker(backend)
+
+    assert reader.resolve(candidate()) is None
+    assert [call[1] for call in backend.calls] == [ISSUE_URL]
+
+
+def test_no_key_at_all_never_reaches_the_host() -> None:
+    backend = ScriptedBackend()
+
+    reader = tracker(backend)
+
+    assert (
+        reader.resolve(Candidate(repo=REPO, pull_number=5, title="nothing linked", body="")) is None
+    )
+    assert backend.calls == []
+
+
+# --- comments --------------------------------------------------------------------
+
+
+def test_comments_come_from_both_pages_and_the_cut_and_the_ghost_hold() -> None:
+    # Comment 10001 is written before the first commit and is a hint; its author is
+    # gone, so it reads as the ghost. Comment 10002 stands at the first commit itself
+    # and comment 10003 was edited after it — neither is a hint.
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel"))))
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == ["10001"]
+    assert [comment.author for comment in resolved.hints] == ["ghost"]
+    assert [comment.body for comment in resolved.hints] == ["Seen on the second gateway too."]
+    assert [comment.created_at for comment in resolved.hints] == [
+        datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
+    ]
+
+
+def one_comment_page(comments: list[dict[str, Any]], **page_extra: Any) -> dict[str, Any]:
+    return {
+        "startAt": 0,
+        "maxResults": 100,
+        "total": len(comments),
+        "comments": comments,
+        **page_extra,
+    }
+
+
+def test_a_page_saying_last_stops_the_paging() -> None:
+    body = one_comment_page([served("comments_page1")["comments"][0]], isLast=True)
+    backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), page(body))
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
+
+
+def test_a_total_reached_stops_the_paging() -> None:
+    body = one_comment_page([served("comments_page2")["comments"][0]])
+    backend = ScriptedBackend(page(served("issue")), page(served("dev_panel")), page(body))
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
+
+
+def test_a_comment_page_without_comments_ends_the_read() -> None:
+    backend = ScriptedBackend(
+        page(served("issue")), page(served("dev_panel")), page(one_comment_page([]))
+    )
+
+    resolved = tracker(backend).resolve(candidate(first_commit_at=FIRST_COMMIT))
+
+    assert resolved is not None
+    assert resolved.hints == ()
+    assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
+
+
+# --- untrusted input -------------------------------------------------------------
+
+
+def test_a_body_that_is_not_json_is_the_typed_error() -> None:
+    backend = ScriptedBackend(raw(200, b"<html>not json</html>"))
+
+    with pytest.raises(JiraDataError) as raised:
+        resolved_of(backend)
+
+    assert "/rest/api/3/issue/PAY-12" in str(raised.value)
+    assert "not valid JSON" in str(raised.value)
+
+
+def test_an_issue_without_fields_is_the_typed_error() -> None:
+    backend = ScriptedBackend(page({"id": "10010", "key": "PAY-12"}))
+
+    with pytest.raises(JiraDataError) as raised:
+        resolved_of(backend)
+
+    assert "/rest/api/3/issue/PAY-12" in str(raised.value)
+
+
+@pytest.mark.parametrize("created", ["yesterday", "2026-11-01T15:30:00.000", 1730000000])
+def test_a_stamp_that_is_not_a_stamp_is_the_typed_error(created: Any) -> None:
+    issue = served("issue")
+    issue["fields"]["created"] = created
+    backend = ScriptedBackend(page(issue), page(served("dev_panel")))
+
+    with pytest.raises(JiraDataError) as raised:
+        resolved_of(backend)
+
+    assert "/rest/api/3/issue/PAY-12" in str(raised.value)
+    assert "created" in str(raised.value)
+
+
+def test_a_comment_page_of_another_shape_is_the_typed_error() -> None:
+    backend = ScriptedBackend(
+        page(served("issue")),
+        page(served("dev_panel")),
+        page({"startAt": 0, "total": 0}),  # no comments field at all
+    )
+
+    with pytest.raises(JiraDataError) as raised:
+        resolved_of(backend)
+
+    assert "/rest/api/3/issue/PAY-12/comment" in str(raised.value)
+
+
+# --- linking ---------------------------------------------------------------------
+
+
+def test_link_keys_uses_the_built_in_pattern_when_nothing_is_configured() -> None:
+    backend = ScriptedBackend()
+
+    reader = tracker(backend)
+
+    assert reader.link_keys(candidate()) == ("PAY-12",)
+    assert (
+        reader.link_keys(Candidate(repo=REPO, pull_number=5, title="no key", body="and none")) == ()
+    )
+    assert backend.calls == []  # the linking step is pure
+
+
+def test_link_keys_uses_the_configured_patterns() -> None:
+    reader = tracker(ScriptedBackend(), link_patterns=(r"\b(OPS-\d+)\b",))
+
+    assert reader.link_keys(
+        Candidate(repo=REPO, pull_number=5, title="ops ticket OPS-3", body="")
+    ) == ("OPS-3",)
+
+
+def test_project_keys_filter_and_ambiguity_hold_as_for_github_issues() -> None:
+    reader = tracker(ScriptedBackend(), link_patterns=(r"\b([A-Z]+-\d+)\b",), project_keys=("PAY",))
+
+    assert reader.link_keys(candidate(body="PAY-12 and DOC-2")) == ("PAY-12",)
+    with pytest.raises(LinkAmbiguous):
+        reader.link_keys(candidate(body="PAY-12 and PAY-9"))
+
+
+def test_the_jira_key_pattern_is_the_documented_one() -> None:
+    # Pinned literally: the adapter falls back to it, so a quietly narrowed pattern
+    # would shrink the linking with it.
+    assert JIRA_KEY_PATTERN == r"\b([A-Z][A-Z0-9]+-\d+)\b"
+
+
+# --- transport through the real client -------------------------------------------
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_rate_limit_or_a_server_error_is_retried(status: int) -> None:
+    # The retry rides the real HttpClient: the call log shows the refused read and the
+    # one after it, of the same URL.
+    backend = ScriptedBackend(raw(status, b"{}"), *issue_flow(page(served("dev_panel"))))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None
+    assert [call[1] for call in backend.calls if call[1] == ISSUE_URL] == [ISSUE_URL, ISSUE_URL]
+
+
+def test_no_credential_rides_any_url_or_header_other_than_authorization() -> None:
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel"))))
+
+    resolved = resolved_of(backend)
+
+    assert resolved is not None
+    for _method, url, headers in backend.calls:
+        assert TOKEN not in url
+        assert USER not in url
+        for name, value in headers.items():
+            assert TOKEN not in name and TOKEN not in value
+            if name == "Authorization":
+                assert value == basic_header()
+            else:
+                assert USER not in value
+
+
+# --- the wiring: the request and the factory -------------------------------------
+
+
+def jira_source_entry(source_id: str, repo: str, **tracker_extra: Any) -> dict[str, Any]:
+    return source_entry(
+        source_id,
+        repo,
+        issue_tracker={
+            "type": "jira",
+            "host": HOST,
+            "auth": {
+                "method": "basic",
+                "username_env": "ASSAY_JIRA_USER",
+                "token_env": "ASSAY_JIRA_TOKEN",
+            },
+            **tracker_extra,
+        },
+    )
+
+
+def test_the_tracker_request_carries_the_username_of_username_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSAY_JIRA_USER", USER)
+    monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
+    config = write_config(tmp_path, [jira_source_entry("a", "acme/a")])
+    seen: list[Any] = []
+
+    def capture_tracker(tracker_cfg: Any, request: Any) -> Any:
+        seen.append(request)
+        return FakeTracker()
+
+    monkeypatch.setattr(registry, "_TRACKERS", {"jira": capture_tracker})
+
+    rc = main(["collect", "--config", str(config), "--dry-run"])
+
+    assert rc == 0
+    assert len(seen) == 1, seen
+    request = seen[0]
+    assert request.username == USER
+    assert (request.token, request.token_name) == (TOKEN, "ASSAY_JIRA_TOKEN")
+
+
+def request_of(tmp_path: Path, backend: ScriptedBackend, **source_extra: Any) -> Any:
+    """A ProviderRequest as a run builds it for a jira source, from a written config."""
+    loaded = load_config(write_config(tmp_path, [jira_source_entry("a", REPO, **source_extra)]))
+    return registry.ProviderRequest(
+        source=loaded.sources[0],
+        token=TOKEN,
+        token_name="ASSAY_JIRA_TOKEN",
+        username=USER,
+        retry=RetryConfig(),
+        rate_limit=RateLimitConfig(),
+        backend=backend,
+        sleep=lambda seconds: None,
+    )
+
+
+def test_the_factory_builds_the_cloud_adapter(tmp_path: Path) -> None:
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel"))))
+    request = request_of(tmp_path, backend)
+
+    built = registry.tracker_for(IssueTrackerConfig(type="jira", host=HOST), request)
+
+    assert isinstance(built, JiraCloud)
+    resolved = built.resolve(candidate())
+    assert resolved is not None
+    assert resolved.link_sources == (DEV_PANEL_SOURCE,)
+    assert [call[1] for call in backend.calls] == [
+        ISSUE_URL,
+        PANEL_URL,
+        COMMENTS_PAGE_0,
+        COMMENTS_PAGE_2,
+    ]
+    assert backend.calls[0][2]["Authorization"] == basic_header()
+
+
+def test_the_factory_falls_back_to_the_source_s_pull_links(tmp_path: Path) -> None:
+    request = request_of(tmp_path, ScriptedBackend())
+
+    built = registry.tracker_for(
+        IssueTrackerConfig(type="jira", host=HOST),
+        replace(request, source=replace(request.source, pull_links=(r"\b(OPS-\d+)\b",))),
+    )
+
+    assert built is not None
+    assert built.link_keys(Candidate(repo=REPO, pull_number=5, title="OPS-3", body="")) == (
+        "OPS-3",
+    )
+
+
+# --- the run and the pipeline ----------------------------------------------------
+
+
+@pytest.fixture
+def history(git_repo: GitRepo) -> History:
+    return History(git_repo)
+
+
+@pytest.fixture
+def catalog(tmp_path: Path) -> Iterator[FileCatalog]:
+    with FileCatalog(tmp_path / "catalog") as opened:
+        yield opened
+
+
+def jira_effective(**source_extra: Any) -> Any:
+    return make_effective(issue_tracker=IssueTrackerConfig(type="jira", host=HOST), **source_extra)
+
+
+def land_keyed(history: History, number: int, title: str) -> None:
+    """Merge pull ``number`` and give it the title the host would have it carry, with a
+    first commit at the instant the fixtures' comments are cut against."""
+    landed = history.land(number)
+    pull = landed.pull
+    merge = pull.merge_commit_sha
+    assert merge is not None  # a merged pull carries the commit its trees rebuild
+    commit = Commit(merge, (pull.base_sha,), FIRST_COMMIT, FIRST_COMMIT, f"pull {number}")
+    history.source.add_pull(
+        replace(pull, title=title),
+        files=landed.files,
+        commits=[commit],
+        merge_base=landed.merge_base,
+    )
+
+
+def jira_tracker(backend: ScriptedBackend) -> JiraCloud:
+    client = HttpClient(
+        backend,
+        limiters=RateLimiters(),
+        token=None,
+        token_name="ASSAY_JIRA_TOKEN",
+        retry=RetryConfig(max_attempts=2),
+        clock=time.time,
+        sleep=lambda seconds: None,
+        rng=lambda: 0.5,
+    )
+    return JiraCloud(REPO, client, host=HOST, username=USER, token=TOKEN)
+
+
+def test_a_jira_source_collects_its_ticket_and_its_hints(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    land_keyed(history, 1, "Fix refund lag PAY-12")
+    backend = ScriptedBackend(
+        page(served("myself")),
+        *issue_flow(page(served("dev_panel"))),
+    )
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=jira_effective(),
+        tracker=jira_tracker(backend),
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    assert [call[1] for call in backend.calls] == [
+        MYSELF_URL,  # the probe: once per run, before the first candidate links
+        ISSUE_URL,
+        PANEL_URL,
+        COMMENTS_PAGE_0,
+        COMMENTS_PAGE_2,
+    ]
+    record = record_of(catalog, 1)
+    assert record.tracker == TrackerInfo(
+        kind="jira",
+        host=HOST,
+        ticket_id="PAY-12",
+        ticket_created_at=TICKET_CREATED,
+        statement_source="ticket",
+        link_sources=(DEV_PANEL_SOURCE,),
+    )
+    assert catalog.get_blob(record.problem_statement_ref) == build_statement(
+        "Refund lag after a timed-out charge", TICKET_BODY, catalog.canary_id
+    ).encode("utf-8")
+    assert record.hints_ref is not None
+    assert catalog.get_blob(record.hints_ref) == b"Seen on the second gateway too."
+
+
+def test_a_pull_linking_no_key_skips_and_never_reaches_the_host(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    land_keyed(history, 1, "Fix refund lag PAY-12")
+    land_keyed(history, 2, "No ticket mentioned here")
+    backend = ScriptedBackend(
+        page(served("myself")),
+        *issue_flow(page(served("dev_panel"))),
+    )
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=jira_effective(),
+        tracker=jira_tracker(backend),
+    )
+
+    decision = decision_of(catalog, 2)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "no_linked_ticket",
+        "gate",
+    )
+    assert result.records == ("github:acme/payments-core:1",)
+    assert len([call for call in backend.calls if call[1] == MYSELF_URL]) == 1
+
+
+def test_two_counting_keys_are_link_ambiguous(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    land_keyed(history, 1, "PAY-4 and PAY-9 at once")
+    backend = ScriptedBackend(page(served("myself")))
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner([]),
+        tmp_path,
+        effective=jira_effective(),
+        tracker=jira_tracker(backend),
+    )
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "link_ambiguous",
+        "gate",
+    )
+    assert result.records == ()
+    assert [call[1] for call in backend.calls] == [MYSELF_URL]
+
+
+def test_an_inaccessible_issue_skips_the_pull(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    land_keyed(history, 1, "Fix refund lag PAY-12")
+    backend = ScriptedBackend(page(served("myself")), raw(403, b'{"message": "restricted"}'))
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner(good(1)),
+        tmp_path,
+        effective=jira_effective(),
+        tracker=jira_tracker(backend),
+    )
+
+    decision = decision_of(catalog, 1)
+    assert (decision.outcome, decision.code) == ("skipped", "no_linked_ticket")
+    assert result.records == ()
+    assert [call[1] for call in backend.calls] == [MYSELF_URL, ISSUE_URL]
+
+
+# --- the run through run_collect -------------------------------------------------
+
+
+def refused_probe_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: Response,
+) -> int:
+    """A run over a config whose jira tracker's probe is refused; the exit code. The
+    run's output must carry neither credential value."""
+    monkeypatch.setenv("ASSAY_JIRA_USER", USER)
+    monkeypatch.setenv("ASSAY_JIRA_TOKEN", TOKEN)
+    config = write_config(tmp_path, [jira_source_entry("a", "acme/a")])
+    backend = ScriptedBackend(answer)
+
+    def nowhere(request: Any) -> SourceProvider:
+        raise AssertionError("no listing is walked: the probe fires before the first candidate")
+
+    monkeypatch.setattr(registry, "_PROVIDERS", {"github": nowhere})
+    monkeypatch.setattr(registry, "_BACKEND", lambda: backend)
+
+    code = main(["collect", "--config", str(config)])
+    captured = capsys.readouterr()
+    assert USER not in captured.out + captured.err
+    assert TOKEN not in captured.out + captured.err
+    return code
+
+
+def test_a_401_on_the_probe_aborts_with_nothing_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = refused_probe_run(tmp_path, monkeypatch, capsys, raw(401, b'{"message": "no"}'))
+
+    assert code == 2
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        assert catalog.get_record("github:acme/a:1") is None
+        assert catalog.get_decision("github:acme/a:1") is None
+        assert catalog.get_watermark("a") is None
+
+
+def test_a_credential_reaches_no_output_when_the_site_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = refused_probe_run(tmp_path, monkeypatch, capsys, raw(500, b"nope"))
+
+    assert code == 2  # every retry is exhausted; the values rode no line of the output
