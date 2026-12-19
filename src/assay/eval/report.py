@@ -13,7 +13,7 @@ from assay.catalog.errors import CatalogError
 from assay.catalog.records import RecordFilter
 from assay.catalog.store import FileCatalog
 from assay.eval.cost import trial_costs
-from assay.eval.paired import mcnemar_exact, mde, paired_bootstrap_ci
+from assay.eval.paired import paired_bootstrap_ci, sign_flip_test
 from assay.eval.sandbox.base import EgressDenial
 from assay.eval.setup import NO_SETUP, setup_said
 from assay.eval.stats import (
@@ -723,8 +723,8 @@ def _resolve_baseline(
     store: EvalStore, run_id: str, baseline: str | bool | None
 ) -> tuple[str | None, bool]:
     """The baseline run a scorecard reads, and whether one was asked for at all: the run
-    named, where one is named; the newest baseline of the same task set, where none is; and
-    none where ``--no-baseline`` was given."""
+    named, where one is named; the newest baseline standing of the same task set, where
+    standing, where none is named; and none where ``--no-baseline`` was given."""
     if baseline is False:
         return None, False
     if isinstance(baseline, str):
@@ -733,7 +733,7 @@ def _resolve_baseline(
             raise EvalStoreError(f"run {baseline!r} is no baseline run")
         return named.run_id, True
     for one in store.list_runs():
-        if one.run_id != run_id and one.baseline_json is not None:
+        if one.run_id != run_id and one.baseline_json is not None and not one.superseded:
             found = store.get_run(one.run_id)
             if found is not None and found.task_set_hash == store.get_run(run_id).task_set_hash:  # type: ignore[union-attr]
                 return one.run_id, True
@@ -836,6 +836,7 @@ def _scorecard(
     baseline_run = store.get_run(baseline_id) if baseline_id else None
     if is_human_run(run):
         baseline_run = None
+        baseline_id = None
     tiers: dict[str, set[str]] = {}
     for one in all_trials:
         tiers.setdefault(tier_by_task.get(one.task_id, "unlabelled"), set()).add(one.task_id)
@@ -897,18 +898,24 @@ def _paired_of(
     d = [human_scores[one] - arm_scores[one] for one in common]
     delta = sum(d) / len(d)
     ci = paired_bootstrap_ci(d, resamples=bootstrap, seed=seed)
-    a_pass_b_fail = sum(1 for one in common if arm_scores[one] == 1.0 and human_scores[one] == 0.0)
-    b_pass_a_fail = sum(1 for one in common if human_scores[one] == 1.0 and arm_scores[one] == 0.0)
-    discordant = a_pass_b_fail + b_pass_a_fail
-    if all(arm_scores[one] in (0.0, 1.0) and human_scores[one] in (0.0, 1.0) for one in common):
-        p = mcnemar_exact(a_pass_b_fail, b_pass_a_fail)
-        mde_value = mde(len(common), max(discordant / len(common), 1.0 / len(common)))
-    else:
-        p = 0.0
-        mde_value = 0.0
     # Imported here and not at the module's head: compare reads this module, so the
-    # verdict function is taken at the call.
-    from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
+    # test, the detectable gap and the verdict function are taken at the call.
+    import statistics
+
+    from assay.eval.compare import (
+        _Z_80,
+        _Z_975,
+        BETTER,
+        BETTER_BUT_UNDERPOWERED,
+        TIE,
+        decide_verdict,
+    )
+
+    stored = stats_settings(
+        load_blob_config(catalog, run.config_blob) if catalog is not None else {}, config
+    )
+    p = sign_flip_test(d, draws=stored.permutations, seed=seed)
+    mde_value = (_Z_975 + _Z_80) * statistics.pstdev(d) / math.sqrt(len(common))
 
     verdict, side = decide_verdict(delta, ci, p, mde_value)
     if verdict == BETTER:

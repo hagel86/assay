@@ -1130,9 +1130,9 @@ def run_report(
 
 def _with_baseline_arm(store: EvalStore, refs: list[ArmRef]) -> list[ArmRef]:
     """The arms named, with the newest baseline's arm added where one of the same task set
-    stands and is not among them already."""
+    stands, was not set aside, and is not among them already."""
     for one in store.list_runs():
-        if one.baseline_json is None:
+        if one.baseline_json is None or one.superseded:
             continue
         if any(ref.run_id == one.run_id for ref in refs):
             return refs

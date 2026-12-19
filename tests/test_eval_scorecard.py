@@ -333,7 +333,7 @@ def test_a_set_aside_baseline_stands_down_and_an_older_one_is_read(
         second = record_baseline(
             store, cat, config, select_tasks(cat, config), entries, label="again"
         )
-        store.supersede(second, reason="recorded twice", by="quinn")
+        store.supersede(second, reason="recorded twice", by="agent-run")
         report = build_report(store, "agent-run", catalog=cat, config=config)
     carried = json.loads(render_json(report))
     assert carried["scorecard"]["baseline"] == first
