@@ -512,7 +512,7 @@ def test_run_page_has_pass_rate_chart_and_matching_table(site: Site, tmp_path: P
         (whisker,) = [
             one
             for one in tagged(wide, "whisker")
-            if attr(one, "class").endswith(f"series-{index % 4 + 1}")
+            if attr(one, "class").endswith(("series-3", "series-2")[index])
         ]
         low, high = arm["bootstrap_ci"]
         assert (attr(whisker, "y1"), attr(whisker, "y2")) == (_y(high), _y(low))
@@ -526,8 +526,9 @@ def test_the_chart_says_which_arm_is_highest_and_draws_an_unreliable_arm_hollow(
     (summary,) = re.findall(r'<p class="summary">(.*?)</p>', section(page), re.S)
     assert summary == "arm-a has the highest pass rate, 100.0%."
     wide, _ = svgs(page)[0]
+    # each in the colour of its model, m1 and m2
     assert [attr(one, "class") for one in tagged(wide, "point-hollow")] == [
-        "point-hollow series-1",
+        "point-hollow series-3",
         "point-hollow series-2",
     ]
     assert not tagged(wide, "point")

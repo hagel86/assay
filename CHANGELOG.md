@@ -390,6 +390,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A chart's colour follows the series and not its place on the page. The compare page coloured
+  an arm by the order it was chosen, so a model was one colour when its arm was chosen first
+  and another when chosen second, and the trends page coloured a model's series by the order
+  its runs were first met: one model was not one colour on the two pages. A point, a spot or
+  a series now takes its colour from a key — a digest of it, the same on every page, in any
+  process and in any order — which the pages give as the arm's model, or as its harness where
+  the arms charted are all of one model, and as the series' name on the trends page, where
+  the shape goes with the colour. Where two keys fall on one colour of the eight, the first as
+  text is sorted keeps it and each other takes the first colour no key on the chart falls on,
+  and shares only where the palette has none free. So a key alone on its colour has it on
+  every page, and one moved has the colour its chart gives it, which two charts keeping
+  different company may give differently; the charts of one page tell their keys apart alike,
+  so its chart and its scatter of cost against pass rate draw an arm in one colour.
+  `assay.web.charts.colours` gives each key its colour. Where every arm on a chart is of one
+  model the arms are keyed by harness there, as the trends page keys a series by its name, so
+  an arm is not one colour across charts that key differently.
+  The fourth chart colour, `--chart-4`, is a crimson now, where it was an ochre a step from
+  the orange: with any two colours able to share a chart, every two of the eight are told
+  apart under each of the three kinds of colour-blindness, in both themes.
 - The review app's eval runs page, `/eval/`, is titled Runs, as it is headed; before, the
   title said "Eval runs" where the page's heading said Runs.
 - The review app's statement preview can reach its own origin. Its content security policy
