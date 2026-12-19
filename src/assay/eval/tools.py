@@ -41,7 +41,7 @@ def unsupported(adapters: Mapping[str, HarnessAdapter], arms: Sequence[ArmSpec])
         if adapter is None:
             continue
         if arm.tools.named:
-            refused = adapter.refused_tools()
+            refused = adapter.refused_tools(arm.tools)
             if refused is not None:
                 return f"arm {arm.id}: {refused} (harness {arm.harness})"
         if arm.tools.args and not adapter.gives_arguments():

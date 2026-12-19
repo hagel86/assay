@@ -64,6 +64,11 @@ class AgentReport:
     crashed: bool
 
 
+# Tools that name nothing: what :meth:`HarnessAdapter.refused_tools` is asked of where a
+# caller asks of none. The one value a frozen dataclass can stand in for as a default.
+NO_TOOLS_NAMED = ToolsSpec()
+
+
 class HarnessAdapter(ABC):
     """Pure adapter: builds the command and parses process output without I/O."""
 
@@ -78,10 +83,13 @@ class HarnessAdapter(ABC):
     @abstractmethod
     def report(self, ctx: TrialContext, result: AgentProcessResult) -> AgentReport: ...
 
-    def refused_tools(self) -> str | None:
-        """Why this adapter cannot give an arm's MCP servers and hooks to its harness, or None
-        where it can. An adapter that knows no way to pass them says so here; an arm naming any
-        is refused before a trial runs, and again at its invocation."""
+    def refused_tools(self, tools: ToolsSpec = NO_TOOLS_NAMED) -> str | None:
+        """Why this adapter cannot give *these* tools to its harness, or None where it can. An
+        adapter that knows no way to pass them says so here; an arm naming any is refused
+        before a trial runs, and again at its invocation. Tools that name nothing ask for
+        nothing, and are refused nowhere."""
+        if not tools.named:
+            return None
         return f"the {self.kind} adapter has no way to give a harness MCP servers or hooks"
 
     def given_tools(
@@ -95,10 +103,9 @@ class HarnessAdapter(ABC):
         a hook are given as
         the adapter knows its harness takes them: here there is no way, and an arm naming any
         is refused, naming its harness. Nothing is silently left out."""
-        if tools.named:
-            refused = self.refused_tools()
-            if refused is not None:
-                raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
+        refused = self.refused_tools(tools)
+        if refused is not None:
+            raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
         return (), {}
 
     def gives_arguments(self) -> bool:
