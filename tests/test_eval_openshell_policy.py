@@ -245,7 +245,7 @@ def test_the_workflow_is_one_github_can_read_and_its_steps_do_what_it_says() -> 
     assert job["runs-on"] == "ubuntu-latest"
     assert [step["uses"] for step in job["steps"] if "uses" in step] == [
         "actions/checkout@v4",
-        "astral-sh/setup-uv@v6",
+        "astral-sh/setup-uv@v7",
     ]
     # What the steps run, in order: each one line of shell that does one thing.
     ran = [step["run"] for step in job["steps"] if "run" in step]

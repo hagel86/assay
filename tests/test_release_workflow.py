@@ -170,8 +170,8 @@ def test_tag_check_runs_before_uv_build() -> None:
     uses = [step["uses"] for step in steps if "uses" in step]
     assert uses == [
         "actions/checkout@v4",
-        "astral-sh/setup-uv@v6",
-        "actions/upload-artifact@v4",
+        "astral-sh/setup-uv@v7",
+        "actions/upload-artifact@v7",
     ]
 
     check_indices = [
@@ -214,7 +214,7 @@ def test_permissions_are_narrow_and_id_token_write_is_only_on_attest_and_publish
     }
     attest_steps = _steps(attest)
     assert [step["uses"] for step in attest_steps if "uses" in step] == [
-        "actions/download-artifact@v4",
+        "actions/download-artifact@v8",
         "actions/attest-build-provenance@v4",
     ]
     attest_step = _step_using(attest, "actions/attest-build-provenance@v4")
@@ -238,7 +238,7 @@ def test_publish_steps_use_trusted_publishing_without_token_or_password() -> Non
     for job_id in ("publish-pypi", "publish-testpypi"):
         steps = _steps(jobs[job_id])
         assert [step["uses"] for step in steps if "uses" in step] == [
-            "actions/download-artifact@v4",
+            "actions/download-artifact@v8",
             "pypa/gh-action-pypi-publish@release/v1",
         ]
         publish_step = _step_using(jobs[job_id], "pypa/gh-action-pypi-publish@release/v1")
