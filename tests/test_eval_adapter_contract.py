@@ -228,7 +228,8 @@ def test_an_adapter_that_writes_the_placeholder_into_a_file_of_the_trial_s_input
     # The files are written before any sandbox is made, so the placeholder is nowhere to be
     # filled there: written into one, the credential's stand-in is kept with the trial.
     ctx = _ctx_of(credential=_PLACEHOLDER)
-    adapter = _Writer(files={"assay-mcp.json": f'{{"K": "{_PLACEHOLDER}"}}'.encode("utf-8")})
+    said = f'{{"K": "{_PLACEHOLDER}"}}'.encode()
+    adapter = _Writer(files={"assay-mcp.json": said})
 
     with pytest.raises(AssertionError) as refused:
         check_adapter_contract(adapter, ctx)
