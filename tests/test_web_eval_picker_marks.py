@@ -132,5 +132,6 @@ def test_the_way_an_arm_pairs_still_follows_its_option(paired: Site, tmp_path: P
     page = paired.get(f"/eval/compare?arm={PAIR}%3A{ARM_A}").text
 
     assert _options(page)[f"{SHAKY}:{ARM_A}"] == (
-        f"{SHAKY}: arm-a (m1) · {MADE} · finished · 1 infra error — the same tasks and prompt"
+        f"{SHAKY}: arm-a (m1) · {MADE} · finished · 1 infra error"
+        " — the same tasks, prompt and setup"
     )

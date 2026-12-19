@@ -26,11 +26,11 @@ from test_web_eval_pages import (
 )
 from test_web_eval_pages import paired as paired
 from test_web_eval_pages import site as site
-from test_web_eval_trends import AT_HAND, BY_HARNESS, FIRST, TREND, _wave, opened
+from test_web_eval_trends import AT_HAND, FIRST, TREND, _wave, opened
 
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
-from assay.eval.metrics import cohorts, trends
+from assay.eval.metrics import BY_HARNESS, cohorts, trends
 from assay.eval.store import EvalStore, SetupRecord
 from assay.types import Outcome
 
@@ -45,8 +45,9 @@ THEIRS = (PAIR, BLIND)
 
 def _said(page: str, ref: str) -> str:
     """How the picker offers ``ref``: the opening of its option, without the arm's own line."""
-    (found,) = re.findall(rf'<option value="{ref}"([^>]*)>(.*?)</option>', page)
-    held, line = found
+    found = re.search(rf'<option value="{ref}"([^>]*)>(.*?)</option>', page)
+    assert found is not None, ref
+    held, line = str(found[1]), str(found[2])
     return ("held" if "disabled" in held else "offered") + " " + line.partition(" — ")[2]
 
 

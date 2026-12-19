@@ -421,6 +421,17 @@ def same_setup(one: str | None, two: str | None) -> bool:
     return NO_SETUP in (one, two) and None in (one, two)
 
 
+def setup_known(store: EvalStore, run: EvalRun) -> str:
+    """The setup of ``run`` as a comparison reads it (:func:`as_compared`), never left
+    unrecorded: what it recorded; :data:`NO_SETUP` where it recorded none and no trial of it
+    kept a command; and where one did, that an unrecorded command ran in this run, which joins
+    no other run's arms and is a group of its own."""
+    held = as_compared(store, run).setup_hash
+    if held is None:
+        return NO_SETUP
+    return held if held != UNRECORDED_SETUP else f"{UNRECORDED_SETUP} in {run.run_id}"
+
+
 def setup_said(held: str | None) -> str:
     """A run's recorded setup as a line of comparison names it."""
     return "not recorded" if held is None else held
