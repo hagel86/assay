@@ -663,18 +663,12 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeho
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 
-# collect.locks
-assay.collect.locks.x_lock_digest__mutmut_4@98f6368e: os.walk(followlinks=None) is falsy, identical to followlinks=False
-assay.collect.locks.x_lock_digest__mutmut_6@00858a4f: os.walk defaults to followlinks=False
-assay.collect.locks.x_lock_digest__mutmut_7@ce43dc70: symlinked directories are removed from directories[:] before os.walk descends, so followlinks=True changes nothing
-assay.collect.locks.x_lock_digest__mutmut_36@96c158cd: a codec's name is case-insensitive
-assay.collect.locks.x_lock_digest__mutmut_42@f1d7a96b: to_bytes' byteorder defaults to "big", which is what was written
+
 
 # collect.image_cache
-assay.collect.image_cache.x_image_key__mutmut_5@8f3eef02: a codec's name is case-insensitive
-assay.collect.image_cache.x_image_key__mutmut_11@40d92066: to_bytes' byteorder defaults to "big", which is what was written
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_24@4d5b4fdd: the entry's JSON is pure ASCII (json.dumps escapes non-ASCII), so any encoding the locale names writes the same bytes
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_26@b4fb64d1: the entry's JSON is pure ASCII (json.dumps escapes non-ASCII), so the default encoding writes the same bytes
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_34@2a452009: a codec's name is case-insensitive
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_41@ba8c4f45: a missing_ok=False unlink of the renamed-away temporary raises FileNotFoundError, an OSError the very next line suppresses: the entry stands either way
-assay.collect.image_cache.xǁImageCacheǁput__mutmut_42@fb7e8022: None is as false as False for missing_ok, and the FileNotFoundError it makes is an OSError the very next line suppresses
+assay.collect.image_cache.xǁImageCacheǁput__mutmut_36@8d154f41: None is as false as False for missing_ok, and the FileNotFoundError it makes is an OSError the very next line suppresses: the entry stands either way
+assay.collect.image_cache.xǁImageCacheǁput__mutmut_37@4721f2cb: a missing_ok=False unlink of the renamed-away temporary raises FileNotFoundError, an OSError the very next line suppresses: the entry stands either way
+
+# collect.journal
+assay.collect.journal.xǁRunJournalǁappend__mutmut_26@bc32e024: the journal line's key order is read by no reader: every reader parses the line as JSON, and the scrub re-walks the parsed event
+assay.collect.journal.xǁRunJournalǁclose__mutmut_2@5d37a18a: after close nothing appends, so the released handle is only ever asked whether it is None
