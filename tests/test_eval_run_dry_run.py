@@ -22,7 +22,6 @@ from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.eval.config import config_hash_without_budget, parse_eval_config
 from assay.eval.run import RunOutcome, run_cli_eval
-from assay.eval.sandbox.base import ExecResult
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json

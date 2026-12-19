@@ -10,9 +10,8 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-import os
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from test_eval_trial import _config, _make_repo_and_task, _pass_log, _setup_trial
 
@@ -21,8 +20,8 @@ from assay.docker import DOCKER_EXIT
 from assay.eval.adapters.base import AgentProcessResult, AgentReport, Invocation, ReplayEvent, Usage
 from assay.eval.grader import Grader
 from assay.eval.sandbox.base import ExecResult, SandboxError, UsageMeter
-from assay.eval.trial import TreeBuildError, execute_trial
-from assay.eval.trees import SourceTarget, TreeCache
+from assay.eval.trees import SourceTarget, TreeBuildError, TreeCache
+from assay.eval.trial import execute_trial
 from assay.eval.types import PatchSpec
 from assay.testing.fake_adapter import FakeAdapter, FakeAdapterStep
 from assay.testing.fake_sandbox import FakeBackend, FakeExecStep
@@ -161,7 +160,7 @@ def test_a_trial_hands_its_seams_what_the_config_and_task_say(tmp_path: Path) ->
         assert ctx.vars == {"bundle_dir": "/opt/harness"}
     # The exec is given the default timeout where neither the arm nor the task names one.
     (argv, stdin, timeout, max_output_bytes) = next(
-        what for name, what in sandbox.calls if name == "exec"
+        cast(Any, what) for name, what in sandbox.calls if name == "exec"
     )
     assert timeout == cfg.sandbox.default_timeout == timedelta(minutes=30)
     # The grader is asked to work where the attempt keeps its grading, and its counts land.
@@ -184,7 +183,17 @@ def test_a_harness_that_names_a_bundle_makes_a_sandbox_of_it(tmp_path: Path) -> 
     )
     sandbox = _said()
 
-    _run(tmp_path, trees, task, cfg, work, trial, sandbox, FakeAdapter(script=[_step()]), _RecordingGrader())
+    _run(
+        tmp_path,
+        trees,
+        task,
+        cfg,
+        work,
+        trial,
+        sandbox,
+        FakeAdapter(script=[_step()]),
+        _RecordingGrader(),
+    )
 
     assert sandbox.specs[0].bundle == Path("/srv/bundle")
 
@@ -251,7 +260,12 @@ def test_the_events_the_adapter_said_are_kept(tmp_path: Path) -> None:
     trees, task, cfg, work, trial = _trial_of(tmp_path)
     events = (ReplayEvent(seq=1, kind=EventKind.ASSISTANT_MESSAGE.value, text="it said"),)
     adapter = FakeAdapter(
-        script=[FakeAdapterStep(invocation=_step().invocation, report=AgentReport(usage=None, events=events, crashed=False))]
+        script=[
+            FakeAdapterStep(
+                invocation=_step().invocation,
+                report=AgentReport(usage=None, events=events, crashed=False),
+            )
+        ]
     )
     sandbox = _said()
 
