@@ -168,7 +168,9 @@ def run_overlay_source(
     workdir.mkdir(exist_ok=True)
     images = ImageCache(tmp_path / "images")
     result = collect_source(
-        make_effective(setup, dockerfile=dockerfile, freeze=freeze, mirror=mirror, lockfiles=lockfiles),
+        make_effective(
+            setup, dockerfile=dockerfile, freeze=freeze, mirror=mirror, lockfiles=lockfiles
+        ),
         history.source,
         catalog,
         runner,  # type: ignore[arg-type]
@@ -181,6 +183,7 @@ def run_overlay_source(
         image_cache=images,
         docker_process=fake,
         recipe=recipe,
+        frozen_lock_ref=None,
     )
     return result, images
 
@@ -528,51 +531,14 @@ def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
     assert record.environment.frozen_lock_ref == entry.frozen_lock_ref
     assert record.environment.mirror_prefix == ""
     # the freeze's create mounts the tree and runs in the committed digest: the calls
-    # are the setup's create, start, commit, the inspect that pins, the setup's rm,
-    # then the freeze's create
-    freeze_create = fake.calls[5]
+    # are the setup's create, start, commit, the inspect that pins, the setup's rm, the
+    # setup's rmi, then the freeze's create
+    freeze_create = fake.calls[6]
     assert freeze_create.argv[1] == "create"
     assert COMMITTED in freeze_create.argv
 
 
 def test_two_candidates_with_one_lock_digest_freeze_once(
-
-
-# --- two overlays of one source must not share what they read back -------------------
-
-
-class _RacingDaemon:
-    """A fake daemon whose inspect reads whichever commit last moved the tag."""
-
-    def __init__(self) -> None:
-        self.tags: dict[str, str] = {}
-        self.commits: list[str] = []
-        self.start_answers = [(0, "", ""), (0, "", "")]
-
-    def __call__(
-        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
-    ) -> tuple[int, str, str]:
-        head = argv[1] if len(argv) > 1 else ""
-        if head == "create":
-            return 0, "", ""
-        if head == "start":
-            return self.start_answers.pop(0)
-        if head == "commit":
-            tag = argv[3]
-            digest = "sha256:" + f"{len(self.commits):064x}"
-            self.commits.append(digest)
-            self.tags[tag] = digest
-            return 0, "", ""
-        if head == "image":
-            ref = argv[3]
-            return 0, inspect_record(self.tags.get(ref, "sha256:" + "0" * 64)), ""
-        if head == "rm":
-            return 0, "", ""
-        raise AssertionError(list(argv))
-
-
-def test_two_overlays_of_one_source_each_read_back_their_own_commit(
-
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
     history.land(1)
@@ -628,62 +594,6 @@ def test_the_record_carries_the_mirror_prefix(
     mirror = "https://mirror.example.invalid/"
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
     fake._create = [OK, OK]
-
-
-    daemon = _RacingDaemon()
-    images = ImageCache(tmp_path / "images")
-    barrier = threading.Barrier(2, timeout=30)
-    results: dict[str, str] = {}
-    trees = {
-        "one": tmp_path / "trees" / "one",
-        "two": tmp_path / "trees" / "two",
-    }
-    for name, lock in (("one", b"requests==1.0\n"), ("two", b"requests==2.0\n")):
-        trees[name].mkdir(parents=True)
-        (trees[name] / "requirements.lock").write_bytes(lock)
-
-    def install(name: str) -> None:
-        barrier.wait()
-        digest, _lock = install_overlay(
-            make_effective(SETUP).source,
-            image_digest=IMAGE,
-            dockerfile_ref=IMAGE,
-            tree=trees[name],
-            lock_tree=trees[name],
-            cache=images,
-            process=daemon,
-            recipe=None,
-            journal=None,
-        )
-        results[name] = digest
-
-    threads = [threading.Thread(target=install, args=(name,)) for name in ("one", "two")]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(60)
-    assert not any(thread.is_alive() for thread in threads)
-
-    first, second = results["one"], results["two"]
-    assert first != second, (first, second, daemon.tags)
-    lock_one = hand_lock_digest([("requirements.lock", b"requests==1.0\n")])
-    lock_two = hand_lock_digest([("requirements.lock", b"requests==2.0\n")])
-    entry_one = images.get(image_key(SOURCE_ID, IMAGE, lock_one))
-    entry_two = images.get(image_key(SOURCE_ID, IMAGE, lock_two))
-    # the two trees are two lock trees, so two keys — and neither names the other's image
-    assert entry_one is not None and entry_two is not None
-    assert {entry_one.image, entry_two.image} == {first, second}
-
-
-def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
-    tmp_path: Path, catalog: FileCatalog, history: History
-) -> None:
-    history.land(1)
-    fake = FakeDocker(
-        create_results=[OK],
-        start_results=[(1, "would send ghp_overlay-tail-secret to the registry", "")],
-        rm_results=[OK],
-    )
     runner = FakeTestRunner(good(1))
 
     _result, _images = run_overlay_source(
@@ -704,7 +614,7 @@ def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
     assert "--index-url" in setup_create.argv
     assert setup_create.argv[setup_create.argv.index("--index-url") + 1] == mirror
     # and in the freeze's words
-    freeze_create = fake.calls[5]
+    freeze_create = fake.calls[6]
     assert freeze_create.argv[1] == "create"
 
 
@@ -785,6 +695,105 @@ def write_show_config(tmp_path: Path) -> Path:
     return path
 
 
+# --- two overlays of one source must not share what they read back -------------------
+
+
+class _RacingDaemon:
+    """A fake daemon whose inspect reads whichever commit last moved the tag."""
+
+    def __init__(self) -> None:
+        self.tags: dict[str, str] = {}
+        self.commits: list[str] = []
+        self.start_answers = [(0, "", ""), (0, "", "")]
+
+    def __call__(
+        self, argv: Sequence[str], env: Mapping[str, str], timeout: float
+    ) -> tuple[int, str, str]:
+        head = argv[1] if len(argv) > 1 else ""
+        if head == "create":
+            return 0, "", ""
+        if head == "start":
+            return self.start_answers.pop(0)
+        if head == "commit":
+            tag = argv[3]
+            digest = "sha256:" + f"{len(self.commits):064x}"
+            self.commits.append(digest)
+            self.tags[tag] = digest
+            return 0, "", ""
+        if head == "image":
+            ref = argv[3]
+            return 0, inspect_record(self.tags.get(ref, "sha256:" + "0" * 64)), ""
+        if head == "rm":
+            return 0, "", ""
+        raise AssertionError(list(argv))
+
+
+def test_two_overlays_of_one_source_each_read_back_their_own_commit(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    daemon = _RacingDaemon()
+    images = ImageCache(tmp_path / "images")
+    barrier = threading.Barrier(2, timeout=30)
+    results: dict[str, str] = {}
+    trees = {
+        "one": tmp_path / "trees" / "one",
+        "two": tmp_path / "trees" / "two",
+    }
+    for name, lock in (("one", b"requests==1.0\n"), ("two", b"requests==2.0\n")):
+        trees[name].mkdir(parents=True)
+        (trees[name] / "requirements.lock").write_bytes(lock)
+
+    def install(name: str) -> None:
+        barrier.wait()
+        digest, _lock, _frozen = install_overlay(
+            make_effective(SETUP).source,
+            image_digest=IMAGE,
+            dockerfile_ref=IMAGE,
+            tree=trees[name],
+            lock_tree=trees[name],
+            cache=images,
+            process=daemon,
+            recipe=None,
+            journal=None,
+            put_blob=lambda data: "sha256:" + "feed" * 8,
+        )
+        results[name] = digest
+
+    threads = [threading.Thread(target=install, args=(name,)) for name in ("one", "two")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not any(thread.is_alive() for thread in threads)
+
+    first, second = results["one"], results["two"]
+    assert first != second, (first, second, daemon.tags)
+    lock_one = hand_lock_digest([("requirements.lock", b"requests==1.0\n")])
+    lock_two = hand_lock_digest([("requirements.lock", b"requests==2.0\n")])
+    entry_one = images.get(image_key(SOURCE_ID, IMAGE, lock_one))
+    entry_two = images.get(image_key(SOURCE_ID, IMAGE, lock_two))
+    # the two trees are two lock trees, so two keys — and neither names the other's image
+    assert entry_one is not None and entry_two is not None
+    assert {entry_one.image, entry_two.image} == {first, second}
+
+
+def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    history.land(1)
+    fake = FakeDocker(
+        create_results=[OK],
+        start_results=[(1, "would send ghp_overlay-tail-secret to the registry", "")],
+        rm_results=[OK],
+    )
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
         setup=SETUP,
         secrets=("ghp_overlay-tail-secret",),
     )
@@ -870,4 +879,3 @@ def test_a_hit_whose_stored_command_differs_is_not_reused(
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
     entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
     assert entry is not None and entry.command == ("pip", "install", ".[fast]")
->>>>>>> origin/feat/collect-image-reuse

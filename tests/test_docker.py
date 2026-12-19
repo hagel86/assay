@@ -879,18 +879,6 @@ def test_a_freeze_over_its_time_box_answers_no_code_and_what_was_printed() -> No
         [
             (0, "", ""),
             subprocess.TimeoutExpired("docker start", 600.0),
-
-
-def test_a_timeout_tail_names_the_step_carries_the_output_and_scrubs_it() -> None:
-    expired = subprocess.TimeoutExpired(
-        "docker start", 600.0, output=b"Collecting ghp_timeout-tail-secret\n", stderr=b"warmup line"
-    )
-    fake = FakeProcess(
-        [
-            (0, "", ""),
-            expired,
-            (0, "", ""),
-
             (0, "", ""),
         ]
     )
@@ -916,6 +904,24 @@ def test_a_freeze_image_not_pinned_by_digest_is_refused_before_any_process() -> 
     raised(lambda: freeze(fake, image="registry.invalid/acme:3.2"), ValueError)
     raised(lambda: freeze(fake, tree=Path("relative/tree")), ValueError)
 
+    assert fake.calls == []
+
+
+def test_a_timeout_tail_names_the_step_carries_the_output_and_scrubs_it() -> None:
+    expired = subprocess.TimeoutExpired(
+        "docker start",
+        600.0,
+        output=b"Collecting ghp_timeout-tail-secret\n",
+        stderr=b"warmup line",
+    )
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            expired,
+            (0, "", ""),
+            (0, "", ""),
+        ]
+    )
 
     error = raised(
         lambda: overlay_install(
@@ -1053,7 +1059,6 @@ def test_an_overlay_tree_with_a_colon_is_refused_naming_the_tree() -> None:
         else:
             pytest.fail(f"{tree} was not refused")
 
-
     assert fake.calls == []
 
 
@@ -1150,4 +1155,3 @@ def test_the_fake_docker_refuses_an_unscripted_verb_and_hooks_a_scripted_one() -
     )
     hooked(["docker", "rm", "-f", "container-y"], {}, 5.0)
     assert seen == ["container-y"]
-
