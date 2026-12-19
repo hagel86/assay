@@ -38,6 +38,18 @@ class BaselineError(Exception):
     """Raised on a results file the command cannot record: one line, nothing written."""
 
 
+_LABEL_LIMIT = 500  # the most characters a baseline's label may hold
+
+
+def _encodable(text: str) -> bool:
+    """Whether a string can be stored as text: the same test the store's mark makes."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class Entry:
     """One task a person attempted: whether the same grader passed it, and the person's
@@ -54,16 +66,17 @@ def read_results(path: Path) -> tuple[Entry, ...]:
     The file is JSON of one shape: ``{"results": [...]}``, one entry per task a person
     attempted, each with ``task_id`` and a boolean ``passed``, and an optional
     ``active_seconds`` — a finite number of at least zero, the person's active time. An
-    empty file, a file that is no JSON of that shape, a task named twice, a missing or
-    non-boolean ``passed`` and a negative, NaN or infinite time are refused.
+    empty file, a file that cannot be read as text, a file that is no JSON of that shape
+    (however deeply it nests), a task named twice, a missing or non-boolean ``passed``, a
+    time beyond what a float holds and a negative, NaN or infinite time are refused.
     """
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise BaselineError(f"cannot read the results file {path}: {exc}") from None
     try:
         document = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise BaselineError(f"{path}: the results are not JSON") from None
     if (
         not isinstance(document, dict)
@@ -92,7 +105,12 @@ def read_results(path: Path) -> tuple[Entry, ...]:
             raw = one["active_seconds"]
             if isinstance(raw, bool) or not isinstance(raw, (int, float)):
                 raise BaselineError(f"{path}: task {task_id}'s active_seconds is not a number")
-            seconds = float(raw)
+            try:
+                seconds = float(raw)
+            except OverflowError:
+                raise BaselineError(
+                    f"{path}: task {task_id}'s active_seconds is too big to be a time"
+                ) from None
             if not math.isfinite(seconds) or seconds < 0.0:
                 raise BaselineError(
                     f"{path}: task {task_id}'s active_seconds is not a number of at least 0"
@@ -118,8 +136,20 @@ def record_baseline(
     The run is finished, on the ``human`` backend, over the selection the config makes and
     with the config's own blob and hashes — so it pairs with the runs of the same cohort.
     An entry for a task the selection does not hold refuses the whole record before
-    anything is written.
+    anything is written, and so does a label that is no one short line of text or a
+    label or recorder that cannot be stored as text.
     """
+    if not isinstance(label, str) or label.strip() == "":
+        raise BaselineError("say a label that survives a strip")
+    stripped = label.strip()
+    if len(stripped) > _LABEL_LIMIT or any(
+        ord(one) < 32 or 127 <= ord(one) <= 159 or one in "\u2028\u2029" for one in stripped
+    ):
+        raise BaselineError(f"say a label that is one line of at most {_LABEL_LIMIT} characters")
+    if not _encodable(stripped):
+        raise BaselineError("the label cannot be stored as text")
+    if by is not None and not _encodable(by):
+        raise BaselineError("the recorder cannot be stored as text")
     selected = {task.task_id for task in selection.tasks}
     unknown = next((one.task_id for one in entries if one.task_id not in selected), None)
     if unknown is not None:
@@ -128,7 +158,7 @@ def record_baseline(
     viewed = replace(config, harnesses=(*config.harnesses, HUMAN_HARNESS))
     baseline_json = json.dumps(
         {
-            "label": label,
+            "label": stripped,
             "by": by,
             "at": catalog.clock().isoformat(),
             "tasks": len(entries),
