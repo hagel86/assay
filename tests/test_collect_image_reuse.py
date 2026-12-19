@@ -80,20 +80,17 @@ def test_the_first_run_builds_and_the_second_reuses(
     assert second.calls[0].argv == ("docker", "image", "inspect", BUILT)
     assert reused_err.startswith("assay: source a: image sha256:")
     assert reused_err.rstrip().endswith(" reused"), reused_err
-    kinds = [
-        str(event["kind"])
-        for path in sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))
-        for event in events_of(path)
-    ]
-    assert "image_built" in kinds and "image_reused" in kinds, kinds
-    built_events = [
+    events = [
         event
         for path in sorted((tmp_path / "catalog" / "state").glob("*.jsonl"))
         for event in events_of(path)
-        if event["kind"] == "image_built"
     ]
-    assert [event["source"] for event in built_events] == ["a"], built_events
-    assert [event["digest"] for event in built_events] == [BUILT], built_events
+    kinds = [str(event["kind"]) for event in events]
+    assert "image_built" in kinds and "image_reused" in kinds, kinds
+    built = next(event for event in events if event["kind"] == "image_built")
+    assert built["source"] == "a" and built["digest"] == BUILT, built
+    reused = next(event for event in events if event["kind"] == "image_reused")
+    assert reused["source"] == "a" and reused["digest"] == BUILT, reused
 
 
 def test_a_changed_recipe_builds_again(

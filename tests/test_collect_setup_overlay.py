@@ -286,8 +286,12 @@ def test_two_candidates_with_one_lock_digest_run_the_overlay_once(
     assert record_of(catalog, 2).environment.image_digest == COMMITTED
     assert [call.argv[1] for call in fake.calls].count("create") == 1, fake.calls
     assert len(list((tmp_path / "images").glob("*.json"))) == 1  # one entry, one key
-    kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
+    events = journal_of(tmp_path)
+    kinds = [str(event["kind"]) for event in events]
     assert kinds.count("image_overlaid") == 1 and "image_reused" in kinds, kinds
+    reused = next(event for event in events if event["kind"] == "image_reused")
+    assert reused["source"] == SOURCE_ID, reused
+    assert reused["digest"] == COMMITTED, reused
 
 
 def test_a_changed_lock_file_installs_again_under_another_key(
@@ -970,6 +974,30 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
     # the two trees are two lock trees, so two keys — and neither names the other's image
     assert entry_one is not None and entry_two is not None
     assert {entry_one.image, entry_two.image} == {first, second}
+
+
+def test_a_retry_s_tail_names_no_secret(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The retry's own tail is scrubbed of the secrets the source resolved. Kills
+    ``assay.collect.environment.x_install_overlay__mutmut_81``."""
+    history.land(1)
+    recipe = recipe_for(tmp_path)
+    secret = "tok-retry-7k2mBv8"
+    fake = overlay_fake(
+        [(1, f"pushing {secret} to the index", ""), (1, f"pulling {secret} from the index", "")],
+        builds=[BUILT2],
+    )
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, dockerfile=True, recipe=recipe, secrets=(secret,)
+    )
+
+    decision = decision_of(catalog, 1)
+    assert decision.code == "env_install"
+    assert secret not in decision.detail, decision.detail
+    assert "***" in decision.detail, decision.detail
 
 
 def test_a_secret_in_a_failed_overlay_s_tail_is_scrubbed_from_the_decision(
