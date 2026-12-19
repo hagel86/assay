@@ -248,6 +248,8 @@ def test_a_server_of_no_command_and_no_address_is_refused_not_crashed() -> None:
     adapter = CliAdapter(_harness(mcp_args=_MCP_ARGS))
 
     with pytest.raises(ConfigError) as refused:
-        adapter.given_tools(ToolsSpec(mcp_servers=(McpServer("m"),)), lambda text: text, "/assay/in")
+        adapter.given_tools(
+            ToolsSpec(mcp_servers=(McpServer("m"),)), lambda text: text, "/assay/in"
+        )
 
     assert "neither" in str(refused.value)
