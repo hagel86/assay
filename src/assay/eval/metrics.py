@@ -570,7 +570,7 @@ def trends(
     no costs — or with none where its run finished no trial, and with how many of its finished
     trials the token cap cut off. Each arm after the first of its series says how it differs
     from those before it, and whether a line joins it to the point before it: nothing joins two
-    whose harness version, adapter, params, budget or epochs differ. No point is dropped."""
+    whose harness version, adapter, params, budget, epochs or setup differ. No point is dropped."""
     # Each run with its setup as a comparison reads it: a point under another setup than the
     # one before it is joined to no line, as compare ranks no such pair.
     runs = [

@@ -58,15 +58,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend cannot run the command is refused before any trial. A command named for a source no
   selected task is from is said of on stderr, for no trial runs it. What is left out is left
   out by path, and by nothing else: the agent's changes under a path the command changed are
-  not in the patch, so a setup command is to change no path the agent has work under. A link
-  the agent leaves above a path the command changed makes the trial `INVALID` for the link, as
-  a link in its tree does where no command ran. On the OpenShell backend the tree the command
-  leaves is handed back through the filter that refuses a link, as the agent's own tree is: a
-  command that ran and left one, as a virtual environment does, ends the trial by
-  `setup_failed`, saying that the command ran and its tree could not be brought back, and its
-  time is kept. The `setup` block stands in a config's canonical form only where it names a
-  command, so a config that names none keeps its hash, and a run made without a setup command
-  is resumed under the config it was made with.
+  not in the patch, so a setup command is to change no path the agent has work under. Where
+  the tree is taken back as it lies, as on the Docker backend, a link the agent leaves above a
+  path the command changed makes the trial `INVALID` for the link, as a link in its tree does
+  where no command ran; where the agent has put a file where a directory above such a path
+  stood, that path is passed over and the tree is graded as the agent left it. On the
+  OpenShell backend the tree the command leaves is handed back through the filter that refuses
+  a link, as the agent's own tree is: a command that ran and left one, as a virtual environment
+  does, ends the trial by `setup_failed`, saying that the command ran and its tree could not
+  be brought back. The same is said, with the command's time and what it said, where the tree
+  it left cannot be read to say what it changed. The copy the command left is opened again where the
+  command closed a directory of it, so that the trial's directory is taken away as any other's is
+  and a resume runs the trial again. The `setup` block stands in a config's canonical form only
+  where it names a command, so a config that names none keeps its hash, and a run made without a
+  setup command is resumed under the config it was made with.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
@@ -75,11 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run holds, as it names a differing task-set or prompt hash. A run recorded before the column
   existed reads unrecorded, with none invented for it, and pairs with one that recorded `none`
   only where no trial of it kept a setup command, since none ran one; where one did, a command
-  ran whose hash is not known, and it pairs with no run. A resume keeps what the run stored.
+  ran whose hash is not known, and it pairs with no run. A pair kept apart by its setup
+  alone is said to have run under different setups — or, where a run of it ran a command
+  whose hash is not known, not to have run under setups known to be the same — and never
+  to have run other tasks or other prompts. A resume keeps what the run stored.
   `assay eval report` says the setup a run recorded or that none is recorded, and for each arm
   how long its setup commands took together and over how many trials, and the paths they left
   out of the patch. The compare page and the trends page read the rule the same way: with one
-  arm chosen, an arm of a run under another setup is held back and says so; chosen all the
+  arm chosen, an arm of a run under another setup is held back and says so, as is the arm of
+  a run whose setup command is not recorded; chosen all the
   same, arms of runs under another setup are of two cohorts and only one is charted, under a
   header that says its setup; and on the trends a point under another setup is joined to no
   line and names the change. Runs made before a setup command existed were run with the agent
@@ -97,19 +106,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `claude_code` adapter gives Claude Code its servers in a config file written among the
   trial's inputs and named with `--mcp-config`, with `--strict-mcp-config` so that no server is
   loaded but the arm's, and its hooks in a settings file named with `--settings`. Those files
-  are written before any sandbox is made, so a server's command, environment, address and
-  headers, and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which
-  a sandbox gives after, nor a placeholder nothing fills; an argument may name them, being
-  filled as the command is. An address that holds a credential — a password in its user
-  information, or a user's name or a value of its query that looks like one — is refused. An
+  are written before any sandbox is made, so a server's command, environment, address and headers,
+  and a hook's command and matcher name neither `{credential}` nor `{base_url}`, which a sandbox
+  gives after, nor a placeholder nothing fills; an argument may name them, being filled as the
+  command is, whatever format spec or conversion follows it. A text in no form to read is refused
+  as a harness's command's is. An address that holds a credential — a password in its user
+  information, behind a colon written or percent-encoded, or a user's name, a value of its query or
+  a word bare in it that looks like one, its parts cut by `&` or by `;` and each read as its
+  percent-encoding decodes — is refused, and so is one in no form to read. A refusal prints no
+  credential: not one written where a placeholder's name stands, nor one a server is named by. An
   adapter that knows no way to pass servers or hooks refuses them naming its harness, as the
   generic `cli` adapter does, and one that gives a command no extra arguments refuses them: a
   run with such an arm is refused before any trial. A server reached at an address is reached
   only where the sandbox can reach it: on the Docker backend a trial has no network, but the
   gateway in front of its credential's hosts where it has one, so a server at another address
-  is not reached. An arm's tools are in its fingerprint, so
-  that two arms which differ in them are two configurations and do not read as one, and are
-  kept with the run when it is made (`eval_arm_tools`, migration 0018): `assay eval report`
+  is not reached. An arm's tools are in its fingerprint, so that two arms which differ in
+  them are two configurations and do not read as one, and are kept with the run when it is
+  made (`eval_arm_tools`, migration 0018): `assay eval report`
   says for each arm the names of its servers and how many hooks and arguments it named, says
   `none` where the arm named none, and says of an arm recorded before that none is recorded.
   An arm that names no tools, and a config whose arms name none, run and hash as they did.
@@ -311,8 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table, a cost cell per arm, and a note that the figure is the harness's estimate and not
   a bill. Assay computes no price of its own.
 - `assay eval compare` and `/eval/compare` take arms of different runs. Two arms are ranked
-  when their runs hold the same task-set and prompt-template hashes; a pair whose runs differ
-  is unmatched, and the comparison names each field that differs with what each run holds. A
+  when their runs hold the same task-set and prompt-template hashes and ran under the same
+  setup, a run that recorded no setup being as one that recorded `none` where no trial of
+  it ran a command; a pair whose runs differ is unmatched, and the comparison names each
+  field that differs with what each run holds. A
   mistyped id is refused with the runs and the arms there are, and with the run that holds an
   arm asked of the wrong one; one written some other way than `RUN:ARM`, with every arm there
   is. With one arm chosen, the compare page offers the arms of other

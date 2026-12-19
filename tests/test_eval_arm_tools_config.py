@@ -440,6 +440,36 @@ _LATE = "names {{{named}}}, which a sandbox gives after the trial's inputs are w
             "credential",
             id="a-hook-s-matcher",
         ),
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "env": {"TOKEN": "{credential:}"}}]},
+            "arms[0].tools.mcp_servers[0].env.TOKEN",
+            "credential",
+            id="a-format-spec-after-it",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{credential!r}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            "credential",
+            id="a-conversion-after-it",
+        ),
+        pytest.param(
+            {"mcp_servers": [{"name": "docs", "url": "https://{base_url!s}/mcp"}]},
+            "arms[0].tools.mcp_servers[0].url",
+            "base_url",
+            id="a-conversion-after-the-address-s",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{credential:{workdir}}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            "credential",
+            id="a-spec-of-its-own-after-it",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{workdir:{credential}}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            "credential",
+            id="in-the-spec-of-another",
+        ),
     ],
 )
 def test_a_server_s_or_a_hook_s_text_names_no_placeholder_a_sandbox_gives(
@@ -492,6 +522,104 @@ def test_a_server_s_or_a_hook_s_text_names_no_placeholder_nothing_fills(
 
 
 @pytest.mark.parametrize(
+    ("tools", "path"),
+    [
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "command": ["node", "{"]}]},
+            "arms[0].tools.mcp_servers[0].command[1]",
+            id="a-server-s-command",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "env": {"TOKEN": "{"}}]},
+            "arms[0].tools.mcp_servers[0].env.TOKEN",
+            id="a-server-s-environment",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_SERVER, "env": {"}": "x"}}]},
+            "arms[0].tools.mcp_servers[0].env.}",
+            id="a-server-s-environment-s-key",
+        ),
+        pytest.param(
+            {"mcp_servers": [{"name": "docs", "url": "https://e.com/m{"}]},
+            "arms[0].tools.mcp_servers[0].url",
+            id="a-server-s-address",
+        ),
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{y!"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            id="a-server-s-headers",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "command": ["sh", "-c", "sed 's/{//'"]}]},
+            "arms[0].tools.hooks[0].command[2]",
+            id="a-hook-s-command",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "matcher": "{model!r!s}"}]},
+            "arms[0].tools.hooks[0].matcher",
+            id="a-hook-s-matcher",
+        ),
+    ],
+)
+def test_a_text_in_no_form_to_read_is_refused_and_the_loader_does_not_fail(
+    tools: Any, path: str
+) -> None:
+    # A brace never closed and a conversion after a conversion are no placeholder in a form
+    # to read: refused as a harness's command's is, naming the text.
+    assert _refused(tools) == (f"{path}: invalid placeholder syntax",)
+
+
+_PASTED = "ghp_0123456789abcdef"
+_PASTED_LONG = "xoxb-123456789012-1234567890123-abcdefabcdef"
+
+
+@pytest.mark.parametrize(
+    ("tools", "path"),
+    [
+        pytest.param(
+            {"mcp_servers": [{**_REMOTE, "headers": {"X": "{" + _PASTED_LONG + "}"}}]},
+            "arms[0].tools.mcp_servers[0].headers.X",
+            id="a-server-s-headers",
+        ),
+        pytest.param(
+            {"mcp_servers": [{"name": "docs", "url": "https://e.com/mcp?token={" + _PASTED + "}"}]},
+            "arms[0].tools.mcp_servers[0].url",
+            id="a-server-s-address",
+        ),
+        pytest.param(
+            {"hooks": [{**_HOOK, "matcher": "{" + _PASTED + "}"}]},
+            "arms[0].tools.hooks[0].matcher",
+            id="a-hook-s-matcher",
+        ),
+    ],
+)
+def test_a_credential_written_where_a_placeholder_s_name_stands_is_not_echoed(
+    tools: Any, path: str
+) -> None:
+    # `?token={YOUR_TOKEN}` with the token left inside the braces: refused as a placeholder
+    # nothing fills, and the refusal prints none of the token.
+    assert _refused(tools) == (f"{path}: unknown placeholder str",)
+
+
+def test_a_credential_written_where_a_harness_command_s_placeholder_stands_is_not_echoed() -> None:
+    doc = _minimal_doc()
+    (doc["harnesses"]["fake_cli"]["command"],) = [["/opt/harness/bin/agent", "{" + _PASTED + "}"]]
+
+    with pytest.raises(ConfigError) as refused:
+        parse_eval_config(doc)
+
+    assert refused.value.problems == ("harnesses.fake_cli.command[1]: unknown placeholder str",)
+
+
+def test_two_servers_named_with_a_credential_are_refused_without_naming_it() -> None:
+    pasted = {"name": _PASTED, "url": "https://mcp.example.com/mcp"}
+
+    assert _refused({"mcp_servers": [pasted, pasted]}) == (
+        "arms[0].tools.mcp_servers[1].name: two servers are named str",
+    )
+
+
+@pytest.mark.parametrize(
     "url",
     [
         pytest.param(
@@ -513,6 +641,38 @@ def test_an_address_that_holds_a_credential_is_refused_as_a_word_holding_one_is(
     "url", ["https://user@mcp.example.com/mcp", "https://mcp.example.com/mcp?id=5&v=1"]
 )
 def test_an_address_with_a_user_s_name_or_a_query_holds_no_credential(url: str) -> None:
+    (server,) = _arm(_doc(tools={"mcp_servers": [{"name": "docs", "url": url}]})).tools.mcp_servers
+
+    assert server.url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(
+            "https://mcp.example.com/mcp?a=1;token=ghp_0123456789abcdefghij",
+            id="a-query-s-value-after-a-semicolon",
+        ),
+        pytest.param(
+            "https://mcp.example.com/mcp?a=1;ghp_0123456789abcdefghij",
+            id="a-word-bare-after-a-semicolon",
+        ),
+        pytest.param(
+            "https://user%3Ahunter2@mcp.example.com/mcp", id="a-password-behind-an-encoded-colon"
+        ),
+    ],
+)
+def test_an_address_cut_by_semicolons_or_holding_an_encoded_password_is_refused(url: str) -> None:
+    # A query's parts are cut by `;` as by `&` where a server reads them so, and a user's
+    # name that decodes to hold a colon holds a password behind it.
+    assert _refused({"mcp_servers": [{"name": "docs", "url": url}]}) == (
+        "arms[0].tools.mcp_servers[0].url: looks like it holds a credential",
+    )
+
+
+def test_an_address_whose_query_is_cut_by_semicolons_holds_no_credential() -> None:
+    url = "https://mcp.example.com/mcp?a=1;b=2"
+
     (server,) = _arm(_doc(tools={"mcp_servers": [{"name": "docs", "url": url}]})).tools.mcp_servers
 
     assert server.url == url
@@ -553,4 +713,48 @@ def test_a_credential_is_refused_and_the_names_after_it_are_read(held: str) -> N
     assert _refused(tools) == (
         f"arms[0].tools.mcp_servers[0].{held}.A: value looks like a credential",
         f"arms[0].tools.mcp_servers[0].{held}.B: unknown placeholder '{{nope}}'",
+    )
+
+
+# --- what an address is --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("https://ghp%5f0123456789abcdefghij@mcp.example.com/mcp", id="a-user-s-name"),
+        pytest.param(
+            "https://github%5fpat%5f0123456789abcdefghij@mcp.example.com/mcp", id="another"
+        ),
+        pytest.param("https://mcp.example.com/mcp?ghp_0123456789abcdefghij", id="a-bare-query"),
+        pytest.param(
+            "https://mcp.example.com/mcp?a=1&ghp_0123456789abcdefghij&v=2", id="bare-in-the-query"
+        ),
+        pytest.param(
+            "https://mcp.example.com/mcp?token=ghp%5f0123456789abcdefghij", id="a-query-s-value"
+        ),
+    ],
+)
+def test_an_address_holding_a_credential_written_in_part_in_hex_is_refused(url: str) -> None:
+    # A credential written with a character in percent-encoding is the credential still, in
+    # the user's name and in a value of the query or bare in it.
+    assert _refused({"mcp_servers": [{"name": "docs", "url": url}]}) == (
+        "arms[0].tools.mcp_servers[0].url: looks like it holds a credential",
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("https://[::1/mcp", id="a-bracket-unclosed"),
+        pytest.param("https://]x/mcp", id="a-bracket-unopened"),
+        pytest.param("ftp://[x", id="no-web-scheme-and-unclosed"),
+    ],
+)
+def test_an_address_in_no_form_to_read_is_refused_naming_it(url: str) -> None:
+    # Refused as the config loads, and not a crash of the parser.
+    assert _refused({"mcp_servers": [{"name": "docs", "url": url}]}) == (
+        "arms[0].tools.mcp_servers[0].url: expected an address",
+        "arms[0].tools.mcp_servers[0]: a server is run by a command or reached at a url,"
+        " and this one is neither",
     )

@@ -84,12 +84,14 @@ def tooled(paired: Site, tmp_path: Path) -> Site:
 
 def test_an_arm_of_a_run_under_another_setup_is_held_back_and_says_why(tooled: Site) -> None:
     # A run that recorded no setup and ran none: offered are the arms of runs that recorded
-    # none, and held are those of runs that recorded a command or ran one they did not record.
+    # none, held as of another setup are those of runs that recorded a command, and held
+    # saying so is that of a run which ran a command it did not record, for whether the two
+    # ran under one setup is not known.
     page = tooled.get(_compare_path(f"{PAIR}:{ARM_A}")).text
 
     assert _said(page, f"{TOOLED}:{ARM_A}") == "held another setup"
     assert _said(page, f"{ALIKE}:{ARM_A}") == "held another setup"
-    assert _said(page, f"{LOST}:{ARM_A}") == "held another setup"
+    assert _said(page, f"{LOST}:{ARM_A}") == "held a setup not recorded"
     assert _said(page, f"{BLIND}:{ARM_A}") == "offered the same tasks, prompt and setup"
 
 
@@ -99,8 +101,63 @@ def test_the_arms_of_a_run_under_the_same_setup_are_offered_and_the_rest_are_hel
     page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}")).text
 
     assert _said(page, f"{ALIKE}:{ARM_A}") == "offered the same tasks, prompt and setup"
-    for other in (*THEIRS, LOST):
+    for other in THEIRS:
         assert _said(page, f"{other}:{ARM_A}") == "held another setup"
+    # The one that ran a command nobody recorded is held back too, and is not said to be of
+    # another setup: whether the two ran under one is not known.
+    assert _said(page, f"{LOST}:{ARM_A}") == "held a setup not recorded"
+
+
+def test_an_arm_of_a_run_whose_setup_command_is_not_recorded_is_held_back_saying_so(
+    tooled: Site,
+) -> None:
+    # Whichever of the two is chosen, the pair holds a run whose setup command is not
+    # recorded: whether they ran under one setup is not known, and the picker says that.
+    page = tooled.get(_compare_path(f"{LOST}:{ARM_A}")).text
+
+    for other in (TOOLED, ALIKE, BLIND, PAIR):
+        assert _said(page, f"{other}:{ARM_A}") == "held a setup not recorded"
+
+
+def test_an_arm_over_other_tasks_and_under_a_setup_nobody_recorded_names_both(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # One more finished run, over another task set and with a trial that kept a setup record
+    # and no hash: beside an arm of a run that recorded its setup it is held back, named for
+    # its tasks and for a setup that is not recorded.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=5))) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store,
+            cat,
+            config,
+            "other-tasks-lost",
+            (ARM_A,),
+            status="finished",
+            task_set=_OTHER_HASH,
+        )
+        trial = make_trial(store, "other-tasks-lost", ARM_A, TASK_ID, Outcome.PASSED)
+        store.note_setup(SetupRecord(trial.trial_id, 1.0, ("deps",)))
+    page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}")).text
+
+    assert _said(page, "other-tasks-lost:arm-a") == "held another task set and a setup not recorded"
+
+
+def test_a_pair_whose_setups_are_not_known_to_differ_is_not_said_to_have_run_under_other_ones(
+    tooled: Site,
+) -> None:
+    # One ran a command nobody recorded: the pair is unmatched for its setup alone and is not
+    # charted together, and where the task diff would stand the page says that the two did
+    # not run under setups known to be the same, and not that they ran under different ones.
+    page = tooled.get(_compare_path(f"{LOST}:{ARM_A}", f"{TOOLED}:{ARM_A}")).text
+
+    assert "<td>unmatched" in page and "Task diff" not in page
+    assert (
+        '<p class="flag">These arms did not run under setups known to be the same, so they'
+        " are not charted together.</p>\n"
+    ) in page
+    assert "ran under different setups" not in page
 
 
 def test_arms_of_runs_under_another_setup_are_of_two_cohorts_and_only_the_first_is_charted(
@@ -166,6 +223,48 @@ def test_the_header_of_a_cohort_whose_command_nobody_recorded_says_so(tooled: Si
 
     assert ["Setup", "an unrecorded setup command"] in _terms(first)
     assert "not charted: other cohort" in first
+
+
+def test_a_pair_that_differs_in_setup_alone_is_said_to(tmp_path: Path, tooled: Site) -> None:
+    page = tooled.get(_compare_path(f"{TOOLED}:{ARM_A}", f"{BLIND}:{ARM_A}")).text
+
+    # The pair's row names setup; where the task diff would stand, the page says the two ran
+    # under different setups, and not that they ran other tasks or prompts.
+    assert "<td>unmatched" in page and "Task diff" not in page
+    assert (
+        '<p class="flag">These arms ran under different setups, so they are not charted'
+        " together.</p>\n"
+    ) in page
+    assert "different tasks or prompts" not in page
+
+
+@pytest.mark.parametrize("tooled_too", [False, True], ids=["prompt-alone", "prompt-and-setup"])
+def test_a_pair_that_differs_in_its_prompt_is_said_to(
+    tmp_path: Path, tooled: Site, tooled_too: bool
+) -> None:
+    # The pair's row names the prompt template, and the setup too where the runs differ in it;
+    # where the task diff would stand, the page says the two use different tasks or prompts,
+    # and not that they ran under other setups alone.
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=6))) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "other-prompt", (ARM_A,), status="finished", prompt=_OTHER_HASH
+        )
+        make_trial(store, "other-prompt", ARM_A, TASK_ID, Outcome.PASSED)
+        if tooled_too:
+            with cat.transaction() as conn:
+                conn.execute(
+                    "UPDATE eval_runs SET setup_hash = ? WHERE run_id = 'other-prompt'", (SETUP,)
+                )
+    page = tooled.get(_compare_path(f"{PAIR}:{ARM_A}", "other-prompt:arm-a")).text
+
+    assert "<td>unmatched" in page and "prompt-template hashes differ" in page
+    assert "Task diff" not in page
+    assert (
+        '<p class="flag">These arms use different tasks or prompts, so they are not charted'
+        " together.</p>\n"
+    ) in page
 
 
 def test_arms_are_grouped_by_the_setup_their_runs_ran_too(tmp_path: Path, tooled: Site) -> None:

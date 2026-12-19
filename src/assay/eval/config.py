@@ -273,14 +273,24 @@ class _V:
     def _sandbox_gives(self, text: str, path: str) -> None:
         """Refuse in ``text`` a placeholder a sandbox gives, the gateway's address and the
         session's placeholder: written among the trial's inputs before any sandbox is made, it
-        would stand empty there."""
-        for named in ("credential", "base_url"):
-            if "{" + named + "}" in text:
+        would stand empty there. Read as the harness's command is filled: a format spec or a
+        conversion after the placeholder changes nothing, and a spec of its own may hold
+        placeholders. A text in no form to read is refused as an invalid placeholder syntax
+        by :meth:`placeholders` before this reads it, and nothing more is read of it.
+        """
+        try:
+            read = list(string.Formatter().parse(text))
+        except ValueError:
+            return
+        for _, field, spec, _ in read:
+            if field in ("credential", "base_url"):
                 self.err(
                     path,
-                    f"names {{{named}}}, which a sandbox gives after the trial's inputs"
+                    f"names {{{field}}}, which a sandbox gives after the trial's inputs"
                     " are written",
                 )
+            if spec:
+                self._sandbox_gives(spec, path)
 
     def _read_placeholders(
         self, text: str, path: str, known: frozenset[str], parameters: bool
@@ -290,7 +300,10 @@ class _V:
             if field is not None and not (
                 field in known or (parameters and _PARAM_FIELD.fullmatch(field))
             ):
-                self.err(path, f"unknown placeholder {shown('{' + field + '}')}")
+                # The name is read for a credential as it stands: in braces a prefix is
+                # nothing's start, and the token a user pasted there would be printed.
+                said = "str" if looks_like_credential(field) else repr("{" + field + "}")
+                self.err(path, f"unknown placeholder {said}")
             if spec:
                 self._read_placeholders(spec, path, known, parameters)
 
@@ -727,6 +740,18 @@ def _parse_stats(v: _V, raw: object) -> StatsSpec:
     )
 
 
+def _is_an_address(url: str) -> bool:
+    """Whether ``url`` is an address in a form to read. One that is not, as with a bracket
+    that is never closed, is refused before anything is read of it."""
+    from urllib.parse import urlsplit
+
+    try:
+        urlsplit(url)
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_replay(v: _V, raw: object) -> ReplaySpec:
     if raw is None:
         return ReplaySpec()
@@ -741,15 +766,23 @@ def _parse_replay(v: _V, raw: object) -> ReplaySpec:
 
 def _in_the_address(url: str) -> bool:
     """Whether ``url`` holds a credential in it: a password in its user information, or a user's
-    name or a value of its query that looks like one. An address is kept with the run and
-    written into the sandbox as it is, and is refused where a word holding one is."""
-    from urllib.parse import parse_qsl, urlsplit
+    name, a value of its query or a word bare in it that looks like one, each read as its
+    percent-encoding decodes; a query is cut by `;` as by `&`, and a colon in a user's name
+    holds a password behind it. An address is kept with the run and written into the sandbox
+    as it is, and is refused where a word holding one is."""
+    from urllib.parse import parse_qsl, unquote, urlsplit
 
     held = urlsplit(url)
-    return held.password is not None or any(
-        looks_like_credential(said)
-        for said in (held.username, *(value for _, value in parse_qsl(held.query)))
-        if said
+    # The query's parts as a server that cuts them at a semicolon reads them, as at an
+    # ampersand.
+    bare = [word for part in held.query.split("&") for word in part.split(";")]
+    values = [value for word in bare for _, value in parse_qsl(word)]
+    return (
+        held.password is not None
+        or ":" in unquote(held.username or "")
+        or any(
+            looks_like_credential(unquote(said)) for said in (held.username, *values, *bare) if said
+        )
     )
 
 
@@ -880,10 +913,16 @@ def _parse_servers(v: _V, raw: object, path: str) -> tuple[Any, ...]:
             continue
         name = v.text(sm.get("name"), f"{where}.name") or ""
         if name in named:
-            v.err(f"{where}.name", f"two servers are named {name}")
+            # A name that looks like a credential is not printed.
+            said = "str" if looks_like_credential(name) else name
+            v.err(f"{where}.name", f"two servers are named {said}")
         named.add(name)
         command = v.words(sm.get("command", []), f"{where}.command", to_a_file=True)
         url = v.tool(sm.get("url", ""), f"{where}.url", allow_empty=True) or ""
+        if url and not _is_an_address(url):
+            # Nothing is read of an address in no form to read: not its scheme, nor a credential.
+            v.err(f"{where}.url", "expected an address")
+            url = ""
         if url and not url.startswith(("http://", "https://")):
             v.err(f"{where}.url", "expected an http:// or https:// URL")
         if _in_the_address(url):

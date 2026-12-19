@@ -151,7 +151,9 @@ def compare(
 
     Each pair gets the statistics of 7.3 and the verdict taken on them. With more than
     two arms the p-values are Holm-adjusted across the pairs that could be compared. A
-    pair whose runs differ in task-set, prompt or setup hash is ``unmatched`` and gets none.
+    pair whose runs differ in task-set, prompt or setup hash — a run that recorded no setup
+    being as one that recorded ``none`` where no trial of it ran a command — is
+    ``unmatched`` and gets none.
 
     The resample counts come from the config the first arm's run stored, and after that
     from ``config``, as the report reads them. The random seed is that run's.
@@ -371,7 +373,8 @@ def _unmatched_reason(a: EvalRun, b: EvalRun) -> str | None:
     # the whole of this file, and what it holds beside this function is as it was.
     from assay.eval.setup import same_setup, setup_said
 
-    if not same_setup(a.setup_hash, b.setup_hash):
+    # Two arms of one run ran under one setup, whatever the run recorded of it.
+    if a.run_id != b.run_id and not same_setup(a.setup_hash, b.setup_hash):
         said.append(
             f"setup hashes differ: {setup_said(a.setup_hash)} in {a.run_id},"
             f" {setup_said(b.setup_hash)} in {b.run_id}"
@@ -481,12 +484,28 @@ def _render_pair(cmp: Comparison, *, family: int | None) -> list[str]:
     """One pair's block. An unmatched pair says why it is not ranked, and nothing else."""
     head = f"compare: {cmp.a} (a) vs {cmp.b} (b)"
     if cmp.unmatched_reason is not None:
-        return [
-            head,
-            f"  verdict: {UNMATCHED} ({cmp.unmatched_reason})",
-            "  The two arms did not run the same tasks under the same prompts,"
-            " so they are not ranked.",
-        ]
+        reason = cmp.unmatched_reason
+        # The two ran the same tasks under the same prompts where neither is named: what
+        # differs is the setup alone. Where a run of them ran a command nobody recorded,
+        # whether the two ran under one setup is not known, and that is said in its place.
+        #
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside this function is as it was.
+        from assay.eval.setup import UNRECORDED_SETUP
+
+        if "task-set hashes differ" in reason or "prompt-template hashes differ" in reason:
+            said = (
+                "  The two arms did not run the same tasks under the same prompts,"
+                " so they are not ranked."
+            )
+        elif UNRECORDED_SETUP in reason:
+            said = (
+                "  The two arms did not run under setups known to be the same,"
+                " so they are not ranked."
+            )
+        else:
+            said = "  The two arms ran under different setups, so they are not ranked."
+        return [head, f"  verdict: {UNMATCHED} ({reason})", said]
     assert (
         cmp.delta is not None
         and cmp.ci is not None

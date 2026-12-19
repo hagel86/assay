@@ -345,20 +345,20 @@ def test_a_left_out_directory_that_cannot_be_taken_away_is_the_sandbox_s_own_ref
     assert describe(final)["deps"] == "u"
 
 
-def test_a_directory_of_a_left_out_path_that_the_agent_made_a_file_is_refused(
+def test_a_directory_of_a_left_out_path_that_the_agent_made_a_file_is_passed_over(
     tmp_path: Path,
 ) -> None:
     # The command's file would be put back under a directory the agent no longer has: the
-    # agent's file is not taken away for it.
+    # agent's file is not taken away for it, and the base's path is put back nowhere.
     base = _base(tmp_path / "base")
     final = _tree(tmp_path, "final", setup=False, agent=True)
     shutil.rmtree(final / "src" / "gen")
     (final / "src" / "gen").write_text("the agent's file\n", encoding="utf-8")
 
-    with pytest.raises(SandboxError, match="cannot put the base back under src/gen/a.go"):
-        as_before(base, final, ("src/gen/a.go",))
+    as_before(base, final, ("src/gen/a.go",))
 
     assert (final / "src" / "gen").read_text(encoding="utf-8") == "the agent's file\n"
+    assert not (final / "src" / "gen" / "a.go").exists()
 
 
 # --- from the sandbox to the patch, on the fake backend ----------------------------------------

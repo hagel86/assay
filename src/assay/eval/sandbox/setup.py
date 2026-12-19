@@ -56,8 +56,9 @@ def bare_spec(spec: SandboxSpec) -> SandboxSpec:
 
 
 class TreeNotBroughtBack(SandboxError):
-    """A setup command ran, and the tree it left in its sandbox could not be brought back to
-    the host. The sandbox's refusal is the message; ``result`` is how the command ended."""
+    """A setup command ran, and the tree it left in its sandbox could not be taken back as it
+    lies: refused on its way out, or left so that it cannot be read to say what it changed.
+    The sandbox's refusal is the message; ``result`` is how the command ended."""
 
     def __init__(self, said: str, result: ExecResult) -> None:
         super().__init__(said)

@@ -977,13 +977,19 @@ def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
 
 def _pairs(a: EvalRun, b: EvalRun) -> bool:
     """Whether an arm of ``a``'s run can be compared with an arm of ``b``'s: the rule of
-    ``assay eval compare``, the same task set and the same prompt template."""
+    ``assay eval compare``, the same task set, the same prompt template and the same setup."""
     return not any(_differences(a, b))
 
 
 def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
     """How ``b``'s run differs from ``a``'s in what a comparison needs equal, or that it is
-    the same. The runs are read with their setup as a comparison reads it."""
+    the same. The runs are read with their setup as a comparison reads it: where a run of the
+    two ran a setup command nobody recorded, the two are not said to be of another setup, for
+    whether they ran under one is not known."""
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.setup import UNRECORDED_SETUP
+
     tasks, prompt, setup = _differences(a, b)
     named = [
         word
@@ -992,6 +998,14 @@ def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
     ]
     if not named:
         return "the same tasks, prompt and setup"
+    # Such a run's setup is a name of its own, which no other run's equals: the setup is
+    # among what is named.
+    if UNRECORDED_SETUP in (a.setup_hash or "") or UNRECORDED_SETUP in (b.setup_hash or ""):
+        return (
+            f"another {', '.join(named[:-1])} and a setup not recorded"
+            if len(named) > 1
+            else "a setup not recorded"
+        )
     return "another " + (", ".join(named[:-1]) + " and " if len(named) > 1 else "") + named[-1]
 
 
@@ -2090,7 +2104,25 @@ def _task_diff(t: Pen, store: EvalStore, chosen: Sequence[str], pair: tuple[str,
         if named not in chosen_refs:
             raise ValueError(f"{named} is not among the arms chosen.")
     if flips.unmatched_reason is not None:
-        return _NOT_CHARTED
+        reason = flips.unmatched_reason
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside this function is as it was.
+        from assay.eval.setup import UNRECORDED_SETUP
+
+        if "task-set hashes differ" in reason or "prompt-template hashes differ" in reason:
+            return _NOT_CHARTED
+        # The two ran the same tasks under the same prompts: what differs is the setup alone.
+        # Where a run of them ran a command nobody recorded, whether the two ran under one
+        # setup is not known, and that is said in its place.
+        if UNRECORDED_SETUP in reason:
+            return (
+                '<p class="flag">These arms did not run under setups known to be the same,'
+                " so they are not charted together.</p>\n"
+            )
+        return (
+            '<p class="flag">These arms ran under different setups, so they are not charted'
+            " together.</p>\n"
+        )
     said = str(flips.a), str(flips.b)
     return _TASK_DIFF.format(
         table=pages.table_box("task-diff", t(f"Task diff: {said[0]} against {said[1]}")),

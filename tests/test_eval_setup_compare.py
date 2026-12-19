@@ -20,12 +20,13 @@ from test_eval_setup_run import _TRIALS, _config, _passes, _run
 from assay.catalog.store import FileCatalog
 from assay.eval import setup
 from assay.eval.compare import UNMATCHED, compare, render_json, render_text
-from assay.eval.metrics import task_flips
+from assay.eval.metrics import cohorts, task_flips
 from assay.eval.report import build_report
 from assay.eval.report import render_json as report_json
 from assay.eval.report import render_text as report_text
 from assay.eval.store import EvalArm, EvalStore, SetupRecord
 from assay.eval.tasks import select_tasks
+from assay.eval.trees import TreeCache
 from assay.eval.types import EvalConfig
 
 _A = "sha256:" + "a" * 64
@@ -198,6 +199,61 @@ def test_a_run_that_ran_a_setup_command_and_recorded_no_hash_pairs_with_no_run(
     assert flips.unmatched_reason == f"setup hashes differ: none in none, {unrecorded} in ran"
 
 
+def test_runs_whose_setup_commands_nobody_recorded_are_not_said_to_differ_in_their_setups(
+    tmp_path: Path,
+) -> None:
+    # The two are not said to have run under different setups where a run of them ran a
+    # command whose hash it did not record: of one such run against another, against a run
+    # that recorded a command and against one that recorded none. Two that recorded their
+    # setups are said to have run under different ones.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        for run_id in ("ran", "also"):
+            _finished(store, run_id, setup_hash=None)
+            _kept(store, run_id)
+        _finished(store, "named", setup_hash=_A)
+        _finished(store, "blind", setup_hash="none")
+        lines = [
+            render_text(compare(store, f"{one}:a", f"{two}:a")).splitlines()[2:]
+            for one, two in (
+                ("ran", "also"),
+                ("ran", "named"),
+                ("blind", "ran"),
+                ("blind", "named"),
+            )
+        ]
+
+    not_known = "  The two arms did not run under setups known to be the same, so they are not"
+    assert lines == [
+        [not_known + " ranked."],
+        [not_known + " ranked."],
+        [not_known + " ranked."],
+        ["  The two arms ran under different setups, so they are not ranked."],
+    ]
+
+
+def test_two_arms_of_one_run_are_ranked_together_whatever_the_run_recorded_of_its_setup(
+    tmp_path: Path,
+) -> None:
+    # Two arms of one run ran under one setup, whatever the run recorded of it: ranked
+    # together, by the comparison and by the task page, where a trial of the run kept a
+    # command whose hash the run did not.
+    with FileCatalog(tmp_path) as cat:
+        store = EvalStore(cat)
+        _finished(store, "ran", setup_hash=None)
+        _kept(store, "ran")
+        store.add_arm(EvalArm("ran", "b", _SAME, "fake", "1.0", None, None, "m2", "{}"))
+        (second,) = store.plan_trials("ran", [("b", "t1", 0)])
+        store.finish_trial(second.trial_id, "passed", agent_wall_seconds=2.0)
+        (pair,) = compare(store, "ran:a", "ran:b").comparisons
+        flips = task_flips(store, "ran:a", "ran:b")
+        grouped = cohorts(store, "ran:a", "ran:b")
+
+    assert (pair.verdict, pair.unmatched_reason, pair.n_tasks) == ("tie", None, 1)
+    assert (flips.unmatched_reason, len(flips.both_perfect)) == (None, 1)
+    assert len(grouped) == 1
+
+
 # --- the report ---------------------------------------------------------------------------------
 
 
@@ -206,9 +262,9 @@ def _tasks(cfg: EvalConfig) -> list[Any]:
         return list(select_tasks(cat, cfg).tasks)
 
 
-def _reported(tmp_path: Path, cfg: EvalConfig, *, setup: bool) -> tuple[Any, str, dict[str, Any]]:
-    """The report of a run of ``cfg``, as it is built, as text and as JSON."""
-    (_, trees) = _seed_env(tmp_path / "run", n_tasks=2)
+def _reported(cfg: EvalConfig, trees: TreeCache, *, setup: bool) -> tuple[Any, str, dict[str, Any]]:
+    """The report of a run of ``cfg`` over the trees of the environment it was seeded with,
+    as it is built, as text and as JSON."""
     out = _run(cfg, trees, _passes(_TRIALS, setup=setup))
     assert out.run_id is not None
     with FileCatalog(cfg.catalog_path()) as cat:
@@ -221,10 +277,10 @@ def _lines(text: str, start: str) -> list[str]:
 
 
 def test_the_report_says_the_setup_a_run_recorded_and_each_arm_s_setup_time(tmp_path: Path) -> None:
-    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
     named = _config(plain, "src1")
 
-    report, text, as_json = _reported(tmp_path, named, setup=True)
+    report, text, as_json = _reported(named, trees, setup=True)
 
     held = setup.hash_of(named, _tasks(named))
     assert report.setup_hash == held
@@ -243,9 +299,9 @@ def test_the_report_says_the_setup_a_run_recorded_and_each_arm_s_setup_time(tmp_
 
 
 def test_the_report_says_none_where_a_run_recorded_none(tmp_path: Path) -> None:
-    plain, _ = _seed_env(tmp_path, n_tasks=2)
+    plain, trees = _seed_env(tmp_path, n_tasks=2)
 
-    report, text, as_json = _reported(tmp_path, plain, setup=False)
+    report, text, as_json = _reported(plain, trees, setup=False)
 
     assert report.setup_hash == "none"
     assert "setup_hash: none" in text.splitlines()
