@@ -58,15 +58,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend cannot run the command is refused before any trial. A command named for a source no
   selected task is from is said of on stderr, for no trial runs it. What is left out is left
   out by path, and by nothing else: the agent's changes under a path the command changed are
-  not in the patch, so a setup command is to change no path the agent has work under. A link
-  the agent leaves above a path the command changed makes the trial `INVALID` for the link, as
-  a link in its tree does where no command ran. On the OpenShell backend the tree the command
-  leaves is handed back through the filter that refuses a link, as the agent's own tree is: a
-  command that ran and left one, as a virtual environment does, ends the trial by
-  `setup_failed`, saying that the command ran and its tree could not be brought back, and its
-  time is kept. The `setup` block stands in a config's canonical form only where it names a
-  command, so a config that names none keeps its hash, and a run made without a setup command
-  is resumed under the config it was made with.
+  not in the patch, so a setup command is to change no path the agent has work under. Where
+  the tree is taken back as it lies, as on the Docker backend, a link the agent leaves above a
+  path the command changed makes the trial `INVALID` for the link, as a link in its tree does
+  where no command ran; where the agent has put a file where a directory above such a path
+  stood, that path is passed over and the tree is graded as the agent left it. On the
+  OpenShell backend the tree the command leaves is handed back through the filter that refuses
+  a link, as the agent's own tree is: a command that ran and left one, as a virtual environment
+  does, ends the trial by `setup_failed`, saying that the command ran and its tree could not
+  be brought back. The same is said, with the command's time and what it said, where the tree
+  it left cannot be read to say what it changed. The `setup` block stands in a config's
+  canonical form only where it names a command, so a config that names none keeps its hash,
+  and a run made without a setup command is resumed under the config it was made with.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
@@ -103,15 +106,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filled as the command is, whatever format spec or conversion follows it. An address that
   holds a credential — a password in its user information, or a user's name, a value of its
   query or a word bare in it that looks like one, read as it is written and as its
-  percent-encoding decodes — is refused, and so is one in no form to read. An
-  adapter that knows no way to pass servers or hooks refuses them naming its harness, as the
+  percent-encoding decodes — is refused, and so is one in no form to read. An adapter that
+  knows no way to pass servers or hooks refuses them naming its harness, as the
   generic `cli` adapter does, and one that gives a command no extra arguments refuses them: a
   run with such an arm is refused before any trial. A server reached at an address is reached
   only where the sandbox can reach it: on the Docker backend a trial has no network, but the
   gateway in front of its credential's hosts where it has one, so a server at another address
-  is not reached. An arm's tools are in its fingerprint, so
-  that two arms which differ in them are two configurations and do not read as one, and are
-  kept with the run when it is made (`eval_arm_tools`, migration 0018): `assay eval report`
+  is not reached. An arm's tools are in its fingerprint, so that two arms which differ in
+  them are two configurations and do not read as one, and are kept with the run when it is
+  made (`eval_arm_tools`, migration 0018): `assay eval report`
   says for each arm the names of its servers and how many hooks and arguments it named, says
   `none` where the arm named none, and says of an arm recorded before that none is recorded.
   An arm that names no tools, and a config whose arms name none, run and hash as they did.
