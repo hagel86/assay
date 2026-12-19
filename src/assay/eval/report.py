@@ -561,6 +561,12 @@ def _cost_line(arm: ArmReport) -> str:
     return f"  cost: {arm.total_cost_usd:.4f} USD total  {views}{tail}"
 
 
+def _named_harness(arm: ArmReport) -> str:
+    """A harness and its version as an arm's line names them: "claude 2.1.3", and where none was
+    recorded "claude version unknown" — the words the review app's pages use."""
+    return f"{arm.harness} {arm.harness_version or 'version unknown'}"
+
+
 def render_text(report: Report) -> str:
     """Render a human-readable CLI report."""
     lines: list[str] = []
@@ -590,10 +596,7 @@ def render_text(report: Report) -> str:
         hosts_text = ", ".join(arm.egress_hosts) if arm.egress_hosts else "none"
         lines.extend(
             [
-                (
-                    f"Arm: {arm.arm_id} (model={arm.model},"
-                    f" harness={arm.harness} {arm.harness_version})"
-                ),
+                (f"Arm: {arm.arm_id} (model={arm.model}, harness={_named_harness(arm)})"),
                 f"  fingerprint: {arm.fingerprint}",
                 f"  bundle_digest: {arm.bundle_digest or 'none'}",
                 (
@@ -648,7 +651,7 @@ def render_json(report: Report) -> str:
                 "arm_id": a.arm_id,
                 "fingerprint": a.fingerprint,
                 "harness": a.harness,
-                "harness_version": a.harness_version,
+                "harness_version": a.harness_version or None,
                 "bundle_digest": a.bundle_digest,
                 "model": a.model,
                 "credential": a.credential,

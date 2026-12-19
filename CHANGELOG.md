@@ -434,6 +434,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `assay eval report` printed an arm's line as `harness=claude )` where the version of its
+  harness was not recorded, and its JSON held an empty string for the version. The line reads
+  `harness=claude version unknown)`, the words the review app's pages use, and the JSON holds
+  `null`: nothing was recorded, and no version is invented. Where a version was recorded both
+  are as they were.
 - The compare page and the trends page said of any page holding a run that set a per-trial
   token cap that token-cap counting changed in PR #271, and that runs are not marked with the
   rule they used. A run records its rule now, and each page names the runs whose caps are not
