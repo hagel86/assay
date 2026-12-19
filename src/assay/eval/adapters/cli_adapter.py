@@ -100,6 +100,10 @@ class CliAdapter(HarnessAdapter):
 
     kind: ClassVar[str] = "cli"
 
+    # The servers' file is this adapter's to name by the harness's words: it reads them, and
+    # so does every adapter built on it that does not say otherwise.
+    reads_mcp_args: ClassVar[bool] = True
+
     def invocation(self, ctx: TrialContext) -> Invocation:
         prompt_file = f"{ctx.input_dir.rstrip('/')}/prompt.txt"
         values = {
@@ -162,7 +166,7 @@ class CliAdapter(HarnessAdapter):
             raise ConfigError([f"harnesses.{self.spec.name}: {refused}"])
         if not tools.mcp_servers:
             return (), {}
-        path = f"{input_dir}/assay-mcp.json"
+        path = f"{input_dir.rstrip('/')}/assay-mcp.json"
         words = tuple(
             path if word == "{mcp_config}" else render(word) for word in self.spec.mcp_args
         )
@@ -178,5 +182,7 @@ class CliAdapter(HarnessAdapter):
         failed_exit = (
             result.exit_code is not None and result.exit_code != 0 and not result.timed_out
         )
-        crashed = failed_exit or (self.spec.usage != "none" and not ok)
+        # A harness that names no usage never crashes for its output: what it reads of the
+        # count is whether the output could be read at all, and that is all `crashed` reads.
+        crashed = failed_exit or not ok
         return AgentReport(usage=usage, events=(), crashed=crashed)

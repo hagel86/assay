@@ -35,7 +35,7 @@ def test_a_harness_is_read_field_by_field() -> None:
     config = parse_eval_config(
         _doc(
             {
-                "adapter": "claude_code",
+                "adapter": "cli",
                 "version": "2.1.3",
                 "bundle": "/srv/assay/bundles/claude",
                 "command": ["/opt/harness/bin/claude", "-p", "--model", "{model}"],
@@ -49,7 +49,7 @@ def test_a_harness_is_read_field_by_field() -> None:
 
     held = config.harness_by_name("claude")
     assert held.name == "claude"
-    assert held.adapter == "claude_code"
+    assert held.adapter == "cli"
     assert held.version == "2.1.3"
     assert held.bundle == "/srv/assay/bundles/claude"
     assert held.command == ("/opt/harness/bin/claude", "-p", "--model", "{model}")

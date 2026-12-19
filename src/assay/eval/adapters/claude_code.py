@@ -55,6 +55,10 @@ class ClaudeCodeAdapter(CliAdapter):
 
     kind: ClassVar[str] = "claude_code"
 
+    # Claude Code's servers' file is named by this adapter's own words, and no harness's: the
+    # words a harness names for the generic adapter are not read here.
+    reads_mcp_args: ClassVar[bool] = False
+
     def invocation(self, ctx: TrialContext) -> Invocation:
         invocation = super().invocation(ctx)
         argv = list(invocation.argv)

@@ -17,6 +17,7 @@ from test_eval_adapters import _cli_spec, _ctx
 
 from assay.config.errors import ConfigError
 from assay.eval.adapters import CliAdapter, check_adapter_contract
+from assay.eval.adapters.base import AgentProcessResult
 from assay.eval.adapters.base import TrialContext
 from assay.eval.config import parse_eval_config
 from assay.eval.types import HarnessSpec, Hook, McpServer, ToolsSpec
@@ -214,3 +215,16 @@ def test_a_word_that_names_what_a_sandbox_gives_is_refused() -> None:
         "harnesses.agent.mcp_args[3]: names {credential}, which a sandbox gives after the"
         " trial's inputs are written",
     )
+
+
+def test_the_generic_adapter_s_report_holds_no_events() -> None:
+    # The transcript is the stream adapters' to keep: the generic adapter's report holds an
+    # empty tuple of events, as the trial reads them one by one.
+    adapter = CliAdapter(_harness(usage="none"))
+
+    said = adapter.report(
+        _with(ToolsSpec()),
+        AgentProcessResult(exit_code=0, timed_out=False, stdout="", stderr="", wall_seconds=0.1),
+    )
+
+    assert said.events == ()

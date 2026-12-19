@@ -387,3 +387,66 @@ def test_an_arm_whose_harness_has_no_adapter_here_is_passed_over() -> None:
     said = arm_tools.unsupported({"generic": CliAdapter(_spec(name="generic"))}, [first, second])
 
     assert said == f"arm second: {_NO_WORDS} (harness generic)"
+
+
+def test_a_harness_naming_words_its_adapter_does_not_read_is_refused() -> None:
+    # `mcp_args` is how the generic adapter's harness declares the words that take the
+    # servers' file. An adapter that writes no such file reads none: a harness that names the
+    # words to it is refused before any trial, naming the harness and the adapter's kind, and
+    # an arm of it is never run on servers the harness would silently never see.
+    from assay.eval import tools as arm_tools
+
+    _WORDS = ["--mcp-config", "{mcp_config}"]
+
+    def config(harness: dict[str, Any], arm: dict[str, Any]) -> Any:
+        return parse_eval_config(
+            {
+                "schema_version": 1,
+                "catalog": "file:///srv/assay/catalog",
+                "workdir": "/srv/assay/eval-work",
+                "budget": {"max_trials": 50, "max_wall_hours": 12},
+                "harnesses": {"cc": harness},
+                "arms": [arm],
+            }
+        )
+
+    said = arm_tools.unsupported(
+        {"cc": ClaudeCodeAdapter(_spec(mcp_args=tuple(_WORDS)))},
+        config(
+            {"adapter": "claude_code", "command": list(_COMMAND), "mcp_args": _WORDS},
+            {"id": "quiet", "harness": "cc", "model": "m"},
+        ).arms,
+    )
+    assert said == "arm quiet: the claude_code adapter does not read mcp_args (harness cc)"
+
+    # The generic adapter reads them, and the servers are given: nothing is refused.
+    assert (
+        arm_tools.unsupported(
+            {"cc": CliAdapter(_spec(name="generic", mcp_args=tuple(_WORDS)))},
+            config(
+                {"adapter": "cli", "command": list(_COMMAND), "mcp_args": _WORDS},
+                {"id": "quiet", "harness": "cc", "model": "m", "tools": {"mcp_servers": [_SERVER_YAML]}},
+            ).arms,
+        )
+        is None
+    )
+
+    # A harness that names no words asks nothing of its adapter.
+    assert (
+        arm_tools.unsupported(
+            {"cc": ClaudeCodeAdapter(_spec())},
+            config(
+                {"adapter": "claude_code", "command": list(_COMMAND)},
+                {"id": "quiet", "harness": "cc", "model": "m", "tools": {"mcp_servers": [_SERVER_YAML]}},
+            ).arms,
+        )
+        is None
+    )
+
+
+def test_who_reads_the_words_of_a_harness() -> None:
+    # The generic adapter and each built on it read `mcp_args`; one that writes the servers'
+    # file itself does not; the interface's own reads none.
+    assert CliAdapter(_spec()).reads_mcp_args is True
+    assert ClaudeCodeAdapter(_spec()).reads_mcp_args is False
+    assert _Bare(HarnessSpec(name="bare", adapter="bare")).reads_mcp_args is False
