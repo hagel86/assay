@@ -151,7 +151,9 @@ def compare(
 
     Each pair gets the statistics of 7.3 and the verdict taken on them. With more than
     two arms the p-values are Holm-adjusted across the pairs that could be compared. A
-    pair whose runs differ in task-set, prompt or setup hash is ``unmatched`` and gets none.
+    pair whose runs differ in task-set, prompt or setup hash — a run that recorded no setup
+    being as one that recorded ``none`` where no trial of it ran a command — is
+    ``unmatched`` and gets none.
 
     The resample counts come from the config the first arm's run stored, and after that
     from ``config``, as the report reads them. The random seed is that run's.
