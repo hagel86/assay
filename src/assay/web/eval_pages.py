@@ -984,11 +984,10 @@ def _pairs(a: EvalRun, b: EvalRun) -> bool:
 def _how_it_differs(a: EvalRun, b: EvalRun) -> str:
     """How ``b``'s run differs from ``a``'s in what a comparison needs equal, or that it is
     the same. The runs are read with their setup as a comparison reads it."""
+    tasks, prompt, setup = _differences(a, b)
     named = [
         word
-        for word, differs in zip(
-            ("task set", "prompt template", "setup"), _differences(a, b), strict=True
-        )
+        for word, differs in (("task set", tasks), ("prompt template", prompt), ("setup", setup))
         if differs
     ]
     if not named:
@@ -1291,17 +1290,13 @@ def _cohort(t: Pen, cohort: Cohort) -> str:
         warnings=_warnings(t, cohort.members),
     )
     # Imported in the function, as `_compare_page` does.
-    from assay.eval.setup import NO_SETUP
+    from assay.eval.setup import NO_SETUP, UNRECORDED_SETUP
 
     if cohort.setup_hash == NO_SETUP:
         return header
     held = cohort.setup_hash
-    said = (
-        f"<code>{t(held[7:15])}</code>"
-        if held.startswith("sha256:")
-        else t(held.partition(" in ")[0])
-    )
-    return header.replace("<dt>Tasks</dt>", f"<dt>Setup</dt><dd>{said}</dd>\n<dt>Tasks</dt>", 1)
+    said = f"<code>{t(held[7:15])}</code>" if held.startswith("sha256:") else t(UNRECORDED_SETUP)
+    return header.replace("<dt>Tasks</dt>", f"<dt>Setup</dt><dd>{said}</dd>\n<dt>Tasks</dt>")
 
 
 def _alike(values: Sequence[str]) -> bool:
