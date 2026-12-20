@@ -391,41 +391,63 @@ def test_a_landing_that_cannot_replace_says_where_it_stuck(
 def test_a_directory_removed_while_queued_is_skipped_and_the_later_one_still_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The walk keeps its queued paths on a stack, so of three branches the LAST is opened
-    # first, then the middle, then the first. While the middle is being opened the hook
-    # removes the first branch from disk — a queued path that is gone by its turn: the walk
-    # must skip it and still open the branch queued after it.
+    # The walk queues a directory's children and pops them back, the last listed first. The
+    # listing is made the test's own — sorted by name — so the visit order is known: of three
+    # branches a-late, b-first, c-middle, the walk opens c-middle first, then b-first, then
+    # a-late. While c-middle is being opened, the hook removes b-first from disk, so the walk
+    # comes to a queued path that is no longer there with a-late still queued behind it: it
+    # must skip the gone one and still open a-late.
     work = tmp_path / "work"
-    for name in ("first", "middle", "late"):
+    for name in ("a-late", "b-first", "c-middle"):
         (work / name / "sub").mkdir(parents=True)
         (work / name / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
-    os.chmod(work / "first" / "sub", 0o000)
+    os.chmod(work / "a-late" / "sub", 0o000)
+    os.chmod(work / "c-middle" / "sub", 0o000)
 
     real_scandir = os.scandir
-    removed: list[Path] = []
+    scanned: list[str] = []
+    fired: list[str] = []
 
-    def scandir_and_remove_the_first(path: Any) -> Any:
-        if path == work / "middle" and not removed:
-            removed.append(path)
-            os.chmod(work / "first" / "sub", 0o700)
-            (work / "first" / "sub" / "made.txt").unlink()
-            (work / "first" / "sub").rmdir()
-            (work / "first").rmdir()
-        return real_scandir(path)
+    class _SortedScandir:
+        def __init__(self, path: Any) -> None:
+            self._path = path
+            self._entries = sorted(real_scandir(path), key=lambda one: one.name)
 
-    monkeypatch.setattr(os, "scandir", scandir_and_remove_the_first)
+        def __enter__(self) -> Any:
+            if self._path == work / "c-middle":
+                fired.append(work.name)
+                os.chmod(work / "b-first", 0o700)
+                (work / "b-first" / "sub" / "made.txt").unlink()
+                (work / "b-first" / "sub").rmdir()
+                (work / "b-first").rmdir()
+            scanned.append(str(self._path))
+            return self
+
+        def __exit__(self, *what: Any) -> None:
+            pass
+
+        def __iter__(self) -> Any:
+            return iter(self._entries)
+
+    monkeypatch.setattr(os, "scandir", lambda path: _SortedScandir(path))
     try:
         open_again(work)
     finally:
         monkeypatch.undo()
-        for name in ("middle", "late"):
+        for name in ("a-late", "c-middle"):
             place = work / name / "sub"
             if place.exists():
                 os.chmod(place, 0o700)
 
-    assert stat.S_IMODE((work / "late" / "sub").stat().st_mode) & 0o700 == 0o700
-    assert stat.S_IMODE((work / "middle" / "sub").stat().st_mode) & 0o700 == 0o700
-    assert not (work / "first").exists()
+    # The hook fired once, at c-middle, before a-late was ever visited.
+    assert fired == [work.name]
+    # The visits in order: the root, c-middle first, a-late last — and the gone b-first
+    # never scanned.
+    assert scanned.index(str(work / "c-middle")) < scanned.index(str(work / "a-late"))
+    assert str(work / "b-first") not in scanned
+    assert not (work / "b-first").exists()
+    assert stat.S_IMODE((work / "a-late" / "sub").stat().st_mode) & 0o700 == 0o700
+    assert stat.S_IMODE((work / "c-middle" / "sub").stat().st_mode) & 0o700 == 0o700
 
 
 def test_a_link_handed_as_the_tree_itself_is_not_followed(tmp_path: Path) -> None:
