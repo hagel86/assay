@@ -477,12 +477,21 @@ _SCORECARD_LINES = (
     '<td class="num">NA</td></tr>',
     "</tbody>",
     "</table>",
+    "</div>",
+    '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="scorecard-paired-caption">',
+    '<table class="scorecard-paired">',
+    '<caption id="scorecard-paired-caption">Paired differences against the human</caption>',
+    '<thead><tr><th scope="col">Suite</th><th scope="col">Pair</th><th scope="col">Delta</th>',
+    '<th scope="col">CI</th><th scope="col">Call</th><th scope="col">Time ratio</th></tr></thead>',
+    "<tbody>",
     '<tr><th scope="row">all</th><td>arm-a vs human</td><td class="num">+0.0 points</td>'
     '<td class="num">[0.0%, 0.0%]</td><td class="num">tie</td>'
     '<td class="num">time ratio 0.5000</td></tr>',
     '<tr><th scope="row">under_15_min</th><td>arm-a vs human</td>'
     '<td class="num">+0.0 points</td><td class="num">[0.0%, 0.0%]</td><td class="num">tie</td>'
     '<td class="num">time ratio 0.5000</td></tr>',
+    "</tbody>",
+    "</table>",
     "</div>",
     "",
 )
@@ -584,6 +593,13 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
         '<td class="num">NA</td></tr>',
         "</tbody>",
         "</table>",
+        "</div>",
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="scorecard-paired-caption">',
+        '<table class="scorecard-paired">',
+        '<caption id="scorecard-paired-caption">Paired differences against the human</caption>',
+        '<thead><tr><th scope="col">Suite</th><th scope="col">Pair</th><th scope="col">Delta</th>',
+        '<th scope="col">CI</th><th scope="col">Call</th><th scope="col">Time ratio</th></tr></thead>',
+        "<tbody>",
         '<tr><th scope="row">all</th><td>arm-a vs human</td><td class="num">+50.0 points</td>'
         '<td class="num">[0.0%, 100.0%]</td><td class="num">tie</td>'
         '<td class="num">time ratio 0.5556</td></tr>',
@@ -596,6 +612,8 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
         '<tr><th scope="row">under_15_min</th><td>arm-a vs human</td>'
         '<td class="num">+0.0 points</td><td class="num">[0.0%, 0.0%]</td>'
         '<td class="num">tie</td><td class="num">time ratio 0.5000</td></tr>',
+        "</tbody>",
+        "</table>",
         "</div>",
         "",
     ]

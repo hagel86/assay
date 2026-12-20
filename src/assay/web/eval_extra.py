@@ -103,7 +103,18 @@ _SCORECARD = (
     "<tbody>\n"
     "{rows}</tbody>\n"
     "</table>\n"
-    "{paired}</div>\n"
+    "</div>\n"
+    '<div class="table-wrap" tabindex="0" role="region"'
+    ' aria-labelledby="scorecard-paired-caption">\n'
+    '<table class="scorecard-paired">\n'
+    '<caption id="scorecard-paired-caption">Paired differences against the human</caption>\n'
+    '<thead><tr><th scope="col">Suite</th><th scope="col">Pair</th><th scope="col">Delta</th>\n'
+    '<th scope="col">CI</th><th scope="col">Call</th><th scope="col">Time ratio</th>'
+    "</tr></thead>\n"
+    "<tbody>\n"
+    "{paired}</tbody>\n"
+    "</table>\n"
+    "</div>\n"
 )
 
 
