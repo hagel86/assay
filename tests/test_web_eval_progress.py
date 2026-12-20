@@ -80,17 +80,27 @@ def test_an_empty_run_a_partial_one_and_one_whose_trials_errored_are_each_shown_
 
     page = site.get("/eval/").text
 
-    # a trial that errored finished; a run with nothing planned is 0 over 0
-    for run_id, status, done, planned, words in (
-        ("empty-run", "finished", 0, 0, "0 trials"),
-        ("partial-run", "running", 1, 2, "2 trials: 1 passed; 1 pending"),
-        ("errored-run", "finished", 3, 3, "3 trials: 1 grader_error, 1 infra_error, 1 passed"),
+    # a trial that errored finished; a run with nothing planned is 0 over 0. The errored
+    # run holds two broken trials of its three — over the tenth the config allows — so
+    # the drift reader alerts it and the list of runs badges its row.
+    badge = '<span class="badge badge-drift">drift</span>'
+    for run_id, status, done, planned, words, drifts in (
+        ("empty-run", "finished", 0, 0, "0 trials", False),
+        ("partial-run", "running", 1, 2, "2 trials: 1 passed; 1 pending", False),
+        (
+            "errored-run",
+            "finished",
+            3,
+            3,
+            "3 trials: 1 grader_error, 1 infra_error, 1 passed",
+            True,
+        ),
     ):
         row = (
             f'<tr><td><a href="/eval/run/{run_id}">{run_id}</a></td><td>{made[run_id]}</td>'
             f"<td>{status}</td>"
             f'<td><a href="/eval/compare?{urlencode({"arm": f"{run_id}:arm-a"})}">'
-            "arm-a (m1)</a></td>"
+            f"arm-a (m1)</a>{' ' + badge if drifts else ''}</td>"
             f'<td class="num">{planned}</td><td>{bar(done, planned, words)}</td></tr>'
         )
         assert row in page, page[:900]
