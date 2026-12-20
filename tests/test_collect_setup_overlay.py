@@ -261,12 +261,28 @@ def test_two_candidates_with_one_lock_digest_run_the_overlay_once(
 ) -> None:
     history.land(1)
     history.land(2)
-    fake = overlay_fake([OK], committed=[COMMITTED], presence=[COMMITTED])
+    fake = overlay_fake([OK], committed=[COMMITTED])
+
+    # the daemon answers an inspect for the entry's own digest and for nothing else:
+    # the presence check asks about the digest the entry stores, not about any image
+    def daemon(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1] == "image":
+            if argv[-1] == COMMITTED:
+                return 0, inspect_record(COMMITTED), ""
+            return 1, "", f"no such image: {argv[-1]}"
+        return fake(argv, env, timeout)
+
     runner = FakeTestRunner(good(1) + good(2))
     journal = RunJournal(tmp_path / "journal", "run-1")
 
-    _result, images = run_overlay_source(tmp_path, catalog, history, runner, fake, journal=journal)
-    journal.close()
+    _result, images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        daemon,  # type: ignore[arg-type]
+        journal=journal,
+    )
 
     assert record_of(catalog, 1).environment.image_digest == COMMITTED
     assert record_of(catalog, 2).environment.image_digest == COMMITTED
