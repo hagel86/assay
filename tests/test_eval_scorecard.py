@@ -188,14 +188,16 @@ def _seed(tmp_path: Path) -> tuple[Path, str]:
     return cat_dir, baseline_run
 
 
-def _seed_six(tmp_path: Path, *, human_passed: bool) -> tuple[Path, str]:
-    """A catalog of six tasks and the eval config over it, with a human baseline that
-    passed ``human_passed`` of all six; returns the catalog dir and the baseline's id."""
+def _seed_six(
+    tmp_path: Path, *, human_passed: bool, count: int = 6
+) -> tuple[Path, str]:
+    """A catalog of tasks and the eval config over it, with a human baseline that passed
+    ``human_passed`` of all of them; returns the catalog dir and the baseline's id."""
     cat_dir = tmp_path / "cat"
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         now = NOW
         ref = cat.put_blob(b"payload")
-        for number in range(6):
+        for number in range(count):
             name = f"github:acme/repo:{400 + number}"
             cat.upsert_unique_record(
                 TaskRecord(
@@ -271,7 +273,7 @@ def _seed_six(tmp_path: Path, *, human_passed: bool) -> tuple[Path, str]:
                             "passed": human_passed,
                             "active_seconds": 60.0,
                         }
-                        for number in range(6)
+                        for number in range(count)
                     ]
                 }
             )
@@ -287,7 +289,7 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
 ) -> None:
     """An arm that passes every task the human failed is better; an arm whose gap is real
     but wider than what its differences could have detected is insufficient."""
-    cat_dir, _ = _seed_six(tmp_path, human_passed=False)
+    cat_dir, _ = _seed_six(tmp_path, human_passed=False, count=8)
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         from assay.eval.tasks import select_tasks, task_set_hash
 
@@ -308,12 +310,12 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
         for arm_id in ("great", "mixed"):
             store.add_arm(EvalArm("call-run", arm_id, HASH, "fake", "1.0", None, None, "m1", "{}"))
         for arm_id, task, epoch, passed in (
-            [("great", name, 0, True) for name in tasks[:5]]
-            + [("great", tasks[5], number, "regr") for number in range(2, 5)]
-            + [("great", tasks[5], number, number < 2) for number in range(2)]
-            + [("mixed", name, 0, True) for name in tasks[:2]]
-            + [("mixed", name, number, False) for name in tasks[2:] for number in range(1, 10)]
-            + [("mixed", name, 0, True) for name in tasks[2:]]
+            [("great", name, 0, True) for name in tasks[:7]]
+            + [("great", tasks[7], number, "regr") for number in range(2, 5)]
+            + [("great", tasks[7], number, number < 2) for number in range(2)]
+            + [("mixed", name, 0, True) for name in tasks[:3]]
+            + [("mixed", name, number, False) for name in tasks[3:] for number in range(1, 20)]
+            + [("mixed", name, 0, True) for name in tasks[3:]]
         ):
             (trial,) = store.plan_trials("call-run", [(arm_id, task, epoch)])
             outcome = (
@@ -331,9 +333,9 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
     # the regressions are counted as they ran. The crash-adjusted rate of the mixed arm is 2.4
     # of 6, its crashes being none.
     cells = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["cells"]}
-    assert cells["great"]["pass_rate"] == pytest.approx(5.4 / 6)
+    assert cells["great"]["pass_rate"] == pytest.approx(7.4 / 8)
     assert cells["great"]["regressions"] == 3
-    assert cells["mixed"]["crash_adjusted"] == pytest.approx(2.4 / 6)
+    assert cells["mixed"]["crash_adjusted"] == pytest.approx(3.25 / 8)
     # great: d = -1 five times and -0.6 once, the exact sign-flip says p = 1/32 and the
     # gap of -0.93 is wider than what that spread could have detected: better. mixed:
     # d = -1 twice and -1/10 four times, p = 1/32 too, but the gap of -0.4 is narrower
@@ -343,7 +345,7 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
 
 
 def test_the_call_of_an_arm_the_human_sweeps_is_worse(tmp_path: Path) -> None:
-    cat_dir, _ = _seed_six(tmp_path, human_passed=True)
+    cat_dir, _ = _seed_six(tmp_path, human_passed=True, count=8)
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         from assay.eval.tasks import select_tasks, task_set_hash
 
@@ -477,6 +479,63 @@ def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:
     carried = json.loads(render_json(report))
     assert carried["scorecard"]["baseline"] is None
     assert all(one["arm_id"] != "human" for one in carried["scorecard"]["suites"][0]["cells"])
+
+
+def test_the_scorecards_call_is_holm_doubled_as_the_comparisons_are(
+    tmp_path: Path,
+) -> None:
+    """Two arms sweep a human that failed all six: each raw p is 1/32, and Holm across
+    the family of the two doubles it past the level — `assay eval compare` calls the
+    pair a tie at the adjusted p, and so does the scorecard."""
+    cat_dir, baseline = _seed_six(tmp_path, human_passed=False)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        from assay.eval.compare import compare
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        tasks = [one.task_id for one in select_tasks(cat, config).tasks]
+        store.create_run(
+            run_id="call-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        for arm_id in ("arm-a", "arm-b"):
+            store.add_arm(
+                EvalArm("call-run", arm_id, HASH, "fake", "1.0", None, None, "m1", "{}")
+            )
+            planned = store.plan_trials("call-run", [(arm_id, name, 0) for name in tasks])
+            for trial in planned:
+                store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("call-run", "finished")
+
+        held = compare(
+            store,
+            "call-run:arm-a",
+            "call-run:arm-b",
+            f"{baseline}:human",
+            catalog=cat,
+            config=config,
+        ).comparisons
+        (mine,) = [
+            one
+            for one in held
+            if str(one.a) == "call-run:arm-a" and str(one.b) == f"{baseline}:human"
+        ]
+        assert mine.p_adjusted == pytest.approx(3 * 2 / 64)
+        assert mine.verdict == "tie"
+
+        report = build_report(store, "call-run", catalog=cat, config=config)
+    carried = json.loads(render_json(report))
+    paired = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["paired"]}
+    assert paired["arm-a"]["call"] == mine.verdict
+    assert paired["arm-b"]["call"] == mine.verdict
 
 
 def test_the_scorecards_json_keys_are_the_ones_it_has_always_carried(

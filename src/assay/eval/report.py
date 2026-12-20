@@ -731,9 +731,7 @@ def _resolve_baseline(
         if named is None or named.baseline_json is None:
             raise EvalStoreError(f"run {baseline!r} is no baseline run")
         if named.superseded:
-            raise EvalStoreError(
-                f"run {baseline!r} was set aside, so it is not read as a baseline"
-            )
+            raise EvalStoreError(f"run {baseline!r} was set aside, so it is not read as a baseline")
         return named.run_id, True
     for one in store.list_runs():
         if one.run_id != run_id and one.baseline_json is not None and not one.superseded:
@@ -850,9 +848,12 @@ def _scorecard(
     named: list[tuple[str, set[str]]] = [("all", {one.task_id for one in all_trials})]
     named += sorted((name, tasks) for name, tasks in tiers.items() if name != "all" and tasks)
     seed = run.seed
+    held_suites: list[tuple[str, int, list[ScorecardCell], list[ScorecardPaired]]] = []
+    family: list[float] = []
     for name, tasks in named:
         cells: list[ScorecardCell] = []
         paired: list[ScorecardPaired] = []
+        waiting: list[tuple[str, tuple[float, tuple[float, float], float, float, str]]] = []
         arm_ids = sorted({one.arm_id for one in all_trials})
         for arm_id in arm_ids:
             trials = _suite_of(tuple(one for one in all_trials if one.arm_id == arm_id), tasks)
@@ -872,20 +873,46 @@ def _scorecard(
             )
             cells.append(human_cell)
             for arm_id in arm_ids:
-                paired.append(
-                    _paired_of(
-                        store,
-                        catalog,
-                        config,
-                        run,
-                        baseline_run,
-                        arm_id,
-                        tasks,
-                        bootstrap,
-                        seed,
-                    )
+                held = _paired_of(
+                    store,
+                    catalog,
+                    config,
+                    run,
+                    baseline_run,
+                    arm_id,
+                    tasks,
+                    bootstrap,
+                    seed,
                 )
-        suites.append(ScorecardSuite(name, len(tasks), tuple(cells), tuple(paired)))
+                if held is None:
+                    paired.append(ScorecardPaired(arm_id, None, None, "unmatched", "NA"))
+                else:
+                    waiting.append((arm_id, held))
+        held_suites.append((name, len(tasks), cells, paired, waiting))
+
+    # The call is taken at the family-adjusted p, as a comparison's is: Holm across
+    # every paired row of the run, so two commands cannot disagree on one pair.
+    from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
+    from assay.eval.paired import holm
+
+    family = [held[2] for _n, _t, _c, _p, waiting in held_suites for _a, held in waiting]
+    adjusted = holm(family) if family else []
+    index = 0
+    suites: list[ScorecardSuite] = []
+    for name, n_tasks, cells, paired, waiting in held_suites:
+        said = list(paired)
+        for arm_id, (delta, ci, _p_raw, mde_value, ratio) in waiting:
+            p_adj = adjusted[index]
+            index += 1
+            verdict, side = decide_verdict(delta, ci, p_adj, mde_value)
+            if verdict == BETTER:
+                call = "worse" if side == "b" else "better"
+            elif verdict == BETTER_BUT_UNDERPOWERED:
+                call = "insufficient"
+            else:
+                call = TIE
+            said.append(ScorecardPaired(arm_id, delta, ci, call, ratio))
+        suites.append(ScorecardSuite(name, n_tasks, tuple(cells), tuple(said)))
     return Scorecard(baseline_id, asked, tuple(suites))
 
 
@@ -899,9 +926,11 @@ def _paired_of(
     tasks: set[str],
     bootstrap: int,
     seed: int,
-) -> ScorecardPaired:
-    """One arm against the human arm on the suite's tasks both hold: the paired difference,
-    its interval and call, and the ratio of the working time to the human's active time."""
+) -> tuple[float, tuple[float, float], float, float, str] | None:
+    """One arm against the human arm on the suite's tasks both hold: the difference, its
+    interval, the raw p of the sign-flip test, the gap its spread could have detected,
+    and the ratio of the working times — or None where the pair holds no task in common.
+    The call is taken by the caller, at the family-adjusted p."""
     arm_trials = _suite_of(
         tuple(one for one in store.trials(run.run_id) if one.arm_id == arm_id), tasks
     )
@@ -910,7 +939,7 @@ def _paired_of(
     human_scores = _valid_scores(human_trials)
     common = sorted(set(arm_scores) & set(human_scores))
     if not common:
-        return ScorecardPaired(arm_id, None, None, "unmatched", "NA")
+        return None
     d = [human_scores[one] - arm_scores[one] for one in common]
     delta = sum(d) / len(d)
     ci = paired_bootstrap_ci(d, resamples=bootstrap, seed=seed)
@@ -932,14 +961,6 @@ def _paired_of(
     )
     p = sign_flip_test(d, draws=stored.permutations, seed=seed)
     mde_value = (_Z_975 + _Z_80) * statistics.pstdev(d) / math.sqrt(len(common))
-
-    verdict, side = decide_verdict(delta, ci, p, mde_value)
-    if verdict == BETTER:
-        call = "worse" if side == "b" else "better"
-    elif verdict == BETTER_BUT_UNDERPOWERED:
-        call = "insufficient"
-    else:
-        call = TIE
     arm_walls = [
         one.agent_wall_seconds
         for one in arm_trials
@@ -951,7 +972,7 @@ def _paired_of(
         if one.agent_wall_seconds is not None and one.task_id in common
     ]
     ratio = time_ratio(_median(arm_walls), _median(human_walls))
-    return ScorecardPaired(arm_id, delta, ci, call, ratio)
+    return delta, ci, p, mde_value, ratio
 
 
 def _valid_scores(trials: tuple[EvalTrial, ...]) -> dict[str, float]:
