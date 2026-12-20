@@ -649,7 +649,7 @@ def _agent_with_epochs(
         config = _cfg(tmp_path)
         store = EvalStore(cat)
         all_tasks = select_tasks(cat, config).tasks
-        names = [one.task_id for one in all_tasks]
+        [one.task_id for one in all_tasks]
         store.create_run(
             run_id=run_id,
             config_hash=HASH,
@@ -684,7 +684,7 @@ def test_the_numbers_are_taken_at_the_run_seed_and_the_run_counts(tmp_path: Path
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         config = _cfg(tmp_path)
         store = EvalStore(cat)
-        from assay.eval.tasks import select_tasks, task_set_hash
+        from assay.eval.tasks import select_tasks
 
         all_tasks = select_tasks(cat, config).tasks
         names = [one.task_id for one in all_tasks]
@@ -706,8 +706,8 @@ def test_the_numbers_are_taken_at_the_run_seed_and_the_run_counts(tmp_path: Path
     carried = json.loads(render_json(report))
     suite = carried["scorecard"]["suites"][0]
     cell = suite["cells"][0]
-    from assay.eval.store import EvalStore as ES
     from assay.eval.report import load_blob_config, stats_settings
+    from assay.eval.store import EvalStore as ES
 
     with FileCatalog(cat_dir) as cat:
         store = ES(cat)
@@ -758,7 +758,7 @@ def test_the_numbers_follow_the_config_the_run_stored(tmp_path: Path) -> None:
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         config = _cfg(tmp_path)
         store = EvalStore(cat)
-        from assay.eval.tasks import select_tasks, task_set_hash
+        from assay.eval.tasks import select_tasks
 
         all_tasks = select_tasks(cat, config).tasks
         names = [one.task_id for one in all_tasks]
@@ -781,7 +781,7 @@ def test_the_numbers_follow_the_config_the_run_stored(tmp_path: Path) -> None:
     suite = carried["scorecard"]["suites"][0]
     (row,) = suite["paired"]
     with FileCatalog(cat_dir) as cat:
-        store = ES = EvalStore(cat)
+        store = EvalStore(cat)
         run = store.get_run("stored-run")
         assert run is not None
         trials = store.trials("stored-run")
@@ -812,7 +812,7 @@ def test_a_harness_crash_is_no_zero_in_the_crash_adjusted_rate(tmp_path: Path) -
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         config = _cfg(tmp_path)
         store = EvalStore(cat)
-        from assay.eval.tasks import select_tasks, task_set_hash
+        from assay.eval.tasks import select_tasks
 
         all_tasks = select_tasks(cat, config).tasks
         names = [one.task_id for one in all_tasks]
@@ -872,7 +872,6 @@ def test_a_tier_named_all_is_not_doubled_and_an_unlabelled_task_is_said_so(
 ) -> None:
     cat_dir, _ = _seed_many(tmp_path, count=4, human_passed=True)
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
-        from assay.catalog.records import Difficulty
         from assay.eval.tasks import select_tasks, task_set_hash
 
         config = _cfg(tmp_path)
@@ -882,6 +881,7 @@ def test_a_tier_named_all_is_not_doubled_and_an_unlabelled_task_is_said_so(
         # one task re-tiered to the literal name of the whole set, one unlabelled
         for target, tier in ((names[0], "all"), (names[1], None)):
             held = cat.get_record(target)
+            assert held is not None
             cat.upsert_unique_record(_retiered(held, tier))
         store.create_run(
             run_id="tier-run",
