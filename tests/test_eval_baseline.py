@@ -113,7 +113,7 @@ TOKEN = "sk-" + "0123456789abcdef" * 2
 
 
 def _doc(cat_dir: Path, *, with_cred: bool = False) -> dict[str, Any]:
-    doc = {
+    doc: dict[str, Any] = {
         "schema_version": 1,
         "catalog": f"file://{cat_dir}",
         "workdir": "/tmp/assay-baseline-work",
@@ -400,9 +400,12 @@ def test_a_label_of_the_bound_itself_is_recorded_whole(tmp_path: Path) -> None:
     assert json.loads(run.baseline_json or "{}")["label"] == "x" * 500
 
 
-def test_a_label_that_is_blank_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(BaselineError, match=r"^say a label that survives a strip$"):
-        _record(tmp_path, label="   ")
+def test_a_label_that_is_blank_or_no_text_at_all_is_refused(tmp_path: Path) -> None:
+    from typing import Any, cast
+
+    for label in ("   ", cast(Any, 5)):
+        with pytest.raises(BaselineError, match=r"^say a label that survives a strip$"):
+            _record(tmp_path, label=label)
 
 
 def test_a_label_that_is_no_one_line_of_text_refuses_the_record(tmp_path: Path) -> None:

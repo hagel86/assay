@@ -844,11 +844,18 @@ def _scorecard(
     tiers: dict[str, set[str]] = {}
     for one in all_trials:
         tiers.setdefault(tier_by_task.get(one.task_id, "unlabelled"), set()).add(one.task_id)
-    suites: list[ScorecardSuite] = []
     named: list[tuple[str, set[str]]] = [("all", {one.task_id for one in all_trials})]
     named += sorted((name, tasks) for name, tasks in tiers.items() if name != "all" and tasks)
     seed = run.seed
-    held_suites: list[tuple[str, int, list[ScorecardCell], list[ScorecardPaired]]] = []
+    held_suites: list[
+        tuple[
+            str,
+            int,
+            list[ScorecardCell],
+            list[ScorecardPaired],
+            list[tuple[str, tuple[float, tuple[float, float], float, float, str]]],
+        ]
+    ] = []
     family: list[float] = []
     for name, tasks in named:
         cells: list[ScorecardCell] = []
@@ -898,7 +905,7 @@ def _scorecard(
     family = [held[2] for _n, _t, _c, _p, waiting in held_suites for _a, held in waiting]
     adjusted = holm(family) if family else []
     index = 0
-    suites: list[ScorecardSuite] = []
+    suites = []
     for name, n_tasks, cells, paired, waiting in held_suites:
         said = list(paired)
         for arm_id, (delta, ci, _p_raw, mde_value, ratio) in waiting:
@@ -950,10 +957,6 @@ def _paired_of(
     from assay.eval.compare import (
         _Z_80,
         _Z_975,
-        BETTER,
-        BETTER_BUT_UNDERPOWERED,
-        TIE,
-        decide_verdict,
     )
 
     stored = stats_settings(
