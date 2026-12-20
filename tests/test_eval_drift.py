@@ -188,6 +188,7 @@ def test_a_run_is_measured_against_the_run_made_before_it_in_its_group(
     assert ("run-2") in said
     assert said["run-2"].baseline_id == "run-1"
     assert said["run-2"].direction == "better"
+    assert said["run-2"].arm_id == "arm-a"
     assert said["run-2"].p == pytest.approx(2 / 128)
     assert said["run-2"].delta == pytest.approx(0.7)
     assert said["run-2"].ci[0] <= said["run-2"].delta <= said["run-2"].ci[1]
@@ -838,3 +839,86 @@ def test_the_section_carries_two_notes_of_a_run_with_no_alert(tmp_path: Path) ->
         "run-2:arm-a drifted against run-1, and the family-adjusted p of 1.0000 is over"
         " the level"
     )
+
+
+def test_the_gap_the_spread_could_not_quite_detect_stays_a_note(
+    tmp_path: Path,
+) -> None:
+    """Six tasks each a fifteenth lower and one gone altogether: the exact p reads under
+    the level, and the gap is a shade narrower than what differences of this spread
+    could have detected — a note, never an alert, at seven tasks."""
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+    seven = TASKS[:7]
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        for run_id, plan in (
+            ("edge-1", [(name, "passed") for name in seven for _ in range(20)]),
+            (
+                "edge-2",
+                [(seven[0], "failed")] * 20
+                + [
+                    (name, "failed" if epoch >= 17 else "passed")
+                    for name in seven[1:]
+                    for epoch in range(20)
+                ],
+            ),
+        ):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=cat.put_blob(b"{}"),
+                task_set_hash=HASH,
+                prompt_hash=prompt_hash(config.prompt),
+                seed=11,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version="0.1.0",
+            )
+            store.add_arm(
+                EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}")
+            )
+            held: dict[str, list[str]] = {}
+            for name, kind in plan:
+                held.setdefault(name, []).append(kind)
+            planned = store.plan_trials(
+                run_id,
+                [("arm-a", name, e) for name, kinds in held.items() for e in range(len(kinds))],
+            )
+            for trial in planned:
+                store.finish_trial(trial.trial_id, word[held[trial.task_id][trial.epoch]])
+            store.set_run_status(run_id, "finished")
+            clock.advance(timedelta(minutes=1))
+        report = _drift(cat_dir, tmp_path)
+    assert report.alerts == ()
+    (note,) = [one for one in report.notes if one.run_id == "edge-2"]
+    assert note.baseline_id == "edge-1"
+
+
+def test_a_rise_over_a_baseline_that_broke_one_trial_is_measured_by_its_own_counts(
+    tmp_path: Path,
+) -> None:
+    """The baseline broke one trial of its ten and the run five of its ten: the exact
+    test reads the two-by-two table the two runs' own counts name, and its p is over
+    the level — a note, said with that number."""
+    from assay.eval.drift import drift_alerts
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["infra"] + ["passed"] * 9)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["infra"] * 5 + ["passed"] * 5)
+        held = drift_alerts(EvalStore(FileCatalog(cat_dir)), config, catalog=cat)
+    kinds = [one.kind for one in held.alerts]
+    assert kinds == ["infra_share_high"]
+    said = [one.said for one in held.notes]
+    assert said == [
+        "run-2:arm-a drifted against run-1, and the family-adjusted p of 0.1409 is over the level"
+    ]
