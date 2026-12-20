@@ -213,7 +213,7 @@ def test_a_refusal_is_one_line_at_exit_one_from_the_command(
     command prints it, on the error stream."""
     cat_dir, config_path = _dropper(tmp_path)
     config = load_eval_config(config_path)
-    code = run_eval_drift(config, ["no-such-run"], fail_on_alert=True)
+    code = run_eval_drift(config, ["no-such-run"], as_json=False, fail_on_alert=True)
     assert code == 1
     assert (
         capsys.readouterr().out == ""

@@ -1462,7 +1462,7 @@ def run_eval_drift(
     config: EvalConfig,
     run_ids: Sequence[str] | None = None,
     *,
-    as_json: bool = False,
+    as_json: bool,
     fail_on_alert: bool,
     stream: TextIO | None = None,
     catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
