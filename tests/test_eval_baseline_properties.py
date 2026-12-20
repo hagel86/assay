@@ -165,3 +165,18 @@ def test_the_baseline_record_reader_raises_nothing_but_a_baseline_error(payload:
         return
     assert isinstance(held, dict)
     assert isinstance(held.get("label"), str)
+
+
+def test_a_count_of_true_is_no_count() -> None:
+    """A bool is an int to Python and no count to the reader: a record whose tasks or
+    whose passed is true is refused naming the run, as a record that holds no count is,
+    for anything else a host can write in the column is refused."""
+    import pytest
+
+    from assay.eval.baseline import read_record
+
+    for count in ("tasks", "passed"):
+        held = {"label": "a person", "tasks": 2, "passed": 1}
+        held[count] = True
+        with pytest.raises(BaselineError, match="run-1"):
+            read_record("run-1", json.dumps(held))
