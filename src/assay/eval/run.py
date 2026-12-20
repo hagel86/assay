@@ -1493,8 +1493,8 @@ def run_eval_drift(
             file=out,
         )
     else:
-        for one in held.alerts:
-            print(one.said, file=out)
-        for one in held.notes:
-            print(one.said, file=out)
+        for alert in held.alerts:
+            print(alert.said, file=out)
+        for note in held.notes:
+            print(note.said, file=out)
     return 1 if fail_on_alert and held.alerts else 0

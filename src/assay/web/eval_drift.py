@@ -10,12 +10,17 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
+from assay.catalog.store import FileCatalog
+from assay.eval.store import EvalStore
+from assay.eval.types import EvalConfig
 from assay.web.pages import Pen
 
 BADGE = '<span class="badge badge-drift">drift</span>'
 
 
-def drift_ids(store, config, *, catalog=None) -> set[str]:
+def drift_ids(
+    store: EvalStore, config: EvalConfig | None, *, catalog: FileCatalog | None = None
+) -> set[str]:
     """The runs that carry an alert of their group."""
     from assay.eval.drift import drift_alerts
 
@@ -24,11 +29,11 @@ def drift_ids(store, config, *, catalog=None) -> set[str]:
 
 def alerts_panel(
     t: Pen,
-    store,
-    config,
+    store: EvalStore,
+    config: EvalConfig | None,
     run_id: str,
     *,
-    catalog=None,
+    catalog: FileCatalog | None = None,
 ) -> str:
     """The Alerts panel of a run's page: one row per alert — the kind, the baseline run
     as a link, the numbers the alert carries — or nothing where the run holds none."""
