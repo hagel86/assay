@@ -11,15 +11,15 @@ against its baseline three ways:
 - the pass rate over the tasks both hold, by the paired statistics a comparison runs —
   the exact test of the discordant tasks where a task is passed or failed outright, the
   sign-flip permutation where scores are fractions, with its interval and the gap a
-  change could have detected — with Holm across every alert of one report;
+  change could have detected — with Holm across every candidate of one report;
 - the share of finished trials that broke, by Fisher's exact test of the two-by-two
   table, alerting when the share rose;
 - the share itself, against the exclusion share the config allows, with or without a
   baseline.
 
-Every number is the run's own against the run before it: a difference is the run's
-movement, run minus baseline. A difference the run was not powerful enough to call, and
-a baseline too small to compare, are notes and never alerts."""
+Every compared number is the run's own against the run before it: a difference is the
+run's movement, run minus baseline. A difference the run was not powerful enough to
+call, and a baseline too small to compare, are notes and never alerts."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from assay.catalog.store import FileCatalog
+from assay.eval.compare import _Z_80, _Z_975, ALPHA
 from assay.eval.paired import holm, mcnemar_exact, mde, paired_bootstrap_ci, sign_flip_test
 from assay.eval.setup import as_compared, setup_known
 from assay.eval.stats import task_scores
@@ -39,11 +40,6 @@ from assay.types import Outcome
 
 # the two ways a trial ends without saying what the patch did
 _BROKEN = frozenset({Outcome.INFRA_ERROR.value, Outcome.GRADER_ERROR.value})
-
-# the two-sided z of 97.5% and of 80% power, as compare's verdict takes them
-_Z_975 = 1.959964
-_Z_80 = 0.841621
-_ALPHA = 0.05
 
 _KIND_PASS_RATE = "pass_rate_drift"
 _KIND_INFRA_RISE = "infra_failure_drift"
@@ -174,7 +170,14 @@ def _pairs(
 
 def checked_runs(store: EvalStore, run_ids: Sequence[str]) -> list[str]:
     """The runs named, each one the store holds that was not set aside and is no
-    baseline: anything else is refused, one line naming the run and why."""
+    baseline: anything else is refused, one line naming every run it does not hold
+    and how many runs are stored."""
+    known = {run.run_id for run in store.list_runs()}
+    unknown = [one for one in dict.fromkeys(run_ids) if one not in known]
+    if unknown:
+        raise EvalStoreError(
+            f"unknown run: {', '.join(repr(one) for one in unknown)}. {_runs_stored(store)}"
+        )
     said: list[str] = []
     for run_id in run_ids:
         run = store.get_run(run_id)
@@ -192,9 +195,11 @@ def checked_runs(store: EvalStore, run_ids: Sequence[str]) -> list[str]:
 
 
 def _runs_stored(store: EvalStore) -> str:
-    """The runs there are, for a run id that is none of them."""
+    """The runs there are, counted, for a run id that is none of them."""
     ids = sorted(run.run_id for run in store.list_runs())
-    return f"Runs stored: {', '.join(ids)}" if ids else "No run is stored"
+    if not ids:
+        return "The store holds no run"
+    return f"The store holds {len(ids)} run{'s' if len(ids) != 1 else ''}: {', '.join(ids)}"
 
 
 def _read(
@@ -369,7 +374,7 @@ def _read(
         for (kind, run_id, arm_id, baseline_id, _p_raw, extra), p_adj in zip(
             candidates, adjusted, strict=True
         ):
-            if p_adj >= _ALPHA:
+            if p_adj >= ALPHA:
                 notes.append(
                     DriftNote(
                         run_id=run_id,
@@ -377,7 +382,7 @@ def _read(
                         baseline_id=baseline_id,
                         said=(
                             f"{run_id}:{arm_id} drifted against {baseline_id}, and the"
-                            f" family-adjusted p of {p_adj:.4f} is over the level"
+                            f" family-adjusted p of {p_adj:.4f} is not under the level"
                         ),
                     )
                 )
