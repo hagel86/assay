@@ -21,12 +21,15 @@ compare, are notes and never alerts."""
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from assay.catalog.store import FileCatalog
 from assay.eval.paired import holm, paired_bootstrap_ci, sign_flip_test
 from assay.eval.setup import as_compared
 from assay.eval.store import EvalArm, EvalRun, EvalStore
+from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
 # the two ways a trial ends without saying what the patch did
@@ -110,7 +113,8 @@ def fisher_exact(a: int, b: int, c: int, d: int) -> float:
             unlikely += mass
     if every == 0.0:
         return 1.0
-    return min(1.0, unlikely / every)
+    said: float = min(1.0, unlikely / every)
+    return said
 
 
 @dataclass(frozen=True)
@@ -119,7 +123,7 @@ class _Entity:
 
     run: EvalRun
     arm: EvalArm
-    setup: str
+    setup: str | None
 
 
 def _entities(store: EvalStore) -> list[_Entity]:
@@ -138,7 +142,7 @@ def _entities(store: EvalStore) -> list[_Entity]:
     return found
 
 
-def _valid_scores(trials: tuple) -> dict[str, float]:
+def _valid_scores(trials: tuple[Any, ...]) -> dict[str, float]:
     """Per-task pass fraction over the trials that finished saying what the patch did."""
     by_task: dict[str, list[float]] = {}
     for one in trials:
@@ -150,7 +154,7 @@ def _valid_scores(trials: tuple) -> dict[str, float]:
     return {name: sum(ones) / len(ones) for name, ones in by_task.items()}
 
 
-def _broken_share(trials: tuple) -> float | None:
+def _broken_share(trials: tuple[Any, ...]) -> float | None:
     """The share of a run's finished trials that ended broken, or None where none
     finished."""
     finished = [one for one in trials if one.status == "done" and one.outcome is not None]
@@ -162,7 +166,7 @@ def _broken_share(trials: tuple) -> float | None:
 
 def drift_alerts(
     store: EvalStore,
-    config,
+    config: EvalConfig | None,
     run_ids: list[str] | None = None,
     *,
     catalog: FileCatalog | None = None,
@@ -173,7 +177,7 @@ def drift_alerts(
     from assay.eval.stats import StatsError
 
     entities = _entities(store)
-    groups: dict[tuple[str, str, str], list[_Entity]] = {}
+    groups: dict[tuple[str, str, str | None], list[_Entity]] = {}
     for one in entities:
         key = (one.arm.fingerprint, one.run.task_set_hash, one.setup)
         groups.setdefault(key, []).append(one)
@@ -185,7 +189,7 @@ def drift_alerts(
                 measured[after.run.run_id] = (before, after)
 
     notes: list[DriftNote] = []
-    candidates: list[tuple[str, str, str, str | None, float, dict]] = []
+    candidates: list[tuple[str, str, str, str | None, float, dict[str, Any]]] = []
     alerts: list[DriftAlert] = []
 
     # the bound says so of every run of a group, with or without a baseline before it
@@ -213,7 +217,7 @@ def drift_alerts(
                 )
             )
 
-    for after_id, (before, after) in measured.items():
+    for _after_id, (before, after) in measured.items():
         arm_id = after.arm.arm_id
         blob = load_blob_config(catalog, after.run.config_blob) if catalog is not None else {}
         stored = stats_settings(blob, config)
@@ -249,10 +253,9 @@ def drift_alerts(
             p_raw = sign_flip_test(d, draws=stored.permutations, seed=seed)
         except StatsError:
             p_raw = 1.0
-        gap = abs(delta)
         n = len(common)
         mde = (_Z_975 + _Z_80) * _pstdev(d) / (n**0.5)
-        from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
+        from assay.eval.compare import BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
 
         verdict, side = decide_verdict(delta, ci, p_raw, mde)
         if verdict == BETTER_BUT_UNDERPOWERED:
@@ -312,7 +315,7 @@ def drift_alerts(
     # Holm across every candidate of the report
     if candidates:
         adjusted = holm([one[4] for one in candidates])
-        for (kind, run_id, arm_id, baseline_id, p_raw, extra), p_adj in zip(
+        for (kind, run_id, arm_id, baseline_id, _p_raw, extra), p_adj in zip(
             candidates, adjusted, strict=True
         ):
             if p_adj >= _ALPHA:
@@ -378,14 +381,15 @@ def drift_alerts(
     return DriftReport(tuple(alerts), tuple(notes))
 
 
-def _pstdev(d: list[float]) -> float:
+def _pstdev(d: Sequence[float]) -> float:
     """The population standard deviation of the differences, 0.0 where they all stand."""
     if not d:
         return 0.0
     mean = sum(d) / len(d)
-    return (sum((one - mean) ** 2 for one in d) / len(d)) ** 0.5
+    said: float = (sum((one - mean) ** 2 for one in d) / len(d)) ** 0.5
+    return said
 
 
-def _done(trials: tuple) -> int:
+def _done(trials: tuple[Any, ...]) -> int:
     """How many of a run's trials finished saying what the patch did."""
     return sum(1 for one in trials if one.status == "done" and one.outcome is not None)

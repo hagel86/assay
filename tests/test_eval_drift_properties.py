@@ -8,9 +8,10 @@ from __future__ import annotations
 import math
 
 import pytest
-from assay.eval.drift import fisher_exact
 from hypothesis import given, settings
 from hypothesis import strategies as st
+
+from assay.eval.drift import fisher_exact
 
 CELLS = st.integers(min_value=0, max_value=12)
 TABLES = st.tuples(CELLS, CELLS, CELLS, CELLS)
