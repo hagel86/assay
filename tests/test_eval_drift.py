@@ -1316,12 +1316,17 @@ def test_the_pages_read_a_run_the_reading_of_it_alone_says(tmp_path: Path) -> No
 
 
 def test_the_walk_holds_each_runs_notes_apart(tmp_path: Path) -> None:
-    """One walk of a store that measures two runs, one of them noted and one of them
-    alerting: the report the walk holds for a run carries that run's notes and no
-    other run's, and that run's alerts and no other run's. Kills
-    assay.eval.drift.x_drift_alerts_by_run__mutmut_23, which gives each run every
-    other run's notes."""
+    """One walk of a store whose chain measures three runs, each noted that it holds no
+    finished task in common with the run before it: the report the walk holds for a run
+    carries that run's note and no other run's, the same notes a reading of the run
+    alone says, and `assay eval report RUN` says the run's own note under its no-alert
+    word. Kills assay.eval.drift.x_drift_alerts_by_run__mutmut_23@6a3c9f5c, which gives
+    each run every other run's notes. The pages say nothing of notes — a run with no
+    alert holds no panel — and both pages here hold none."""
+    import io as io_module
+
     from assay.eval.drift import drift_alerts, drift_alerts_by_run
+    from assay.eval.run import run_report
 
     cat_dir = _seed_catalog(tmp_path)
     clock = FakeClock(NOW)
@@ -1332,19 +1337,29 @@ def test_the_walk_holds_each_runs_notes_apart(tmp_path: Path) -> None:
         clock.advance(timedelta(minutes=1))
         _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 10)
         clock.advance(timedelta(minutes=1))
-        _arm_run(store, cat, config, "run-3", "arm-b", ["passed"] * 9 + ["failed"])
+        _arm_run(store, cat, config, "run-3", "arm-a", [])
         clock.advance(timedelta(minutes=1))
-        _arm_run(store, cat, config, "run-4", "arm-b", ["passed"] * 2 + ["failed"] * 8)
+        _arm_run(store, cat, config, "run-4", "arm-a", ["passed"] * 10)
     by_run = drift_alerts_by_run(
         EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), catalog=FileCatalog(cat_dir)
     )
-    noted = drift_alerts(
-        EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), ["run-2"], catalog=FileCatalog(cat_dir)
+    for run_id, baseline in (("run-2", "run-1"), ("run-3", "run-2"), ("run-4", "run-3")):
+        alone = drift_alerts(
+            EvalStore(FileCatalog(cat_dir)),
+            _cfg(tmp_path),
+            [run_id],
+            catalog=FileCatalog(cat_dir),
+        )
+        assert by_run[run_id].notes == alone.notes
+        assert len(by_run[run_id].notes) == 1
+        assert f"with {baseline}," in by_run[run_id].notes[0].said
+        assert by_run[run_id].alerts == ()
+    # the report says the run's own note, and no other run's
+    held = io_module.StringIO()
+    run_report(
+        _cfg(tmp_path), "run-2", stream=held, catalog_factory=lambda _p: FileCatalog(cat_dir)
     )
-    alerting = drift_alerts(
-        EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), ["run-4"], catalog=FileCatalog(cat_dir)
-    )
-    assert by_run["run-2"].notes == noted.notes
-    assert by_run["run-2"].alerts == ()
-    assert by_run["run-4"].alerts == alerting.alerts
-    assert by_run["run-4"].notes == ()
+    said = held.getvalue()
+    assert "run-2:arm-a holds no finished task in common with run-1" in said
+    assert "with run-2," not in said
+    # and the page of either noted run holds no panel: it says nothing of notes
