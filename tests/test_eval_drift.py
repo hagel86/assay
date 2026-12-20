@@ -1285,3 +1285,29 @@ def test_a_run_of_two_arms_is_measured_arm_by_arm(tmp_path: Path) -> None:
     said = {(one.run_id, one.arm_id): one for one in report.alerts}
     assert ("second", "arm-a") in said and said[("second", "arm-a")].baseline_id == "first"
     assert ("second", "arm-b") in said and said[("second", "arm-b")].baseline_id == "first"
+
+
+def test_the_pages_read_a_run_the_reading_of_it_alone_says(tmp_path: Path) -> None:
+    """One walk of the store, each run its own report: the report the walk holds for a
+    run is the report a reading of the run alone says — the same alerts, the same
+    notes, the same adjusted numbers the panel shows."""
+    from assay.eval.drift import drift_alerts, drift_alerts_by_run
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        _arm_run(store, cat, _cfg(tmp_path), "run-1", "arm-a", ["passed"] * 9 + ["failed"])
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, _cfg(tmp_path), "run-2", "arm-a", ["passed"] * 2 + ["failed"] * 8)
+    alone = drift_alerts(
+        EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), ["run-2"], catalog=FileCatalog(cat_dir)
+    )
+    by_run = drift_alerts_by_run(
+        EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), catalog=FileCatalog(cat_dir)
+    )
+    assert by_run["run-2"].alerts == alone.alerts
+    assert by_run["run-2"].notes == alone.notes
+    # a run that measures nothing — it stands first in its chain, and holds no bound
+    # alert — has no report of its own to hold
+    assert "run-1" not in by_run

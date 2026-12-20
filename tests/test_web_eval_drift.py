@@ -494,7 +494,7 @@ def test_the_badge_reads_the_store_once_whatever_it_holds(
     calls = 0
     original = EvalStore.list_runs
 
-    def counted(store: EvalStore) -> tuple:
+    def counted(store: EvalStore) -> tuple[object, ...]:
         nonlocal calls
         calls += 1
         return original(store)

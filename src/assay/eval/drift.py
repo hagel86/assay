@@ -202,14 +202,21 @@ def _runs_stored(store: EvalStore) -> str:
     return f"The store holds {len(ids)} run{'s' if len(ids) != 1 else ''}: {', '.join(ids)}"
 
 
-def _read(
+def _walk(
     store: EvalStore,
     config: EvalConfig | None,
     run_ids: Sequence[str] | None,
     *,
     catalog: FileCatalog | None,
-) -> tuple[DriftReport, dict[tuple[str, str], tuple[_Entity, _Entity]]]:
-    """One reading of the store: the alerts and notes, and the pairs they came from."""
+) -> tuple[
+    dict[tuple[str, str], tuple[_Entity, _Entity]],
+    list[DriftAlert],
+    list[DriftNote],
+    list[tuple[str, str, str, str | None, float, dict[str, Any]]],
+]:
+    """One walk of the store: the pairs it measures — every group's chain where no run
+    is named, the named runs' own pairs where some are — the bound alerts of the runs
+    it measures, the pairs' notes, and the candidates Holm is to read."""
     # One reading is one look at a time, not a snapshot: the store offers no
     # whole-store snapshot to take, so the runs, their arms and trials and the configs
     # they stored are read as separate queries. One writer at a time is the assumption
@@ -368,7 +375,16 @@ def _read(
                 )
             )
 
-    # Holm across every candidate of the report
+    return measured, alerts, notes, candidates
+
+
+def _told(
+    candidates: list[tuple[str, str, str, str | None, float, dict[str, Any]]],
+) -> tuple[list[DriftAlert], list[DriftNote]]:
+    """Holm across the family's candidates: one under the level is an alert of its
+    kind, one over it a note that carries its adjusted p."""
+    alerts: list[DriftAlert] = []
+    notes: list[DriftNote] = []
     if candidates:
         adjusted = holm([one[4] for one in candidates])
         for (kind, run_id, arm_id, baseline_id, _p_raw, extra), p_adj in zip(
@@ -430,7 +446,20 @@ def _read(
                         said=said,
                     )
                 )
-    return DriftReport(tuple(alerts), tuple(notes)), measured
+    return alerts, notes
+
+
+def _read(
+    store: EvalStore,
+    config: EvalConfig | None,
+    run_ids: Sequence[str] | None,
+    *,
+    catalog: FileCatalog | None,
+) -> tuple[DriftReport, dict[tuple[str, str], tuple[_Entity, _Entity]]]:
+    """One reading of the store: the alerts and notes, and the pairs they came from."""
+    measured, alerts, notes, candidates = _walk(store, config, run_ids, catalog=catalog)
+    family_alerts, family_notes = _told(candidates)
+    return DriftReport(tuple(alerts + family_alerts), tuple(notes + family_notes)), measured
 
 
 def drift_alerts(
@@ -443,6 +472,29 @@ def drift_alerts(
     """The drift alerts and notes of the store's groups, or of the runs named — every
     run of the store still stands in a group, but only the runs named are measured."""
     return _read(store, config, run_ids, catalog=catalog)[0]
+
+
+def drift_alerts_by_run(
+    store: EvalStore,
+    config: EvalConfig | None,
+    *,
+    catalog: FileCatalog | None = None,
+) -> dict[str, DriftReport]:
+    """One walk of the whole store, and each measured run's own report: the run read in
+    the family its own pairs hold, with its bound alerts and its notes — what a reading
+    of the run alone would say it, said once for every run of the store."""
+    measured, bound, notes, candidates = _walk(store, config, None, catalog=catalog)
+    family: dict[str, list[tuple[str, str, str, str | None, float, dict[str, Any]]]] = {}
+    for one in candidates:
+        family.setdefault(one[1], []).append(one)
+    held: dict[str, DriftReport] = {}
+    runs = sorted({after.run.run_id for _, after in measured.values()} | {a.run_id for a in bound})
+    for run_id in runs:
+        run_alerts = [a for a in bound if a.run_id == run_id]
+        run_notes = [n for n in notes if n.run_id == run_id]
+        more_alerts, more_notes = _told(family.get(run_id, []))
+        held[run_id] = DriftReport(tuple(run_alerts + more_alerts), tuple(run_notes + more_notes))
+    return held
 
 
 def drift_section(

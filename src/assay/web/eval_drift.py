@@ -22,19 +22,16 @@ MARK = "drift alert"  # what a trends row says of a run that holds an alert
 def drift_ids(
     store: EvalStore, config: EvalConfig | None, *, catalog: FileCatalog | None = None
 ) -> set[str]:
-    """The runs that carry an alert of their own group: each run is read in the family
-    its group alone holds, as its panel reads it — not in the whole store's family,
-    which is the one the drift command reads."""
-    from assay.eval.drift import drift_alerts
+    """The runs that carry an alert of their own group: one reading of the store, each
+    run read in the family its group alone holds, as its panel reads it — not in the
+    whole store's family, which is the one the drift command reads."""
+    from assay.eval.drift import drift_alerts_by_run
 
-    found: set[str] = set()
-    for run in store.list_runs():
-        found |= {
-            one.run_id
-            for one in drift_alerts(store, config, [run.run_id], catalog=catalog).alerts
-            if one.run_id == run.run_id
-        }
-    return found
+    return {
+        run_id
+        for run_id, held in drift_alerts_by_run(store, config, catalog=catalog).items()
+        if held.alerts
+    }
 
 
 def drift_points(
@@ -43,16 +40,13 @@ def drift_points(
     """The run and arm pairs an alert of the run's own group is about: what a trends
     point is, so the mark falls on the arm's point and not on its run's other arms,
     and says what the run's badge and panel say."""
-    from assay.eval.drift import drift_alerts
+    from assay.eval.drift import drift_alerts_by_run
 
-    found: set[tuple[str, str]] = set()
-    for run in store.list_runs():
-        found |= {
-            (one.run_id, one.arm_id)
-            for one in drift_alerts(store, config, [run.run_id], catalog=catalog).alerts
-            if one.run_id == run.run_id
-        }
-    return found
+    return {
+        (one.run_id, one.arm_id)
+        for held in drift_alerts_by_run(store, config, catalog=catalog).values()
+        for one in held.alerts
+    }
 
 
 def trend_marks(run_id: str, arm_id: str, drifting: set[tuple[str, str]]) -> tuple[str, ...]:
