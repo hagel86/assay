@@ -111,7 +111,7 @@ BASELINE_SAID = [
 # printed with collapsed.
 REPORT_BASELINE_SAID = (
     "--baseline RUN_ID the baseline run the scorecard reads "
-    "(default: the newest of the same task set)"
+    "(default: the newest standing one)"
 )
 REPORT_NO_BASELINE_SAID = "--no-baseline print no Human column"
 COMPARE_NO_BASELINE_SAID = "--no-baseline leave the matching baseline's arm out"
