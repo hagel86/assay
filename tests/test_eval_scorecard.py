@@ -649,7 +649,6 @@ def _agent_with_epochs(
         config = _cfg(tmp_path)
         store = EvalStore(cat)
         all_tasks = select_tasks(cat, config).tasks
-        [one.task_id for one in all_tasks]
         store.create_run(
             run_id=run_id,
             config_hash=HASH,
