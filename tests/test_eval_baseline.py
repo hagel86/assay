@@ -842,7 +842,6 @@ def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
     ]
 
 
-
 def test_show_of_a_run_the_store_does_not_hold_is_one_line_naming_the_id(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -903,6 +902,42 @@ def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
 def test_show_of_a_set_aside_baseline_says_the_mark_before_the_record(
     tmp_path: Path,
 ) -> None:
+    """The mark's line stands before the record's first line, the same words
+    `eval status` prints: the replacement, the time in UTC, and the reason."""
+    cat_dir = _seed(tmp_path)
+    entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        run_id = record_baseline(
+            EvalStore(cat), cat, _cfg(cat_dir), _selection(cat_dir), entries, label=LABEL
+        )
+        store = EvalStore(cat)
+        store.supersede(run_id, reason="recorded twice", by="run-2")
+
+    from assay.eval.run import run_baseline_show
+    from assay.eval.store import superseded_line
+
+    with FileCatalog(cat_dir) as cat2:
+        store = EvalStore(cat2)
+        held_run = store.get_run(run_id)
+        assert held_run is not None and held_run.superseded_at is not None
+        want_mark = superseded_line(
+            held_run.superseded_by,
+            held_run.superseded_at,
+            held_run.supersede_reason or "",
+        )
+
+    held = StringIO()
+    code = run_baseline_show(_cfg(cat_dir), run_id, stream=held)
+    said = held.getvalue()
+    assert code == 0
+    lines = said.splitlines()
+    assert lines[0] == f"SUPERSEDED ({want_mark})"
+    assert lines[1] == f"label: {LABEL}"
+
+
+def test_show_of_a_set_aside_baseline_without_a_replacement_names_none(
+    tmp_path: Path,
+) -> None:
     cat_dir = _seed(tmp_path)
     entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
@@ -913,13 +948,20 @@ def test_show_of_a_set_aside_baseline_says_the_mark_before_the_record(
         store.supersede(run_id, reason="recorded twice")
 
     from assay.eval.run import run_baseline_show
+    from assay.eval.store import superseded_line
+
+    with FileCatalog(cat_dir) as cat2:
+        store = EvalStore(cat2)
+        held_run = store.get_run(run_id)
+        assert held_run is not None and held_run.superseded_at is not None
+        want_mark = superseded_line(None, held_run.superseded_at, held_run.supersede_reason or "")
 
     held = StringIO()
     code = run_baseline_show(_cfg(cat_dir), run_id, stream=held)
     said = held.getvalue()
     assert code == 0
-    assert "SUPERSEDED" in said or "set aside" in said
-    assert "label:" in said
+    lines = said.splitlines()
+    assert lines[0] == f"SUPERSEDED ({want_mark})"
 
 
 def test_show_names_its_refusals_exactly(
