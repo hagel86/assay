@@ -767,6 +767,8 @@ assay.eval.drift.x__broken_share__mutmut_2@b83d2697: a trial that kept an outcom
 assay.eval.drift.x__pairs__mutmut_11@d138eb17: zip's strict flag reads False, None and absent alike, so the flag is off whichever spelling stands
 assay.eval.drift.x__pairs__mutmut_14@beac2a54: zip's strict flag reads False, None and absent alike, so the flag is off whichever spelling stands
 assay.eval.drift.x__walk__mutmut_56@03c2ef99: load_blob_config answers empty for a catalog of none itself, so asking it regardless is the same empty
+assay.eval.drift.x_drift_alerts_by_run__mutmut_27@5c0c0b40: a family the walk holds no candidates for and an empty one are the same nothing to _told, which reads its argument only by truth and answers two empty lists for either; the default's spelling is never told apart
+assay.eval.drift.x_drift_alerts_by_run__mutmut_29@0d051dc9: the same equivalence as _27: the argument is the same None spelled without its name, and _told answers the two empty lists for it too
 assay.eval.drift.x__told__mutmut_8@044e951a: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.drift.x__told__mutmut_11@d3a1ebb9: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.drift.x__told__mutmut_12@65b39876: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
