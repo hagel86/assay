@@ -139,7 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   box. What it prints, read as UTF-8 and neither empty nor over five mebibytes, is stored once as
   a catalog blob: the reference lands in the image cache entry and in every record admitted
   under that image, and `assay catalog show` names the blob among the others and prints its
-  text with `--frozen-lock` (`none` where none is kept). A freeze that fails, prints nothing
+  text with `--frozen-lock` (`none` where none is kept). A freeze that fails, prints nothing usable
   or prints too much is said on stderr and the environment is recorded without a frozen
   lock — the freeze is a record of what was installed, not a gate. A source may also name
   `environment.mirror_prefix`, an internal `http` or `https` prefix with a host, no
