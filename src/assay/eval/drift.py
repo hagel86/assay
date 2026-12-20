@@ -195,11 +195,15 @@ def checked_runs(store: EvalStore, run_ids: Sequence[str]) -> list[str]:
 
 
 def _runs_stored(store: EvalStore) -> str:
-    """The runs there are, counted, for a run id that is none of them."""
+    """The runs there are, counted, for a run id that is none of them: the count, and
+    at most the first five by name, so the line's width does not grow with the store."""
     ids = sorted(run.run_id for run in store.list_runs())
     if not ids:
         return "The store holds no run"
-    return f"The store holds {len(ids)} run{'s' if len(ids) != 1 else ''}: {', '.join(ids)}"
+    named = ", ".join(ids[:5])
+    if len(ids) > 5:
+        named += ", ..."
+    return f"The store holds {len(ids)} run{'s' if len(ids) != 1 else ''}: {named}"
 
 
 def _walk(

@@ -584,3 +584,27 @@ def test_a_stored_block_says_only_the_settings_no_config_may_hold(
         assert cli.main(["eval", "drift", "--config", str(config_path), "--json"]) == 0
         carried = json_module.loads(capsys.readouterr().out)
         assert carried["notes"] == wanted
+
+
+def test_a_refusal_names_the_bound_of_what_the_store_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A store of more runs than the refusal names: the line says how many the store
+    holds and the first five by name, and its length does not grow with the store —
+    a store of ten thousand runs would refuse in a line of this width."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = _write_config(tmp_path, cat_dir)
+        config = load_eval_config(config_path)
+        for number in range(7):
+            _arm_run(store, cat, config, f"kept-{number}", "arm-a", ["passed"] * 2)
+            clock.advance(timedelta(minutes=1))
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "no-such-run"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == (
+        "assay: unknown run: 'no-such-run'. The store holds 7 runs:"
+        " kept-0, kept-1, kept-2, kept-3, kept-4, ..."
+    )
+    assert len(line) < 200
