@@ -319,18 +319,65 @@ def _tier_lookup(catalog: FileCatalog | None) -> dict[str, str]:
     }
 
 
+_BOOTSTRAP_CAP = 10000
+_PERMUTATIONS_CAP = 20000
+
+
 def _stored_threshold(value: Any) -> float | None:
-    """The exclusion threshold the run stored, if its config holds a number for it."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    """The exclusion threshold the run stored, if its config holds a usable number.
+
+    Usable as the config parser would have written it: a number, finite, between 0
+    and 1. The bound is settled on the number as stored — a four-hundred-digit integer
+    is over 1 before any float is made of it, where that float conversion itself would
+    overflow, and no number outside the bounds converts to a float that is not finite.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
         return None
     return float(value)
 
 
-def _stored_resamples(value: Any) -> int | None:
-    """A count the run stored (bootstrap resamples or permutation draws), if usable."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+def _stored_resamples(value: Any, cap: int) -> int | None:
+    """A count the run stored (bootstrap resamples or permutation draws), if usable:
+    an integer of at least one and at most the count the config's own bounds hold, so
+    a four-hundred-digit draw never reaches the resampling loop."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= cap:
         return None
     return value
+
+
+def stats_settings_said(
+    blob_cfg: Mapping[str, Any], at_hand: EvalConfig | None
+) -> tuple[StatsSettings, str | None]:
+    """The settings to read a run by, and what is said of a stored block that cannot
+    be read: where the block holds a setting the config parser would have refused, the
+    names of those settings and the word that the config at hand was read instead."""
+    raw = blob_cfg.get("stats")
+    stats_blob: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    threshold = _stored_threshold(stats_blob.get("max_excluded_share"))
+    resamples = _stored_resamples(stats_blob.get("bootstrap"), _BOOTSTRAP_CAP)
+    permutations = _stored_resamples(stats_blob.get("permutations"), _PERMUTATIONS_CAP)
+    fallback = at_hand.stats if at_hand is not None else StatsSpec()
+    refused = [
+        name
+        for name, value, stored in (
+            ("max_excluded_share", stats_blob.get("max_excluded_share"), threshold),
+            ("bootstrap", stats_blob.get("bootstrap"), resamples),
+            ("permutations", stats_blob.get("permutations"), permutations),
+        )
+        if stored is None and name in stats_blob
+    ]
+    settings = StatsSettings(
+        max_excluded_share=(threshold if threshold is not None else fallback.max_excluded_share),
+        bootstrap=resamples if resamples is not None else fallback.bootstrap,
+        permutations=permutations if permutations is not None else fallback.permutations,
+    )
+    said = None
+    if refused:
+        said = (
+            f"the config it stored holds {', '.join(refused)} outside what a config may"
+            " hold, so it is read by the config at hand"
+        )
+    return settings, said
 
 
 def stats_settings(blob_cfg: Mapping[str, Any], at_hand: EvalConfig | None) -> StatsSettings:
@@ -343,19 +390,11 @@ def stats_settings(blob_cfg: Mapping[str, Any], at_hand: EvalConfig | None) -> S
 
     A stored setting is read as the config parser would have written it, or not at all.
     True is an int in Python; read as one it would hold a run to an exclusion share of
-    100%, or to a single resample.
+    100%, or to a single resample. A setting outside the bounds the config holds —
+    a share over 1, a count of draws over the caps, a number no float can hold — is
+    refused the same way, and the config at hand read instead.
     """
-    raw = blob_cfg.get("stats")
-    stats_blob: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    threshold = _stored_threshold(stats_blob.get("max_excluded_share"))
-    resamples = _stored_resamples(stats_blob.get("bootstrap"))
-    permutations = _stored_resamples(stats_blob.get("permutations"))
-    fallback = at_hand.stats if at_hand is not None else StatsSpec()
-    return StatsSettings(
-        max_excluded_share=(threshold if threshold is not None else fallback.max_excluded_share),
-        bootstrap=resamples if resamples is not None else fallback.bootstrap,
-        permutations=permutations if permutations is not None else fallback.permutations,
-    )
+    return stats_settings_said(blob_cfg, at_hand)[0]
 
 
 def _stored_max_tokens(budget_json: str) -> int | None:

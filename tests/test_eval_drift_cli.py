@@ -376,7 +376,10 @@ def test_a_hostile_stored_share_is_not_read_as_a_number(
     code = cli.main(["eval", "drift", "--config", str(config_path), "--json"])
     assert code == 0
     carried = json_module.loads(capsys.readouterr().out)
-    assert [one["kind"] for one in carried["alerts"]] == ["infra_share_high"]
+    assert [one["kind"] for one in carried["alerts"]] == [
+        "infra_share_high",
+        "infra_failure_drift",
+    ]
     assert carried["notes"] == [
         {
             "run_id": "run-2",

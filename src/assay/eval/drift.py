@@ -150,7 +150,7 @@ def _broken_share(trials: tuple[Any, ...]) -> float | None:
 
 def _pairs(
     entities: Sequence[_Entity], run_ids: Sequence[str] | None = None
-) -> dict[str, tuple[_Entity, _Entity]]:
+) -> dict[tuple[str, str], tuple[_Entity, _Entity]]:
     """The measured pairs of the store's groups: each run that stands after another of
     its group, against the run before it — every group's chain, or the runs named only.
 
@@ -203,9 +203,9 @@ def _read(
     run_ids: Sequence[str] | None,
     *,
     catalog: FileCatalog | None,
-) -> tuple[DriftReport, dict[str, tuple[_Entity, _Entity]]]:
+) -> tuple[DriftReport, dict[tuple[str, str], tuple[_Entity, _Entity]]]:
     """One reading of the store: the alerts and notes, and the pairs they came from."""
-    from assay.eval.report import load_blob_config, stats_settings
+    from assay.eval.report import load_blob_config, stats_settings, stats_settings_said
 
     entities = _entities(store)
     measured = _pairs(entities, run_ids)
@@ -245,7 +245,18 @@ def _read(
     for _after_id, (before, after) in measured.items():
         arm_id = after.arm.arm_id
         blob = load_blob_config(catalog, after.run.config_blob) if catalog is not None else {}
-        stored = stats_settings(blob, config)
+        stored, ill_said = stats_settings_said(blob, config)
+        if ill_said is not None:
+            # the stored block holds a setting no config may hold: it is an ill-shaped
+            # blob, read by the config at hand, and the reading says so
+            notes.append(
+                DriftNote(
+                    run_id=after.run.run_id,
+                    arm_id=arm_id,
+                    baseline_id=before.run.run_id,
+                    said=f"{after.run.run_id}:{arm_id}: {ill_said}",
+                )
+            )
         seed = after.run.seed
 
         # the pair reads the two arms' own trials: a run's other arms held what they
