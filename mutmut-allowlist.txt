@@ -739,7 +739,7 @@ assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done h
 assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case
 assay.eval.metrics.x_trends__mutmut_50@a25c4b44: the arm and the field agree on every run record_baseline writes (it sets both together), and no test writes a row by hand that splits them
-assay.eval.run.x_run_baseline_record__mutmut_33@e0b9b9b8: the record command reads back only the blob it just wrote through record_baseline — the blob is valid at that point, so the run id in the reader's refusal text is read nowhere
-assay.eval.run.x_run_baseline_show__mutmut_33@22ab68cd: superseded_at is read from the store as a datetime, not a string, so fromisoformat is never called and its mutants are read nowhere
-assay.eval.run.x_run_baseline_show__mutmut_34@7282bfcd: the same: fromisoformat of a datetime is not reached
-assay.eval.run.x_run_baseline_show__mutmut_35@35a5a7c6: a superseded run always carries both the instant and the reason, so the or holds whenever and does
+assay.eval.run.x_run_baseline_record__mutmut_33@d2bf190e: the record command reads back only the blob it just wrote through record_baseline — the blob is valid at that point, so the run id in the reader's refusal text is read nowhere
+assay.eval.run.x_run_baseline_show__mutmut_33@a6d3c74e: superseded_at is read from the store as a datetime, not a string, so fromisoformat is never called and its mutants are read nowhere
+assay.eval.run.x_run_baseline_show__mutmut_34@7acfad14: the same: fromisoformat of a datetime is not reached
+assay.eval.run.x_run_baseline_show__mutmut_35@f480cd38: a superseded run always carries both the instant and the reason, so the or holds whenever and does
