@@ -596,7 +596,7 @@ def test_the_scorecard_reads_measured_cells_and_the_unmatched_suite(
         "</table>",
         "</div>",
         '<div class="table-wrap" tabindex="0" role="region"'
-    ' aria-labelledby="scorecard-paired-caption">',
+        ' aria-labelledby="scorecard-paired-caption">',
         '<table class="scorecard-paired">',
         '<caption id="scorecard-paired-caption">Paired differences against the human</caption>',
         '<thead><tr><th scope="col">Suite</th><th scope="col">Pair</th><th scope="col">Delta</th>',
