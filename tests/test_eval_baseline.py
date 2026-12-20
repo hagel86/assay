@@ -790,6 +790,70 @@ def test_the_command_records_the_id_line_as_it_is_asked(tmp_path: Path) -> None:
     assert baseline["label"] == LABEL
 
 
+def test_a_deeply_nested_blob_is_refused_naming_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose ``baseline_json`` nests past what the interpreter follows is refused
+    in one line naming the run, not a traceback."""
+    from assay.eval.config import config_hash_without_budget, eval_config_hash
+    from assay.eval.store import EvalArm
+    from assay.eval.types import canonical_json
+
+    cat_dir = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        config = _cfg(cat_dir)
+        deep = "[" * 20_000 + "]" * 20_000
+        store.create_run(
+            run_id="deep-run",
+            config_hash=eval_config_hash(config),
+            config_hash_no_budget=config_hash_without_budget(config),
+            config_blob=cat.put_blob(canonical_json(config).encode("utf-8")),
+            task_set_hash=task_set_hash(_selection(cat_dir).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=deep,
+        )
+        store.add_arm(EvalArm("deep-run", "human", HASH, "human", "", None, None, "human", "{}"))
+
+    code = cli.main(
+        ["eval", "baseline", "show", "deep-run", "--config", str(tmp_path / "assay-eval.yaml")]
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "deep-run" in err
+
+
+def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader names utf-8: a results file whose task id holds a non-ASCII letter
+    is read back whole even when the host's preferred encoding is ascii."""
+    import locale
+
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale: "ascii")
+    entries = read_results(_write(tmp_path, [{"task_id": "github:acme/répo:101", "passed": True}]))
+    assert [(one.task_id, one.passed) for one in entries] == [
+        ("github:acme/répo:101", True),
+    ]
+
+
+def test_show_of_a_run_the_store_does_not_hold_is_one_line_naming_the_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed(tmp_path)
+    code = cli.main(
+        ["eval", "baseline", "show", "no-such-run", "--config", str(tmp_path / "assay-eval.yaml")]
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "no-such-run" in err
+
+
 def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -833,6 +897,28 @@ def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
         err = capsys.readouterr().err
         assert len(err.splitlines()) == 1 and err.startswith("assay: "), err
         assert "blob-run" in err
+
+
+def test_show_of_a_set_aside_baseline_says_the_mark_before_the_record(
+    tmp_path: Path,
+) -> None:
+    cat_dir = _seed(tmp_path)
+    entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        run_id = record_baseline(
+            EvalStore(cat), cat, _cfg(cat_dir), _selection(cat_dir), entries, label=LABEL
+        )
+        store = EvalStore(cat)
+        store.supersede(run_id, reason="recorded twice")
+
+    from assay.eval.run import run_baseline_show
+
+    held = StringIO()
+    code = run_baseline_show(_cfg(cat_dir), run_id, stream=held)
+    said = held.getvalue()
+    assert code == 0
+    assert "SUPERSEDED" in said or "set aside" in said
+    assert "label:" in said
 
 
 def test_show_names_its_refusals_exactly(

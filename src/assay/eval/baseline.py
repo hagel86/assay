@@ -229,7 +229,7 @@ def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
     if blob is not None:
         try:
             held = json.loads(blob)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise BaselineError(f"run {run_id!r} holds a baseline that is no JSON") from None
         if (
             isinstance(held, dict)

@@ -513,7 +513,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     eval_report.add_argument(
         "--no-baseline",
         action="store_true",
-        help="print no Human column",
+        help="print no Human column (overrides --baseline)",
     )
     eval_compare.add_argument(
         "--no-baseline",

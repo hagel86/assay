@@ -152,6 +152,7 @@ def test_the_scorecard_renders_a_measured_cell_exactly() -> None:
     assert said == _lines(
         *_HEAD,
         "Scorecard",
+        "  baseline: base-run",
         "  all (3 tasks)",
         "    opus: pass 3 of 5 = 60.0% [20.0%, 80.0%] crash-adjusted 50.0% regressions 2"
         " working 10.00s tokens 1234 tool calls 17;"
@@ -180,6 +181,7 @@ def test_the_scorecard_renders_a_cell_with_nothing_measured_as_na() -> None:
     assert said == _lines(
         *_HEAD,
         "Scorecard",
+        "  baseline: base-run",
         "  all (3 tasks)",
         "    sonnet: pass 0 of 0 = NA NA crash-adjusted NA regressions 0 working NA"
         " tokens NA tool calls NA; cost NA (the harness-reported list price, not a bill)",
@@ -203,6 +205,7 @@ def test_the_scorecard_renders_the_paired_rows_exactly() -> None:
     assert said == _lines(
         *_HEAD,
         "Scorecard",
+        "  baseline: base-run",
         "  all (3 tasks)",
         "    opus vs human: delta -30.0 points [+10.0, +50.0] worse; time ratio 0.5000",
         "    gamma vs human: delta NA NA unmatched; time ratio NA",

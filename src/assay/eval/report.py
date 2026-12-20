@@ -739,6 +739,12 @@ def _resolve_baseline(
             raise EvalStoreError(f"run {baseline!r} is no baseline run")
         if named.superseded:
             raise EvalStoreError(f"run {baseline!r} was set aside, so it is not read as a baseline")
+        held = store.get_run(run_id)
+        if held is not None and named.task_set_hash != held.task_set_hash:
+            raise EvalStoreError(
+                f"run {baseline!r} is of another task set ({named.task_set_hash}"
+                f" against {held.task_set_hash})"
+            )
         return named.run_id, True
     for one in store.list_runs():
         if one.run_id != run_id and one.baseline_json is not None and not one.superseded:
@@ -1081,7 +1087,12 @@ def render_text(report: Report) -> str:
         if not report.scorecard.asked:
             lines.append("  no baseline asked for")
         elif report.scorecard.baseline is None:
-            lines.append("  no baseline of the same task set is recorded")
+            if report.sandbox_backend == "human":
+                lines.append("  this run is a baseline: no comparison")
+            else:
+                lines.append("  no baseline of the same task set is recorded")
+        else:
+            lines.append(f"  baseline: {report.scorecard.baseline}")
         for suite in report.scorecard.suites:
             lines.append(f"  {suite.suite} ({suite.n_tasks} tasks)")
             for cell in suite.cells:

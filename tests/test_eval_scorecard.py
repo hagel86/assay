@@ -31,7 +31,7 @@ from assay.eval.baseline import Entry
 from assay.eval.compare import compare
 from assay.eval.config import parse_eval_config
 from assay.eval.report import build_report, render_json, render_text
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
@@ -327,7 +327,7 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
     said = render_text(report)
     # The arm's row reads the mean, not a rounded count of tasks: 7.4 of 8 tasks is
     # 0.925, and "7 of 8" beside 92.5% would lie by half a task.
-    assert "mean 0.925 of 1 over 8 tasks" in said
+    assert "mean 0.925 of 1 over 8 tasks = 92.5%" in said
     carried = json.loads(render_json(report))
     paired = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["paired"]}
     # The arm's own cell is read as the scores were taken: seven tasks of 1 and one of
@@ -481,6 +481,108 @@ def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:
     carried = json.loads(render_json(report))
     assert carried["scorecard"]["baseline"] is None
     assert all(one["arm_id"] != "human" for one in carried["scorecard"]["suites"][0]["cells"])
+
+
+def test_no_paired_rows_is_no_family_and_no_error(tmp_path: Path) -> None:
+    """A run with no baseline has no paired rows: the Holm family is empty, nothing
+    raises, and the paired list is empty."""
+    cat_dir, _ = _seed_many(tmp_path, count=4, human_passed=True)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        store.create_run(
+            run_id="solo-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("solo-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials("solo-run", [("arm-a", name, 0) for name in names])
+        for trial in planned:
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("solo-run", "finished")
+        report = build_report(store, "solo-run", catalog=cat, config=config, baseline=False)
+    carried = json.loads(render_json(report))
+    assert carried["scorecard"]["suites"][0]["paired"] == []
+
+
+def test_a_config_of_one_permutation_flips_the_call(tmp_path: Path) -> None:
+    """A config held to one permutation and more than 16 non-zero differences: the
+    sign-flip test runs its Monte-Carlo form with one draw, and the call flips from
+    tie to a direction — the config is read, not a default."""
+    import statistics
+
+    from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
+    from assay.eval.paired import sign_flip_test
+    from assay.eval.report import _valid_scores
+
+    cat_dir, baseline = _seed_many(tmp_path, count=24, human_passed=False)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        import yaml
+
+        doc = yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+        doc["stats"]["permutations"] = 1
+        (tmp_path / "assay-eval.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+        config = parse_eval_config(
+            yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+        )
+        assert config.stats.permutations == 1
+        store = EvalStore(cat)
+        from assay.eval.tasks import select_tasks
+
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        plan = []
+        for number, name in enumerate(names):
+            passed_of_three = number % 3
+            for epoch in range(3):
+                plan.append(
+                    (
+                        name,
+                        epoch,
+                        Outcome.PASSED if epoch < passed_of_three else Outcome.FAILED_TESTS,
+                    )
+                )
+        _agent_with_epochs(cat_dir, tmp_path, run_id="perm-run", arm_id="arm-a", plan=plan, seed=33)
+        report = build_report(store, "perm-run", catalog=cat, config=config)
+    carried = json.loads(render_json(report))
+    suite = carried["scorecard"]["suites"][0]
+    (row,) = suite["paired"]
+    from assay.catalog.store import FileCatalog as FC
+    from assay.eval.store import EvalStore as ES
+
+    with FC(cat_dir) as cat:
+        store = ES(cat)
+        trials = store.trials("perm-run")
+        human_trials = store.trials(baseline)
+        scores = _valid_scores(trials)
+        human_scores = _valid_scores(human_trials)
+        common = sorted(set(scores) & set(human_scores))
+        d = [human_scores[one] - scores[one] for one in common]
+    assert len(d) > 16  # the Monte-Carlo path
+    p_raw = sign_flip_test(d, draws=1, seed=33)
+    mde_value = (1.959964 + 0.841621) * statistics.pstdev(d) / (len(d) ** 0.5)
+    delta = sum(d) / len(d)
+    verdict, _side = decide_verdict(delta, row["ci"], p_raw, mde_value)
+    want_call = (
+        "worse"
+        if verdict == BETTER and _side == "b"
+        else (
+            "better"
+            if verdict == BETTER
+            else ("insufficient" if verdict == BETTER_BUT_UNDERPOWERED else TIE)
+        )
+    )
+    assert row["call"] == want_call
 
 
 def test_the_scorecards_call_is_holm_doubled_as_the_comparisons_are(
@@ -993,6 +1095,68 @@ def test_a_time_of_zero_is_not_measured(tmp_path: Path) -> None:
 
     assert time_ratio(30.0, 0.0) == "NA"
     assert time_ratio(0.0, 30.0) == "NA"
+
+
+def test_a_baseline_of_another_cohort_is_paired_unmatched(tmp_path: Path) -> None:
+    """A baseline whose task set differs from the run's (it shares one task id) is not
+    paired: the paired row says unmatched, as `assay eval compare` refuses the same
+    pair."""
+    from assay.eval.store import EvalArm, EvalStore
+    from assay.eval.tasks import select_tasks, task_set_hash
+
+    cat_dir, _ = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        store.create_run(
+            run_id="cross-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(all_tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("cross-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials("cross-run", [("arm-a", name, 0) for name in names])
+        for trial in planned:
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("cross-run", "finished")
+        # A baseline of another task set — recorded by hand with a different hash
+        cross_baseline = "cross-baseline"
+        store.create_run(
+            run_id=cross_baseline,
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash="sha256:" + "c" * 64,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps(
+                {
+                    "label": "narrow",
+                    "by": None,
+                    "at": "2026-12-19T09:00:00+00:00",
+                    "tasks": 1,
+                    "passed": 1,
+                }
+            ),
+        )
+        store.add_arm(
+            EvalArm(cross_baseline, "human", HASH, "human", "", None, None, "human", "{}")
+        )
+        (t,) = store.plan_trials(cross_baseline, [("human", names[0], 0)])
+        store.finish_trial(t.trial_id, Outcome.PASSED)
+        # The baseline's task_set_hash differs: only one task shared.
+        with pytest.raises(EvalStoreError, match="another task set"):
+            build_report(store, "cross-run", catalog=cat, config=config, baseline=cross_baseline)
 
 
 def test_a_baseline_named_that_was_set_aside_is_refused(tmp_path: Path) -> None:

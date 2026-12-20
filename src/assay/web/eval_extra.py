@@ -62,10 +62,18 @@ _TIER_ROW = '<tr><th scope="row">{tier}</th><td class="num">{rate}</td></tr>\n'
 
 def baseline_note(t: Pen, run: EvalRun, tiers: Sequence[tuple[str, float]]) -> str:
     """What a baseline's own page says first: its label, who recorded it, when, how many
-    tasks it holds and how many passed, and the per-tier rates."""
-    import json
+    tasks it holds and how many passed, and the per-tier rates. A blob the commands
+    would refuse renders as a refusal card naming the run."""
+    from assay.eval.baseline import BaselineError, read_record
 
-    baseline = json.loads(run.baseline_json or "{}")
+    try:
+        baseline = read_record(run.run_id, run.baseline_json)
+    except BaselineError:
+        return (
+            '<p class="warning">This run is a human baseline.</p>\n'
+            f'<p class="note">The record of run {t(run.run_id)!r} cannot be read'
+            " as a baseline.</p>\n"
+        )
     said = '<p class="warning">This run is a human baseline.</p>\n' + _BASELINE_NOTE.format(
         label=t(baseline.get("label", "")),
         by=t(baseline.get("by") or "nobody recorded"),
