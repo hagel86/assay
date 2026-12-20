@@ -10,7 +10,7 @@ from pathlib import Path
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import Site
-from test_web_eval_pages import ARM_A, CATALOG, make_run
+from test_web_eval_pages import ARM_A, CATALOG, make_run, make_trial
 from test_web_eval_pages import paired as paired
 from test_web_eval_pages import site as site
 
@@ -157,3 +157,44 @@ def test_the_badge_and_the_panel_read_the_stored_stats(site: Site, tmp_path: Pat
     page = site.get("/eval/").text
     run_page = site.get("/eval/run/draw-2").text
     assert ("badge-drift" in page) == ('<h2 id="alerts">Alerts</h2>' in run_page)
+
+
+def test_the_panel_of_a_run_with_two_alerts_is_said_whole(site: Site, tmp_path: Path) -> None:
+    """A run that holds two alerts — its broken share over the bound, and the rise the
+    Fisher test caught — has a panel of two rows, the bound first with nothing to link,
+    the rise with the baseline run as a link, inside the scroll box and its caption."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    torn = "sha256:" + "d" * 64  # a task set of the pair's own
+    names = [f"github:acme/torn:{number}" for number in range(10)]
+    clock = FakeClock(NOW)
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "torn-1", (ARM_A,), status="finished", task_set=torn, prompt=torn
+        )
+        for name in names:
+            make_trial(store, "torn-1", ARM_A, name, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store, cat, config, "torn-2", (ARM_A,), status="finished", task_set=torn, prompt=torn
+        )
+        for name, outcome in zip(
+            names, [Outcome.INFRA_ERROR] * 5 + [Outcome.PASSED] * 5, strict=True
+        ):
+            make_trial(store, "torn-2", ARM_A, name, outcome)
+    page = site.get("/eval/run/torn-2").text
+    said_whole = (
+        '<h2 id="alerts">Alerts</h2>\n'
+        '<div class="table-wrap" tabindex="0" role="region" aria-labelledby="alerts-caption">\n'
+        '<table class="alerts">\n<caption id="alerts-caption">Alerts</caption>\n'
+        '<thead><tr><th scope="col">Kind</th><th scope="col">Against</th>'
+        '<th scope="col">What was said</th></tr></thead>\n<tbody>\n'
+        '<tr><th scope="row">infra_share_high</th><td>—</td>'
+        "<td>torn-2:arm-a holds 50% of its trials broken,"
+        " over the 10% the config allows</td></tr>\n"
+        '<tr><th scope="row">infra_failure_drift</th><td><a href="/eval/run/torn-1">torn-1</a></td>'
+        "<td>torn-2:arm-a holds 50% of its trials broken against torn-1&#x27;s 0%,"
+        " adjusted p 0.0325</td></tr>\n"
+        "</tbody>\n</table>\n</div>\n"
+    )
+    assert said_whole in page
