@@ -225,7 +225,7 @@ def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
     """The baseline record a run carries, as the commands read it: a JSON object with the
     label, the recorder, the instant and the counts. Anything else a host can write in
     the column is refused naming the run — a list, a string that is no JSON, a record
-    that misses its label."""
+    that misses its label or counts one of its truths."""
     if blob is not None:
         try:
             held = json.loads(blob)
@@ -235,7 +235,9 @@ def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
             isinstance(held, dict)
             and isinstance(held.get("label"), str)
             and isinstance(held.get("tasks"), int)
+            and not isinstance(held.get("tasks"), bool)
             and isinstance(held.get("passed"), int)
+            and not isinstance(held.get("passed"), bool)
         ):
             return held
     raise BaselineError(f"run {run_id!r} holds no baseline record the commands can read")
