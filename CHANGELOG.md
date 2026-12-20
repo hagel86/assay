@@ -133,9 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under the config it was made with.
 - A collector can freeze what a source installed and build behind an internal mirror. A
   source may name `environment.freeze`, a command of words run as written after the setup
-  ended well — or, where the source names a freeze and no setup, once per recipe image — in
-  a container of the image the dependencies live in, over the same tree, under the same box.
-  What it prints, read as UTF-8 and neither empty nor over five mebibytes, is stored once as
+  ended well — or, where the source names a freeze and no setup, once per recipe image over
+  an empty directory assay makes (its name begins `assay-freeze-`), there being no candidate
+  tree at build time — in a container of the image the dependencies live in, under the same
+  box. What it prints, read as UTF-8 and neither empty nor over five mebibytes, is stored once as
   a catalog blob: the reference lands in the image cache entry and in every record admitted
   under that image, and `assay catalog show` names the blob among the others and prints its
   text with `--frozen-lock` (`none` where none is kept). A freeze that fails, prints nothing
@@ -147,7 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and its own default; one that does not ignores it, and no other build argument is ever
   passed), and the setup and freeze words may fill it as `{mirror}` — a `{mirror}` under no
   mirror is refused when the config loads, naming the key, as a `{credential}` in these
-  words is refused too. The mirror is part of the recipe image's cache key, a build made
+  words is refused too. The mirror is part of the recipe image's cache key and of the overlaid entry's key beside it, a build made
   with another mirror being another image. Both keys are left out of a config's digest
   (`compare=False`), so a config that names neither hashes as it did before they existed.
 - An arm names its own MCP servers, hooks and extra arguments, in a `tools` block under the arm
