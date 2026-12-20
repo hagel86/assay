@@ -91,37 +91,24 @@ class DriftReport:
 
 def fisher_exact(a: int, b: int, c: int, d: int) -> float:
     """The two-sided exact p of the two-by-two table ``[[a, b], [c, d]]``: over every
-    table of the same margins, the mass of the tables no more likely than this one, a
-    table's mass read off the hypergeometric through ``math.lgamma``."""
+    table of the same margins, the share of the mass the tables no more likely than
+    this one hold, a table's weight read off the hypergeometric as the exact integer
+    its counts name."""
     n = a + b + c + d
     if n == 0:
         return 1.0
     r1, c1 = a + b, a + c
     r2 = n - r1
     low, high = max(0, c1 - r2), min(r1, c1)
-
-    def log_mass(x: int) -> float:
-        return (
-            math.lgamma(r1 + 1)
-            - math.lgamma(x + 1)
-            - math.lgamma(r1 - x + 1)
-            + math.lgamma(r2 + 1)
-            - math.lgamma(c1 - x + 1)
-            - math.lgamma(r2 - c1 + x + 1)
-        )
-
-    observed = log_mass(a)
-    unlikely = 0.0
-    every = 0.0
+    best = math.comb(r1, a) * math.comb(r2, c1 - a)
+    unlikely = 0
+    every = 0
     for x in range(low, high + 1):
-        mass = math.exp(log_mass(x))
-        every += mass
-        if log_mass(x) <= observed + 1e-9:
-            unlikely += mass
-    if every == 0.0:
-        return 1.0
-    said: float = min(1.0, unlikely / every)
-    return said
+        weight = math.comb(r1, x) * math.comb(r2, c1 - x)
+        every += weight
+        if weight <= best:
+            unlikely += weight
+    return unlikely / every
 
 
 @dataclass(frozen=True)
