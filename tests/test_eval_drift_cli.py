@@ -204,11 +204,88 @@ def test_the_report_prints_the_alerts_of_the_runs_own_group(
     said = capsys.readouterr().out
     assert "Alerts" in said
     assert "pass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points" in said
-    # the section is the report's last, and reads the run the way the run was held
+    # the section is the report's last, after the blank line a section follows by, and
+    # reads the run the way the run was held
+    assert "\n\nAlerts\n" in said
     assert said.rstrip("\n").endswith(
         "Alerts\npass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points"
         " (-90.0%, -40.0%), adjusted p 0.0156"
     )
+
+
+def test_the_report_reads_the_draw_the_run_stored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pair whose runs drew the exact test once: the movement is no drift by the run's
+    own draw, and the report says nothing of alerts."""
+    import yaml
+    from test_catalog_store import FakeClock
+    from test_eval_drift import FINGERPRINT, HASH, NOW, TASKS, _seed_catalog
+
+    from assay.eval.store import EvalArm
+    from assay.types import Outcome
+
+    cat_dir = _seed_catalog(tmp_path)
+    (tmp_path / "assay-eval.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "catalog": f"file://{cat_dir}",
+                "workdir": "/tmp/assay-drift-work",
+                "epochs": 1,
+                "stats": {"bootstrap": 50},
+                "budget": {"max_trials": 200, "max_wall_hours": 1},
+                "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+                "arms": [{"id": "arm-a", "harness": "fake", "model": "m1"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "assay-eval.yaml"
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(config_path)
+        blob = cat.put_blob(b'{"stats": {"permutations": 1}}')
+        twenty = [
+            *TASKS,
+            *(f"github:acme/repo:{600 + number}" for number in range(10)),
+        ]
+        word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+        from assay.eval.types import prompt_hash
+
+        for run_id, dropped in (("drawn-1", None), ("drawn-2", 20)):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=blob,
+                task_set_hash=HASH,
+                prompt_hash=prompt_hash(config.prompt),
+                seed=11,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version="0.1.0",
+            )
+            store.add_arm(
+                EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}")
+            )
+            held: dict[str, list[str]] = {}
+            for name in twenty:
+                held.setdefault(name, []).append("passed")
+            for name in twenty[:dropped] if dropped else []:
+                held[name] = ["passed", "failed"]
+            planned = store.plan_trials(
+                run_id,
+                [("arm-a", name, e) for name, kinds in held.items() for e in range(len(kinds))],
+            )
+            for trial in planned:
+                store.finish_trial(trial.trial_id, word[held[trial.task_id][trial.epoch]])
+            store.set_run_status(run_id, "finished")
+            clock.advance(timedelta(minutes=1))
+    assert cli.main(["eval", "report", "drawn-2", "--config", str(config_path)]) == 0
+    said = capsys.readouterr().out
+    assert "no drift alert against run drawn-2" in said
+    assert "pass_rate_drift" not in said
 
 
 def test_the_report_of_a_run_with_no_baseline_says_nothing_of_drift(

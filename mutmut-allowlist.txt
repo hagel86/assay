@@ -641,6 +641,14 @@ assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from i
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.web.eval_drift.x_alerts_panel__mutmut_24@02a17eb8: the split with one colon-space gives two parts, so its last and its first-indexed element are the same tail
+assay.web.eval_drift.x_alerts_panel__mutmut_31@20017999: quote never escapes a letter, so a safe of letters adds nothing to the empty one
+assay.eval.run.x_run_report__mutmut_45@940535a9: the report's text ends at a newline and holds no space after it, so stripping whitespace strips what stripping newlines strips
+assay.eval.run.x_run_report__mutmut_46@6000455d: the report's text begins with the run's id, so stripping newlines from its left strips nothing
+assay.eval.run.x_run_report__mutmut_47@dadf775a: the report's text ends at a newline and holds no X, so the widened strip is the strip of newlines alone
+assay.eval.run.x_run_report__mutmut_49@16ddd89f: the section begins and ends at a newline's width of nothing spare, so stripping whitespace strips what stripping newlines strips
+assay.eval.run.x_run_report__mutmut_50@45a98f44: the section begins with its heading, so stripping newlines from its left strips nothing
+assay.eval.run.x_run_report__mutmut_51@e08d99df: the section ends at a newline and holds no X, so the widened strip is the strip of newlines alone
 assay.eval.drift.x_fisher_exact__mutmut_6@b9e9fb4d: a table of one observation is the only table its margins name, so the reading returns 1.0 as the early return does
 assay.eval.drift.x_fisher_exact__mutmut_41@51a4accc: the terms the range starts past weigh nothing: the second row's count is zero at each of them, so the sum from zero is the same sum
 assay.eval.drift.x__broken_share__mutmut_2@b83d2697: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`

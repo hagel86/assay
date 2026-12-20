@@ -234,3 +234,29 @@ def test_the_trends_mark_reads_the_stored_draw_of_the_run(site: Site, tmp_path: 
                 )
     page = site.get(f"/eval/trends?cohort={trend}:{trend}&facet=model&fixed=fake").text
     assert "drift alert" not in page
+
+
+def test_the_panel_says_the_whole_of_what_was_said(site: Site, tmp_path: Path) -> None:
+    """A baseline whose id holds a colon and a space: the panel's numbers keep the
+    whole of what was said, not whatever stands after the id's own colon."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    colon = "sha256:" + "3" * 64  # a task set of the pair's own
+    names = [f"github:acme/colon:{number}" for number in range(10)]
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "a: b", (ARM_A,), status="finished", task_set=colon, prompt=colon
+        )
+        for name in names:
+            (planned,) = store.plan_trials("a: b", [(ARM_A, name, 0)])
+            store.finish_trial(planned.trial_id, Outcome.PASSED)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(hours=1))) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "after", (ARM_A,), status="finished", task_set=colon, prompt=colon
+        )
+        for name in names:
+            (planned,) = store.plan_trials("after", [(ARM_A, name, 0)])
+            store.finish_trial(planned.trial_id, Outcome.FAILED_TESTS)
+    page = site.get("/eval/run/after").text
+    assert "against a: b by -100.0 points" in page
