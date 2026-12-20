@@ -7,10 +7,11 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import Site
-from test_web_eval_pages import ARM_A, CATALOG, make_run, make_trial
+from test_web_eval_pages import ARM_A, CATALOG, make_run, make_trial, review_app
 from test_web_eval_pages import paired as paired
 from test_web_eval_pages import site as site
 
@@ -260,3 +261,71 @@ def test_the_panel_says_the_whole_of_what_was_said(site: Site, tmp_path: Path) -
             store.finish_trial(planned.trial_id, Outcome.FAILED_TESTS)
     page = site.get("/eval/run/after").text
     assert "against a: b by -100.0 points" in page
+
+
+def test_the_badge_reads_the_config_at_hand_for_a_run_that_stored_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that stored no config is read by the config at hand: its own draw of one
+    says the movement is no drift, and the list of runs holds no badge — where the
+    draw at hand's default would have said otherwise."""
+    import yaml
+    from test_web_app import TOKEN, TOKEN_ENV, build, served
+
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    root = tmp_path / "hand"
+    root.mkdir()
+    build(root / CATALOG)
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "catalog": f"file://{root / CATALOG}",
+        "workdir": str(root / "work"),
+        "epochs": 1,
+        "stats": {"bootstrap": 50, "permutations": 1},
+        "budget": {"max_trials": 200, "max_wall_hours": 1},
+        "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+        "arms": [{"id": ARM_A, "harness": "fake", "model": "m1"}],
+    }
+    (root / "assay-eval.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    config = load_eval_config(root / "assay-eval.yaml")
+    names = [f"github:acme/hand:{number}" for number in range(17)]
+    cohort = "sha256:" + "4" * 64
+    clock = FakeClock(NOW)
+    with FileCatalog(root / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store,
+            cat,
+            config,
+            "hand-1",
+            (ARM_A,),
+            status="finished",
+            task_set=cohort,
+            prompt=cohort,
+        )
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("hand-1", [(ARM_A, name, epoch)])
+                store.finish_trial(planned.trial_id, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store,
+            cat,
+            config,
+            "hand-2",
+            (ARM_A,),
+            status="finished",
+            task_set=cohort,
+            prompt=cohort,
+        )
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("hand-2", [(ARM_A, name, epoch)])
+                store.finish_trial(
+                    planned.trial_id, Outcome.PASSED if epoch == 0 else Outcome.FAILED_TESTS
+                )
+        with cat.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET config_blob = '' WHERE run_id LIKE 'hand-%'")
+    with served(review_app(root, config)) as running:
+        page = running.get("/eval/").text
+    assert "badge-drift" not in page
