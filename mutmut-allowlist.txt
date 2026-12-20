@@ -716,7 +716,6 @@ assay.eval.baseline.x__encodable__mutmut_3@775da3d8: a codec's name is case-inse
 # eval.report: the scorecard's wiring the tests cannot reach, and interval ends that no count or seed moves
 assay.eval.report.x__scorecard__mutmut_10@aab00c96: get_run of nothing is nothing, so the branch is read nowhere
 assay.eval.report.x__scorecard__mutmut_33@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
-assay.eval.report.x__cell_of__mutmut_2@b83d2697: a trial that is not done holds no outcome in every run the tests hold, so the second clause decides nothing
 
 # the gate at e6a8b5c8 named these; read against the branch's code
 assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec

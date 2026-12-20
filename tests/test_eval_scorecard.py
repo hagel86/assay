@@ -1060,6 +1060,43 @@ def test_a_task_the_tier_lookup_lacks_is_said_under_the_tier_unlabelled(
     assert "\n  unlabelled (1 tasks)\n" in said
 
 
+def test_a_cell_counts_only_the_done_trials_that_carry_an_outcome(
+    tmp_path: Path,
+) -> None:
+    """One cell of the scorecard is built from finished trials alone: a trial that is
+    not done yet carries an outcome, and a trial that is done and carries none, count
+    for nothing — a cell over one done trial that passed holds n of 1 and a rate of
+    1.0, whatever else the store held beside it.
+
+    Kills ``assay.eval.report.x__cell_of__mutmut_2@b83d2697``, which joins the two
+    clauses of the finished filter with "or", so that the not-done trial with an
+    outcome and the done trial without one are counted (the rate falls to 2 of 3).
+    """
+    from assay.eval.report import _cell_of
+    from assay.eval.store import EvalTrial
+
+    cat_dir, _ = _seed_many(tmp_path, count=1, human_passed=True)
+    task = "github:acme/repo:600"
+    trials = (
+        EvalTrial("t1", "cell-run", "arm-a", task, 0, "done", Outcome.PASSED.value),
+        EvalTrial("t2", "cell-run", "arm-a", task, 1, "running", Outcome.PASSED.value),
+        EvalTrial("t3", "cell-run", "arm-a", task, 2, "done", None),
+    )
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        cell = _cell_of(
+            "arm-a",
+            trials,
+            {},
+            cat,
+            EvalStore(cat),
+            bootstrap=2,
+            seed=11,
+        )
+    assert cell.n == 1
+    assert cell.pass_rate == 1.0
+    assert cell.crash_adjusted == 1.0
+
+
 def test_the_report_builds_without_a_catalog_when_the_costs_come_by_hand(
     tmp_path: Path,
 ) -> None:
