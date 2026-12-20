@@ -187,6 +187,11 @@ def test_the_report_prints_the_alerts_of_the_runs_own_group(
     said = capsys.readouterr().out
     assert "Alerts" in said
     assert "pass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points" in said
+    # the section is the report's last, and reads the run the way the run was held
+    assert said.rstrip("\n").endswith(
+        "Alerts\npass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points"
+        " (-90.0%, -40.0%), adjusted p 0.0156"
+    )
 
 
 def test_the_report_of_a_run_with_no_baseline_says_nothing_of_drift(
