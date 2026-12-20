@@ -146,15 +146,28 @@ def test_a_run_nobody_stores_is_refused_at_exit_one(
     tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A scheduled job gating on alerts must not pass a name the store does not hold:
-    one line says the name and what is stored, and the command exits 1."""
+    one line says every name it does not hold and how many runs are stored, and the
+    command exits 1."""
     config_path = _write_config(tmp_path, dropper)
     code = cli.main(
-        ["eval", "drift", "--config", str(config_path), "--run", "no-such-run", "--fail-on-alert"]
+        [
+            "eval",
+            "drift",
+            "--config",
+            str(config_path),
+            "--run",
+            "no-such-run",
+            "--run",
+            "also-missing",
+            "--fail-on-alert",
+        ]
     )
     lines = capsys.readouterr().err.splitlines()
     assert code == 1
     assert len(lines) == 1
-    assert lines[0] == "assay: unknown run: 'no-such-run'. Runs stored: run-1, run-2"
+    assert lines[0] == (
+        "assay: unknown run: 'no-such-run', 'also-missing'. The store holds 2 runs: run-1, run-2"
+    )
 
 
 def test_a_run_of_a_store_that_holds_none_is_refused_with_what_there_is(
@@ -166,7 +179,7 @@ def test_a_run_of_a_store_that_holds_none_is_refused_with_what_there_is(
     config_path = _write_config(tmp_path, cat_dir)
     assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "no-such-run"]) == 1
     (line,) = capsys.readouterr().err.splitlines()
-    assert line == "assay: unknown run: 'no-such-run'. No run is stored"
+    assert line == "assay: unknown run: 'no-such-run'. The store holds no run"
 
 
 def test_a_set_aside_run_and_a_baseline_named_are_refused_at_exit_one(

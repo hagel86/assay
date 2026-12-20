@@ -658,7 +658,7 @@ def test_two_candidates_at_the_level_are_notes_naming_the_adjusted_p(
     said = [one.said for one in held.notes]
     assert len(said) == 2
     for line in said:
-        assert "the family-adjusted p of 0.0500 is over the level" in line
+        assert "the family-adjusted p of 0.0500 is not under the level" in line
     carried = {(one.run_id, one.arm_id, one.baseline_id) for one in held.notes}
     assert carried == {
         ("fp-note-1-run", "arm-a", "fp-note-1-base"),
@@ -863,8 +863,8 @@ def test_the_section_carries_two_notes_of_a_run_with_no_alert(tmp_path: Path) ->
         "Alerts\nno drift alert against run run-2\n"
         "run-2:arm-a moved -66.7 points against run-1, wider than its spread could have"
         " detected: no alert\n"
-        "run-2:arm-a drifted against run-1, and the family-adjusted p of 1.0000 is over"
-        " the level"
+        "run-2:arm-a drifted against run-1, and the family-adjusted p of 1.0000 is not"
+        " under the level"
     )
 
 
@@ -948,7 +948,7 @@ def test_a_rise_over_a_baseline_that_broke_one_trial_is_measured_by_its_own_coun
     assert kinds == ["infra_share_high"]
     said = [one.said for one in held.notes]
     assert said == [
-        "run-2:arm-a drifted against run-1, and the family-adjusted p of 0.1409 is over the level"
+        "run-2:arm-a drifted against run-1, and the family-adjusted p of 0.1409 is not under the level"
     ]
 
 
