@@ -742,4 +742,4 @@ assay.eval.run.x_run_baseline_record__mutmut_33@7f1d1caf: the run the command ju
 assay.eval.run.x_run_baseline_record__mutmut_38@886a81ad: the run the command just recorded is always held by the store, so the fallback to None is read nowhere
 assay.eval.report.x__valid_scores__mutmut_2@5e5989e3: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide; the excluded-outcome clause fires only on trials the tests score whole
 assay.eval.report.x__valid_scores__mutmut_9@57846437: the excluded trials come after the valid ones in every run the tests hold, so the break never fires before the list is done
-assay.eval.metrics.x_trends__mutmut_50@e65507e2: a hand-written row with one predicate and not the other is not among the runs the tests hold; the two predicates agree on every stored run
+assay.eval.metrics.x_trends__mutmut_50@a25c4b44: a hand-written row with one predicate and not the other is not among the runs the tests hold; the two predicates agree on every stored run
