@@ -225,7 +225,8 @@ def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
     """The baseline record a run carries, as the commands read it: a JSON object with the
     label, the recorder, the instant and the counts. Anything else a host can write in
     the column is refused naming the run — a list, a string that is no JSON, a record
-    that misses its label or counts one of its truths."""
+    that misses its label, its recorder, its instant or one of its counts, or counts
+    one of its truths."""
     if blob is not None:
         try:
             held = json.loads(blob)
@@ -234,6 +235,10 @@ def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
         if (
             isinstance(held, dict)
             and isinstance(held.get("label"), str)
+            and "by" in held
+            and (held["by"] is None or isinstance(held["by"], str))
+            and "at" in held
+            and isinstance(held["at"], str)
             and isinstance(held.get("tasks"), int)
             and not isinstance(held.get("tasks"), bool)
             and isinstance(held.get("passed"), int)
