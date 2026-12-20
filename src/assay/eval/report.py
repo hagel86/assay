@@ -1087,7 +1087,12 @@ def render_text(report: Report) -> str:
         if not report.scorecard.asked:
             lines.append("  no baseline asked for")
         elif report.scorecard.baseline is None:
-            lines.append("  no baseline of the same task set is recorded")
+            if report.sandbox_backend == "human":
+                lines.append("  this run is a baseline: no comparison")
+            else:
+                lines.append("  no baseline of the same task set is recorded")
+        else:
+            lines.append(f"  baseline: {report.scorecard.baseline}")
         for suite in report.scorecard.suites:
             lines.append(f"  {suite.suite} ({suite.n_tasks} tasks)")
             for cell in suite.cells:
