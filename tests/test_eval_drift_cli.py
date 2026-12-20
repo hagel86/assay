@@ -566,6 +566,9 @@ def test_a_stored_block_says_only_the_settings_no_config_may_hold(
                 }
             ],
         ),
+        # a share of exactly 1 is one a config may hold: the parser takes 0 and 1,
+        # and the reading names nothing
+        (json_module.dumps({"stats": {"max_excluded_share": 1}}).encode(), []),
     ]
     for number, (blob, wanted) in enumerate(cases):
         root = tmp_path / f"case-{number}"

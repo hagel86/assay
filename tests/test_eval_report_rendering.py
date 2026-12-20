@@ -816,3 +816,20 @@ def test_a_stored_count_at_its_cap_is_read_as_stored(tmp_path: Path) -> None:
     )
     assert (held.bootstrap, held.permutations) == (10000, 20000)
     assert said is None
+
+
+def test_a_stored_share_at_its_bounds_is_read_as_stored(tmp_path: Path) -> None:
+    """A stored share of exactly 1 and of exactly 0 is read as stored — the parser
+    accepts both, so each is one a config may hold — and no setting is named as
+    refused. Kills the two mutants of the share's bounds in
+    assay.eval.report.x__stored_threshold, which make either end strict and hand a
+    share that stands on it to the config at hand."""
+    from assay.eval.report import stats_settings_said
+
+    at_hand = _cfg(tmp_path / "cat")
+    held, said = stats_settings_said({"stats": {"max_excluded_share": 1}}, at_hand)
+    assert held.max_excluded_share == 1.0
+    assert said is None
+    held, said = stats_settings_said({"stats": {"max_excluded_share": 0}}, at_hand)
+    assert held.max_excluded_share == 0.0
+    assert said is None
