@@ -739,6 +739,12 @@ def _resolve_baseline(
             raise EvalStoreError(f"run {baseline!r} is no baseline run")
         if named.superseded:
             raise EvalStoreError(f"run {baseline!r} was set aside, so it is not read as a baseline")
+        held = store.get_run(run_id)
+        if held is not None and named.task_set_hash != held.task_set_hash:
+            raise EvalStoreError(
+                f"run {baseline!r} is of another task set ({named.task_set_hash}"
+                f" against {held.task_set_hash})"
+            )
         return named.run_id, True
     for one in store.list_runs():
         if one.run_id != run_id and one.baseline_json is not None and not one.superseded:

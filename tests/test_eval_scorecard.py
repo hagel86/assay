@@ -31,7 +31,7 @@ from assay.eval.baseline import Entry
 from assay.eval.compare import compare
 from assay.eval.config import parse_eval_config
 from assay.eval.report import build_report, render_json, render_text
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
 
@@ -993,6 +993,69 @@ def test_a_time_of_zero_is_not_measured(tmp_path: Path) -> None:
 
     assert time_ratio(30.0, 0.0) == "NA"
     assert time_ratio(0.0, 30.0) == "NA"
+
+
+def test_a_baseline_of_another_cohort_is_paired_unmatched(tmp_path: Path) -> None:
+    """A baseline whose task set differs from the run's (it shares one task id) is not
+    paired: the paired row says unmatched, as `assay eval compare` refuses the same
+    pair."""
+    from assay.eval.compare import compare
+    from assay.eval.store import EvalArm, EvalStore
+    from assay.eval.tasks import select_tasks, task_set_hash
+
+    cat_dir, _ = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        store.create_run(
+            run_id="cross-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(all_tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("cross-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials("cross-run", [("arm-a", name, 0) for name in names])
+        for trial in planned:
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("cross-run", "finished")
+        # A baseline of another task set — recorded by hand with a different hash
+        cross_baseline = "cross-baseline"
+        store.create_run(
+            run_id=cross_baseline,
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash="sha256:" + "c" * 64,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps(
+                {
+                    "label": "narrow",
+                    "by": None,
+                    "at": "2026-12-19T09:00:00+00:00",
+                    "tasks": 1,
+                    "passed": 1,
+                }
+            ),
+        )
+        store.add_arm(
+            EvalArm(cross_baseline, "human", HASH, "human", "", None, None, "human", "{}")
+        )
+        (t,) = store.plan_trials(cross_baseline, [("human", names[0], 0)])
+        store.finish_trial(t.trial_id, Outcome.PASSED)
+        # The baseline's task_set_hash differs: only one task shared.
+        with pytest.raises(EvalStoreError, match="another task set"):
+            build_report(store, "cross-run", catalog=cat, config=config, baseline=cross_baseline)
 
 
 def test_a_baseline_named_that_was_set_aside_is_refused(tmp_path: Path) -> None:
