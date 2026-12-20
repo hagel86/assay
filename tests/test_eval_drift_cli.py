@@ -502,10 +502,11 @@ def test_a_stored_block_says_only_the_settings_no_config_may_hold(
 ) -> None:
     """A stored block whose every setting is one a config may hold says nothing; one
     whose draw count alone is outside the bounds names it and it alone; one that holds
-    two refused settings names both, in the order the reading reads them. Kills the
-    fourteen mutants of the said line that assay.eval.report carries
-    (x_stats_settings_said__mutmut_36 to _48 and _71): a key read under another name,
-    a name said under another spelling, and a separator the join never used."""
+    two refused settings names both, in the order the reading reads them; and one whose
+    resample count alone is over its cap names that. Kills the said line's mutants in
+    assay.eval.report — the settings named under another word
+    (x_stats_settings_said__mutmut_36 and _37 among them), and a separator the join
+    never used."""
     import json as json_module
 
     from test_catalog_store import FakeClock as D_Clock
@@ -547,6 +548,20 @@ def test_a_stored_block_says_only_the_settings_no_config_may_hold(
                         "run-2:arm-a: the config it stored holds max_excluded_share,"
                         " permutations outside what a config may hold, so it is read by"
                         " the config at hand"
+                    ),
+                }
+            ],
+        ),
+        (
+            json_module.dumps({"stats": {"bootstrap": 10001}}).encode(),
+            [
+                {
+                    "run_id": "run-2",
+                    "arm_id": "arm-a",
+                    "baseline_id": "run-1",
+                    "said": (
+                        "run-2:arm-a: the config it stored holds bootstrap outside"
+                        " what a config may hold, so it is read by the config at hand"
                     ),
                 }
             ],

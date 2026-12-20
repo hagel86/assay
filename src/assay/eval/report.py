@@ -359,10 +359,10 @@ def stats_settings_said(
     fallback = at_hand.stats if at_hand is not None else StatsSpec()
     refused = [
         name
-        for name, value, stored in (
-            ("max_excluded_share", stats_blob.get("max_excluded_share"), threshold),
-            ("bootstrap", stats_blob.get("bootstrap"), resamples),
-            ("permutations", stats_blob.get("permutations"), permutations),
+        for name, stored in (
+            ("max_excluded_share", threshold),
+            ("bootstrap", resamples),
+            ("permutations", permutations),
         )
         if stored is None and name in stats_blob
     ]
