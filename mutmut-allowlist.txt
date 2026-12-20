@@ -641,6 +641,10 @@ assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from i
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.cli.x__build_parser__mutmut_1874@82b212a8: the keyword closes the call either way: the help the parser holds is the same
+assay.cli.x__build_parser__mutmut_1896@0a705088: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1900@e3350195: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1902@de265f37: the keyword closes the call either way: the help the parser holds is the same
 assay.web.eval_drift.x_alerts_panel__mutmut_24@02a17eb8: the split with one colon-space gives two parts, so its last and its first-indexed element are the same tail
 assay.web.eval_drift.x_alerts_panel__mutmut_31@20017999: quote never escapes a letter, so a safe of letters adds nothing to the empty one
 assay.eval.run.x_run_report__mutmut_45@940535a9: the report's text ends at a newline and holds no space after it, so stripping whitespace strips what stripping newlines strips
