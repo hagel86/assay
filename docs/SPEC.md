@@ -651,7 +651,9 @@ Fisher's exact test of the two-by-two table; and a share over the config's exclu
 bound is an alert with or without a baseline. Every number is the run's own movement
 against the run before it. A difference the run was not powerful
 enough to call, and a baseline too small to compare, are notes and never alerts; a tie
-and a fall in the broken share are nothing at all. The model pin, the price table and
+and a fall in the broken share are nothing at all. The pages say where a run holds an
+alert: a badge beside it in the list of runs, an Alerts panel on its page, and a mark
+on its point among the trends. The model pin, the price table and
 the corpus gates stay as the row has them: they are checked where they are checked, not
 by the drift reader.
 

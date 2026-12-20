@@ -378,7 +378,8 @@ config's exclusion bound with or without a baseline. Every number is the run's o
 against the run before it. One line per alert, then the notes, at exit 0;
 `--fail-on-alert` exits 1 while there is any, so a scheduled job can gate on it. A run
 named that the store does not hold, that was set aside, or that is a baseline, is
-refused at exit 1. A run's report says its own alerts.
+refused at exit 1. A run's report says its own alerts; the list of runs badges a run
+that holds one, its page an Alerts panel, and the trends page marks its point.
 
 A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
 --config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces

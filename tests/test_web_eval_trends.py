@@ -843,7 +843,7 @@ def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
         "",
         "harness version 1.0 → 2.0",
         "incomplete",
-        "unreliable; not drawn",
+        "unreliable; drift alert; not drawn",
     ]
     assert [one[5:7] for one in points][3:5] == [["2", "50.0%"], ["1", "100.0%"]]
     # the unreliable point's row is greyed, and the incomplete one's is not
@@ -866,7 +866,7 @@ def test_an_incomplete_or_unreliable_point_is_hollow_marked_and_not_dropped(
     ]
     hollow = [one for one in marks if "point-hollow" in attr(one, "class").split()]
     assert [_at(one) for one in hollow] == [("320", "103"), ("408", "14"), ("320", "14")]
-    assert [one[-1] for one in _points(asked.text)][4] == "unreliable"
+    assert [one[-1] for one in _points(asked.text)][4] == "unreliable; drift alert"
 
 
 def test_a_run_with_no_finished_trial_keeps_its_row_and_draws_no_point(
@@ -944,7 +944,7 @@ def test_a_point_with_no_valid_trial_is_in_no_drawing_and_in_the_table_as_no_val
         ("290.667", "14", "408", "14"),
     ]
     (row,) = [one for one in _points(page) if one[4] == "ebb-4: arm-a"]
-    assert row[5:] == ["0", "no valid trials", "not measured", "unreliable"]
+    assert row[5:] == ["0", "no valid trials", "not measured", "unreliable; drift alert"]
 
 
 def test_with_no_points_the_chart_and_the_table_are_absent_and_the_page_says_so(
@@ -1524,10 +1524,10 @@ def test_the_page_reads_a_run_that_stored_no_config_by_the_config_at_hand(
     wide, _ = svg_of(asked.text)
 
     assert reply.status == 200
-    assert [one[-1] for one in _points(reply.text)] == ["unreliable; not drawn"]
+    assert [one[-1] for one in _points(reply.text)] == ["unreliable; drift alert; not drawn"]
     assert "<svg" not in reply.text, "the point is left out, and there is no other to draw"
     assert asked.status == 200
-    assert [one[-1] for one in _points(asked.text)] == ["unreliable"]
+    assert [one[-1] for one in _points(asked.text)] == ["unreliable; drift alert"]
     assert ["point-hollow" in attr(one, "class").split() for one in tagged(wide, "mark")] == [True]
 
 
