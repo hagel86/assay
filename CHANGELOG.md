@@ -209,6 +209,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenShell backend, which counts no tokens, it still says the cap is not enforced. The rule is
   no field of the config: it stands in no blob and in no fingerprint, and moves no `config_hash`,
   `prompt_hash` or `task_set_hash`.
+- Drift alerts: `assay eval drift` reads the groups of runs one fingerprint, task set
+  and setup holds and measures each run against the run made before it — the pass rate
+  under Holm, the broken share under Fisher's exact test, the share against the
+  config's bound — and a run's report says its own alerts. A run is read by the stats
+  settings its own config stored where those are ones a config may hold, and by the
+  config at hand, with a note saying so, where the stored block holds a setting the
+  parser would refuse. Stack: Based on #319.
 - A harness's version is read off its bundle where the config gives none. `HarnessAdapter` takes
   an optional hook, `bundle_version`, which gives the version of the harness in a bundle or
   `None`; the default gives `None`, and the generic `cli` adapter keeps it. The `claude_code`

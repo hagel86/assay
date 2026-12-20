@@ -18,6 +18,8 @@ import pytest
 from assay.cli import main
 
 TOP = ["--help"]
+EVAL = ["eval"]
+EVAL_DRIFT = ["eval", "drift"]
 COLLECT = ["collect"]
 STATUS = ["collect", "status"]
 RESUME = ["collect", "resume"]
@@ -31,6 +33,15 @@ CHANGES = ["review", "request-changes"]
 # (the command, the option's token, its metavar as the help shows it, the words of its own help)
 ROWS: list[tuple[list[str], str, str | None, str]] = [
     (TOP, "--version", None, "show the assay version and exit"),
+    (EVAL, "drift", None, "alert on drift between runs of one arm"),
+    (EVAL_DRIFT, "--config", "FILE", "assay-eval.yaml path"),
+    (
+        EVAL_DRIFT,
+        "--run",
+        "RUN_ID",
+        "the runs to read; a run not stored, set aside or a baseline is refused",
+    ),
+    (EVAL_DRIFT, "--fail-on-alert", None, "exit 1 on any alert"),
     (TOP, "collect", None, "run one collect pass over the configured sources"),
     (TOP, "review", None, "the sign-off queue: list, show and decide pending items (E8)"),
     (COLLECT, "--config", "FILE", "the collector YAML; repeatable, and each may be a glob"),
@@ -317,6 +328,18 @@ def test_a_review_verb_without_its_config_is_a_usage_error(
     err = capsys.readouterr().err
     assert excinfo.value.code == 1, (verb, excinfo.value.code, err)
     assert "the following arguments are required: --config" in err, (verb, err)
+
+
+def test_drift_without_the_config_is_a_usage_error_naming_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`eval drift` without the eval YAML is a usage error naming --config."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["eval", "drift"])
+
+    err = capsys.readouterr().err
+    assert excinfo.value.code == 1, (excinfo.value.code, err)
+    assert "the following arguments are required: --config" in err, err
 
 
 @pytest.mark.parametrize(

@@ -579,7 +579,7 @@ assay.web.pages.xǁPenǁ_mark__mutmut_9@95dc0eb2: rstrip reads its argument as a
 assay.web.pages.x_said__mutmut_13@fb1abf46: a refusal's nav marks no link, and the nav reads its mark by truth alone, so False and None say the same
 
 # web.eval_pages
-assay.web.eval_pages.x_answer__mutmut_99@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
+assay.web.eval_pages.x_answer__mutmut_103@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
 assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
 assay.web.eval_pages.x__stored__mutmut_7@43771d11: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.eval_pages.x__trial_href__mutmut_5@7d85c7af: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
@@ -701,13 +701,13 @@ assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always s
 assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.web.eval_pages.x__trends_of__mutmut_83@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
-assay.web.eval_pages.x__trends_of__mutmut_131@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
+assay.web.eval_pages.x__trends_of__mutmut_133@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
 # eval.baseline on the page: what the record always carries, and what no quoting escapes
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
 assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.eval.run.x_run_baseline_show__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
-assay.web.eval_pages.x__run_row__mutmut_52@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
+assay.web.eval_pages.x__run_row__mutmut_54@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
 
 # eval.baseline: the reader and the label rules of the review
 assay.eval.baseline.x_read_results__mutmut_4@254f4282: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -729,7 +729,7 @@ assay.eval.run.x_run_report__mutmut_4@c4ed7044: the stream condition made always
 assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 # the review of the merged tree: equivalents read by nothing the tests can vary
 assay.web.eval_pages.x__trends_of__mutmut_87@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
-assay.web.eval_pages.x__trends_of__mutmut_144@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
+assay.web.eval_pages.x__trends_of__mutmut_146@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case
 assay.eval.run.x_run_baseline_record__mutmut_34@d2bf190e: the record command reads back only the blob it just wrote through record_baseline — the blob is valid at that point, so the run id in the reader's refusal text is read nowhere
@@ -748,3 +748,27 @@ assay.web.eval_extra.x_baseline_note__mutmut_61@9ed9942d: the same for passed
 assay.web.eval_extra.x_baseline_note__mutmut_64@234b082b: the same for passed
 assay.eval.report.x__paired_of__mutmut_43@33ce506e: the guard read as always true still calls load_blob_config, which returns the same empty dict for a catalog of None that the guard's else branch would have
 assay.eval.report.x__scorecard__mutmut_130@0c99b335: holm of an empty family returns an empty tuple where the else branch gave an empty list, and the adjusted list is never indexed when there are no paired rows
+
+assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.eval.run.x_run_eval_drift__mutmut_3@c4ed7044: out is the stream given, and print(file=None) writes to sys.stdout, which is what the original fell back to
+assay.cli.x__build_parser__mutmut_1896@0a705088: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1900@e3350195: argparse derives the same dest from the option string when no dest is given
+assay.web.eval_drift.x_alerts_panel__mutmut_24@02a17eb8: the split with one colon-space gives two parts, so its last and its first-indexed element are the same tail
+assay.web.eval_drift.x_alerts_panel__mutmut_31@20017999: quote never escapes a letter, so a safe of letters adds nothing to the empty one
+assay.eval.run.x_run_report__mutmut_45@940535a9: the report's text ends at a newline and holds no space after it, so stripping whitespace strips what stripping newlines strips
+assay.eval.run.x_run_report__mutmut_46@6000455d: the report's text begins with the run's id, so stripping newlines from its left strips nothing
+assay.eval.run.x_run_report__mutmut_47@dadf775a: the report's text ends at a newline and holds no X, so the widened strip is the strip of newlines alone
+assay.eval.run.x_run_report__mutmut_49@16ddd89f: the section begins and ends at a newline's width of nothing spare, so stripping whitespace strips what stripping newlines strips
+assay.eval.run.x_run_report__mutmut_50@45a98f44: the section begins with its heading, so stripping newlines from its left strips nothing
+assay.eval.run.x_run_report__mutmut_51@e08d99df: the section ends at a newline and holds no X, so the widened strip is the strip of newlines alone
+assay.eval.drift.x_fisher_exact__mutmut_6@b9e9fb4d: a table of one observation is the only table its margins name, so the reading returns 1.0 as the early return does
+assay.eval.drift.x_fisher_exact__mutmut_41@51a4accc: the terms the range starts past weigh nothing: the second row's count is zero at each of them, so the sum from zero is the same sum
+assay.eval.drift.x__broken_share__mutmut_2@b83d2697: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.eval.drift.x__pairs__mutmut_11@d138eb17: zip's strict flag reads False, None and absent alike, so the flag is off whichever spelling stands
+assay.eval.drift.x__pairs__mutmut_14@beac2a54: zip's strict flag reads False, None and absent alike, so the flag is off whichever spelling stands
+assay.eval.drift.x__walk__mutmut_56@03c2ef99: load_blob_config answers empty for a catalog of none itself, so asking it regardless is the same empty
+assay.eval.drift.x_drift_alerts_by_run__mutmut_27@5c0c0b40: a family the walk holds no candidates for and an empty one are the same nothing to _told, which reads its argument only by truth and answers two empty lists for either; the default's spelling is never told apart
+assay.eval.drift.x_drift_alerts_by_run__mutmut_29@0d051dc9: the same equivalence as _27: the argument is the same None spelled without its name, and _told answers the two empty lists for it too
+assay.eval.drift.x__told__mutmut_8@044e951a: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.drift.x__told__mutmut_11@d3a1ebb9: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.drift.x__told__mutmut_12@65b39876: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire

@@ -471,6 +471,18 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     eval_baseline = eval_commands.add_parser(
         "baseline", help="record and show a human baseline of the same tasks and scorer"
     )
+    drift_p = eval_commands.add_parser("drift", help="alert on drift between runs of one arm")
+    drift_p.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
+    drift_p.add_argument(
+        "--run",
+        action="append",
+        metavar="RUN_ID",
+        help="the runs to read; a run not stored, set aside or a baseline is refused",
+    )
+    drift_p.add_argument("--json", dest="as_json", action="store_true")
+    drift_p.add_argument(
+        "--fail-on-alert", dest="fail_on_alert", action="store_true", help="exit 1 on any alert"
+    )
     baseline_commands = eval_baseline.add_subparsers(
         dest="baseline_command", metavar="<command>", required=True
     )
@@ -776,6 +788,13 @@ def main(argv: list[str] | None = None) -> int:
                     as_json=args.as_json,
                     include_superseded=args.include_superseded,
                     no_baseline=args.no_baseline,
+                )
+            if args.eval_command == "drift":
+                return eval_run.run_eval_drift(
+                    eval_config,
+                    args.run,
+                    as_json=args.as_json,
+                    fail_on_alert=args.fail_on_alert,
                 )
             if args.eval_command == "replay":
                 return eval_run.run_replay(

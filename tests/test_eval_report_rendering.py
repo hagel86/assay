@@ -708,6 +708,27 @@ def test_the_permutations_a_run_stored_are_read_and_the_configs_stand_in_where_i
     assert stats_settings({}, None).permutations == 20000
 
 
+def test_a_stored_count_no_config_may_hold_stands_aside_for_the_configs(tmp_path: Path) -> None:
+    # A draw count over the cap the config's own bounds hold (bootstrap to 10000,
+    # permutations to 20000), or one no float could count, is passed over for the
+    # config at hand: the readers settle the bound on the stored number itself,
+    # where the float a share is read as would overflow.
+    at_hand = _cfg(tmp_path / "cat")
+
+    assert stats_settings({"stats": {"permutations": 20001}}, at_hand).permutations == (
+        at_hand.stats.permutations
+    )
+    assert stats_settings({"stats": {"permutations": 10**400}}, at_hand).permutations == (
+        at_hand.stats.permutations
+    )
+    assert stats_settings({"stats": {"bootstrap": 10001}}, at_hand).bootstrap == (
+        at_hand.stats.bootstrap
+    )
+    assert stats_settings({"stats": {"bootstrap": 10**400}}, at_hand).bootstrap == (
+        at_hand.stats.bootstrap
+    )
+
+
 def test_the_refusals_are_counted_the_most_refused_first_and_by_who_was_refused() -> None:
     # c.com was refused before a.com was, and its port is the lower: neither the order they
     # came in nor their ports put a.com first; its name does.
@@ -779,3 +800,36 @@ def test_an_arm_report_can_be_read_off_the_json_of_a_run_as_it_is_stored(tmp_pat
         "dropped_tasks": [],
         "tiers": [{"tier": "unlabelled", "n_tasks": 8, "pass_at_1": 0.375}],
     }
+
+
+def test_a_stored_count_at_its_cap_is_read_as_stored(tmp_path: Path) -> None:
+    """A stored block whose counts sit exactly on the parser's caps — bootstrap 10000,
+    permutations 20000 — is read as stored, and no setting is named as refused: the
+    cap is a bound the count may stand on. Kills
+    assay.eval.report.x__stored_resamples__mutmut_7, which makes the bound strict and
+    hands a count that stands on it to the config at hand."""
+    from assay.eval.report import stats_settings_said
+
+    at_hand = _cfg(tmp_path / "cat")
+    held, said = stats_settings_said(
+        {"stats": {"bootstrap": 10000, "permutations": 20000}}, at_hand
+    )
+    assert (held.bootstrap, held.permutations) == (10000, 20000)
+    assert said is None
+
+
+def test_a_stored_share_at_its_bounds_is_read_as_stored(tmp_path: Path) -> None:
+    """A stored share of exactly 1 and of exactly 0 is read as stored — the parser
+    accepts both, so each is one a config may hold — and no setting is named as
+    refused. Kills the two mutants of the share's bounds in
+    assay.eval.report.x__stored_threshold, which make either end strict and hand a
+    share that stands on it to the config at hand."""
+    from assay.eval.report import stats_settings_said
+
+    at_hand = _cfg(tmp_path / "cat")
+    held, said = stats_settings_said({"stats": {"max_excluded_share": 1}}, at_hand)
+    assert held.max_excluded_share == 1.0
+    assert said is None
+    held, said = stats_settings_said({"stats": {"max_excluded_share": 0}}, at_hand)
+    assert held.max_excluded_share == 0.0
+    assert said is None

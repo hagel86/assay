@@ -488,7 +488,7 @@ def answer(
     path, _ = asked
     parts = path.split("/")
     if path in ("/eval", "/eval/"):
-        return runs_page(store, t)
+        return runs_page(store, catalog, config, t)
     if path == "/eval/plan":
         return plan_page(catalog, config, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
@@ -508,9 +508,12 @@ def answer(
     return pages.said(t, 404, "Not found", "No such page.")
 
 
-def runs_page(store: EvalStore, t: Pen) -> Response:
+def runs_page(store: EvalStore, catalog: FileCatalog, config: EvalConfig, t: Pen) -> Response:
     """Every run of the catalog with its arms and how far its trials got, the newest first."""
-    rows = "".join(_run_row(t, store, run) for run in store.list_runs())
+    from assay.web import eval_drift
+
+    drifting = eval_drift.drift_ids(store, config, catalog=catalog)
+    rows = "".join(_run_row(t, store, run, drifting) for run in store.list_runs())
     shown = (
         _RUNS_TABLE.format(table=pages.table_box("runs", "Runs"), rows=rows) if rows else _NO_RUNS
     )
@@ -652,6 +655,9 @@ def _run_page(
         from assay.web import eval_extra
 
         head += eval_extra.run_note(t, run)
+    from assay.web import eval_drift
+
+    head += eval_drift.alerts_panel(t, store, config, run_id, catalog=catalog)
 
     stored = store.trials(run_id)
     # Each trial's log is read once: for its row, and for the report's sums
@@ -1861,6 +1867,8 @@ def _trends_page(
     asked_baselines = _first(query, "baselines") == "1"
     result = ""
     if asked is not None:
+        from assay.web import eval_drift
+
         result = _trends_of(
             t,
             store,
@@ -1872,6 +1880,7 @@ def _trends_page(
             _first(query, _UNRELIABLE_QUERY) == "1",
             asked_superseded,
             asked_baselines,
+            eval_drift.drift_points(store, config, catalog=catalog),
         )
     return pages.page(
         t,
@@ -1958,6 +1967,7 @@ def _trends_of(
     unreliable: bool,
     superseded: bool,
     baselines: bool,
+    drifting: set[tuple[str, str]],
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on
     the token-cap rule where the cohort's capped runs do not all hold one recorded rule; a note
@@ -2006,7 +2016,8 @@ def _trends_of(
             name=t(track.name),
             count=len(one.moments),  # every point of the series, drawn or left out
             rows="".join(
-                _trend_row(t, moment, _left_out(moment, unreliable)) for moment in one.moments
+                _trend_row(t, moment, _left_out(moment, unreliable), drifting)
+                for moment in one.moments
             ),
         )
         for one, track in drawn
@@ -2169,13 +2180,15 @@ def _step_of(moment: Moment, facet: str) -> charts.Step:
     return step
 
 
-def _trend_row(t: Pen, moment: Moment, left_out: bool) -> str:
+def _trend_row(t: Pen, moment: Moment, left_out: bool, drifting: set[tuple[str, str]]) -> str:
     """One point's row, each of its cells through the pen: when its run was made, its arm's
     model, harness and the harness's version, the run and the arm as a link to the run's page,
     and what its run's report says — the tasks its rate stands on, the rate and its interval —
     or what stands where there is none; then what tells the point: its marks, that it is not
     drawn where the timeline leaves it out, and how it differs from the point before it in its
     series. A row left out of the timeline is greyed."""
+    from assay.web import eval_drift
+
     report, run, arm = moment.report, moment.run, moment.arm
     made = datetime.fromisoformat(run.created_at)
     return _TREND_ROW.format(
@@ -2194,7 +2207,14 @@ def _trend_row(t: Pen, moment: Moment, left_out: bool) -> str:
             else _rate(report.pass_at_1)
         ),
         ci=t(_rate_interval(report.bootstrap_ci)) if report is not None else t(NOT_MEASURED),
-        marks=t("; ".join(moment.marks + ((_NOT_DRAWN,) if left_out else ()) + moment.differences)),
+        marks=t(
+            "; ".join(
+                moment.marks
+                + eval_drift.trend_marks(run.run_id, arm.arm_id, drifting)
+                + ((_NOT_DRAWN,) if left_out else ())
+                + moment.differences
+            )
+        ),
     )
 
 
@@ -2694,7 +2714,7 @@ def _counted(value: float) -> str:
     return f"{value:,.0f}"
 
 
-def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
+def _run_row(t: Pen, store: EvalStore, run: EvalRun, drifting: set[str]) -> str:
     """One run of the runs table: when it was made, how it stands, each of its arms as a link
     to the comparison page with that arm chosen, how many trials it holds, and how far they
     got. A run that was set aside is greyed, under its badge and its line."""
@@ -2703,6 +2723,12 @@ def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
         for arm in store.arms(run.run_id)
     )
     status = store.run_status(run.run_id)
+    if run.run_id in drifting:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside these functions is as it was.
+        from assay.web import eval_drift
+
+        arms = f"{arms} {eval_drift.BADGE}"
     if run.baseline_json is not None:
         # Imported here and not at the module's head: a line there has the mutation gate
         # mutate the whole of this file, and what it holds beside these functions is as it was.

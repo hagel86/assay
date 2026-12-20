@@ -1120,10 +1120,15 @@ def run_report(
         store = EvalStore(cat)
         try:
             rep = build_report(store, run_id, catalog=cat, config=config, baseline=baseline)
+            from assay.eval.drift import drift_section
+
+            section = None if as_json else drift_section(store, config, run_id, catalog=cat)
         except (EvalStoreError, EmptyReportError) as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
     rendered = render_json(rep) if as_json else render_text(rep)
+    if section:
+        rendered = rendered.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
     print(rendered, end="" if rendered.endswith("\n") else "\n", file=out)
     return 2 if rep.unreliable else 0
 
@@ -1451,3 +1456,71 @@ def run_replay(
     timeline = render_timeline(trial, events, truncated=transcript.truncated, patch=patch)
     print(timeline, end="", file=out)
     return 0
+
+
+def run_eval_drift(
+    config: EvalConfig,
+    run_ids: Sequence[str] | None = None,
+    *,
+    as_json: bool,
+    fail_on_alert: bool,
+    stream: TextIO | None = None,
+    catalog_factory: Callable[[Path], FileCatalog] = FileCatalog,
+) -> int:
+    """`assay eval drift`: the drift alerts of the store's groups, or of the runs named.
+
+    One line per alert, then the notes; exit 0, or exit 1 where ``--fail-on-alert`` asks
+    and there is any alert, so a scheduled job can gate on it. ``--json`` carries the
+    same numbers the lines say. A run named that the store does not hold, that was set
+    aside, or that is a baseline, is refused: one line and exit 1.
+    """
+    out = stream if stream is not None else sys.stdout
+    from assay.eval.drift import checked_runs, drift_alerts
+
+    with catalog_factory(config.catalog_path()) as cat:
+        store = EvalStore(cat)
+        try:
+            named = checked_runs(store, run_ids) if run_ids else None
+        except EvalStoreError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+        held = drift_alerts(store, config, named, catalog=cat)
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "alerts": [
+                        {
+                            "kind": one.kind,
+                            "run_id": one.run_id,
+                            "arm_id": one.arm_id,
+                            "baseline_id": one.baseline_id,
+                            "direction": one.direction,
+                            "delta": one.delta,
+                            "ci": list(one.ci) if one.ci is not None else None,
+                            "p": one.p,
+                            "share": one.share,
+                            "baseline_share": one.baseline_share,
+                        }
+                        for one in held.alerts
+                    ],
+                    "notes": [
+                        {
+                            "run_id": one.run_id,
+                            "arm_id": one.arm_id,
+                            "baseline_id": one.baseline_id,
+                            "said": one.said,
+                        }
+                        for one in held.notes
+                    ],
+                },
+                indent=2,
+            ),
+            file=out,
+        )
+    else:
+        for alert in held.alerts:
+            print(alert.said, file=out)
+        for note in held.notes:
+            print(note.said, file=out)
+    return 1 if fail_on_alert and held.alerts else 0

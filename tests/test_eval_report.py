@@ -397,18 +397,26 @@ def test_a_number_given_to_build_report_explicitly_outranks_both_configs(tmp_pat
         ({"max_excluded_share": "most", "bootstrap": 50}, 0.4, 50),
         ({"max_excluded_share": True, "bootstrap": 50}, 0.4, 50),
         ({"max_excluded_share": float("nan"), "bootstrap": 50}, 0.4, 50),
+        ({"max_excluded_share": int("9" * 400), "bootstrap": 50}, 0.4, 50),
+        ({"max_excluded_share": 2.0, "bootstrap": 50}, 0.4, 50),
+        ({"max_excluded_share": -0.5, "bootstrap": 50}, 0.4, 50),
         ({"max_excluded_share": 0.5, "bootstrap": "many"}, 0.5, 500),
         ({"max_excluded_share": 0.5, "bootstrap": True}, 0.5, 500),
         ({"max_excluded_share": 0.5, "bootstrap": 0}, 0.5, 500),
+        ({"max_excluded_share": 0.5, "bootstrap": 10001}, 0.5, 500),
         ({"max_excluded_share": None, "bootstrap": None}, 0.4, 500),
     ],
     ids=[
         "share-is-text",
         "share-is-true",
         "share-is-nan",
+        "share-overflows-a-float",
+        "share-is-over-one",
+        "share-is-under-zero",
         "bootstrap-is-text",
         "bootstrap-is-true",
         "bootstrap-is-zero",
+        "bootstrap-is-over-its-cap",
         "both-null",
     ],
 )
@@ -419,8 +427,9 @@ def test_a_stored_setting_the_parser_would_not_have_written_is_not_used(
     # integer from 1 to 10000 for the resample count. A stored setting that is not one of
     # those is passed over for the config at hand, each setting on its own; the number
     # stored beside it still counts. Read bare it would hold a run to an exclusion share
-    # of 100% (True is an int in Python) or of nothing (NaN compares false), or would
-    # fail the report taking no resamples.
+    # of 100% (True is an int in Python) or of nothing (NaN compares false), would fail
+    # the report taking no resamples, or overflow the float a share is read as — a
+    # four-hundred-digit number is no share and no count of draws.
     cat_dir = tmp_path / "cat"
     at_hand = _cfg(cat_dir, max_excluded_share=0.4)
     with FileCatalog(cat_dir) as cat:
