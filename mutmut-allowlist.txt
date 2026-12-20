@@ -671,10 +671,10 @@ assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 # eval.baseline: a new file, judged whole
 assay.eval.baseline.x_arm_fingerprint_of__mutmut_5@44f64579: an arm's fingerprint hashes the harness, model, params, prompt and limits, and none of the arm's own id, so id=None reads as the same fingerprint
-assay.eval.baseline.x_record_baseline__mutmut_136@a0576c0a: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
-assay.eval.baseline.x_record_baseline__mutmut_139@bad54b0b: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
-assay.eval.baseline.x_record_baseline__mutmut_140@39a7f5fc: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
-assay.eval.baseline.x_record_baseline__mutmut_100@d1b8b197: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.eval.baseline.x_record_baseline__mutmut_168@a0576c0a: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_171@bad54b0b: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_172@39a7f5fc: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_132@d1b8b197: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 # eval: a reason that is one line, a mark that says why, and the reading of both
 assay.eval.store.xǁEvalStoreǁsupersede__mutmut_61@f28fb490: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁsupersede__mutmut_62@88c51edd: SQLite reads a keyword or a table's name whatever its case
@@ -719,7 +719,6 @@ assay.web.eval_extra.x_baseline_note__mutmut_62@234b082b: the record always carr
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
 assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
-assay.eval.run.x_run_baseline_record__mutmut_34@9e8526c9: the record always writes the blob, so the fallback of the or is read nowhere
 assay.eval.run.x_run_baseline_show__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.web.eval_pages.x__run_row__mutmut_52@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
 
@@ -731,10 +730,8 @@ assay.eval.baseline.x__encodable__mutmut_3@775da3d8: a codec's name is case-inse
 assay.eval.report.x__scorecard__mutmut_10@aab00c96: get_run of nothing is nothing, so the branch is read nowhere
 assay.eval.report.x__scorecard__mutmut_25@b8ed2748: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
 assay.eval.report.x__scorecard__mutmut_26@8d28bcd9: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
-assay.eval.report.x__scorecard__mutmut_34@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
-assay.eval.report.x__scorecard__mutmut_36@e4aad39a: no tier the tests hold is named all, so the comparison is read nowhere
-assay.eval.report.x__scorecard__mutmut_37@b37b6895: no tier the tests hold is named all, so the comparison is read nowhere
-assay.eval.report.x__scorecard__mutmut_93@7ebea640: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
+assay.eval.report.x__scorecard__mutmut_33@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
+assay.eval.report.x__scorecard__mutmut_35@e4aad39a: no tier the tests hold is named all, so the comparison is read nowhere
 assay.eval.report.x__cell_of__mutmut_2@b83d2697: a trial that is not done holds no outcome in every run the tests hold, so the second clause decides nothing
 
 # the gate at e6a8b5c8 named these; read against the branch's code
