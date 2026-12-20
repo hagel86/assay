@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from io import StringIO
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
