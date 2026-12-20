@@ -45,12 +45,15 @@ def alerts_panel(
         return ""
     rows = ""
     for one in mine:
-        href = quote(str(one.baseline_id or ""), safe="")
         numbers = one.said.split(": ", 1)[-1]
+        if one.baseline_id:
+            href = quote(one.baseline_id, safe="")
+            against = f'<a href="/eval/run/{href}">{t(one.baseline_id)}</a>'
+        else:
+            # the bound alerts with or without a baseline: nothing to link
+            against = "—"
         rows += (
-            f'<tr><th scope="row">{t(one.kind)}</th>'
-            f'<td><a href="/eval/run/{href}">{t(one.baseline_id)}</a></td>'
-            f"<td>{t(numbers)}</td></tr>\n"
+            f'<tr><th scope="row">{t(one.kind)}</th><td>{against}</td><td>{t(numbers)}</td></tr>\n'
         )
     return (
         '<h2 id="alerts">Alerts</h2>\n'
