@@ -373,7 +373,6 @@ def test_the_trends_leave_baselines_out_and_say_so(baseline_site: Site, tmp_path
     assert "1 baseline of this cohort is left out" in default
 
 
-
 def test_the_baseline_page_says_who_recorded_it_and_what_it_holds(
     baseline_site: Site, tmp_path: Path
 ) -> None:
