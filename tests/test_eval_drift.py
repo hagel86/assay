@@ -235,8 +235,20 @@ def _baseline_run(
         store.finish_trial(trial.trial_id, word[one])
 
 
-def _planned_run(store: EvalStore, catalog: FileCatalog, config: Any, run_id: str) -> None:
-    """A run that is going: its trials planned, none finished, its status running."""
+def _planned_run(
+    store: EvalStore,
+    catalog: FileCatalog,
+    config: Any,
+    run_id: str,
+    *,
+    arm_id: str = "arm-a",
+    harness: str = "fake",
+    second: str | None = None,
+    finished: bool = False,
+) -> None:
+    """A run whose trials are planned and none finished — running, or finished where
+    ``finished`` asks. One arm by its id and harness, and a second arm named where one
+    is asked for."""
     from assay.eval.types import prompt_hash
 
     store.create_run(
@@ -250,8 +262,12 @@ def _planned_run(store: EvalStore, catalog: FileCatalog, config: Any, run_id: st
         budget_json="{}",
         assay_version="0.1.0",
     )
-    store.add_arm(EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
-    store.plan_trials(run_id, [("arm-a", name, 0) for name in TASKS])
+    store.add_arm(EvalArm(run_id, arm_id, FINGERPRINT, harness, "1.0", None, None, "m1", "{}"))
+    if second is not None:
+        store.add_arm(EvalArm(run_id, second, FINGERPRINT, "fake", "1.0", None, None, "m2", "{}"))
+    store.plan_trials(run_id, [(arm_id, name, 0) for name in TASKS])
+    if finished:
+        store.set_run_status(run_id, "finished")
 
 
 def test_superseded_runs_and_baselines_are_nobody_in_a_group(tmp_path: Path) -> None:
@@ -566,6 +582,8 @@ def test_a_share_over_the_bound_is_an_alert_with_or_without_a_baseline(
     # nothing stands before it: the bound alone says so.
     (alert,) = [one for one in held.alerts if one.kind == "infra_share_high"]
     assert alert.run_id == "run-1"
+    assert alert.arm_id == "arm-a"
+    assert alert.direction == "over"
     assert alert.share == pytest.approx(0.2)
     assert alert.baseline_id is None
 
@@ -1007,9 +1025,14 @@ def test_a_pair_that_cannot_be_compared_leaves_the_pairs_after_it_alone(
         report = _drift(cat_dir, tmp_path)
     said = {one.run_id: one for one in report.alerts}
     assert said["run-3"].baseline_id == "run-2"
+    (note,) = [one for one in report.notes if one.run_id == "run-2"]
+    assert note.arm_id == "arm-a"
+    assert note.baseline_id == "empty"
     notes = [one.said for one in report.notes if one.run_id == "run-2"]
     assert len(notes) == 1
-    assert "holds no finished task in common" in notes[0]
+    assert notes[0] == (
+        "run-2:arm-a holds no finished task in common with empty, so nothing is compared"
+    )
 
 
 def test_the_alerts_numbers_are_taken_at_the_draws_and_the_seed_the_run_stored(
@@ -1101,3 +1124,77 @@ def test_the_alerts_numbers_are_taken_at_the_draws_and_the_seed_the_run_stored(
     assert len([one for one in d if one != 0.0]) == 18
     assert alert.ci == paired_bootstrap_ci(d, resamples=50, seed=7)
     assert alert.p == sign_flip_test(d, draws=1000, seed=7)
+
+
+def test_an_arm_the_human_is_written_over_is_no_part_of_a_group(
+    tmp_path: Path,
+) -> None:
+    """A finished run of four arms — one the human is written over the arm's id, one
+    the human is written over the harness, one the human is written over both, and
+    one plain arm of the fingerprint — holds no part of any group: the pair the plain
+    arm reads and the pair that reads it are notes of no finished task in common, and
+    no alert stands."""
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _arm_run(store, cat, config, "run-a", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        store.create_run(
+            run_id="labeled",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=prompt_hash(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        for arm_id, harness in (
+            ("arm-x", "human"),
+            ("human", "fake"),
+            ("arm-y", "fake"),
+        ):
+            store.add_arm(
+                EvalArm("labeled", arm_id, FINGERPRINT, harness, "1.0", None, None, "m1", "{}")
+            )
+        store.plan_trials("labeled", [("arm-y", name, 0) for name in TASKS])
+        store.set_run_status("labeled", "finished")
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-b", "arm-a", ["passed"] * 2 + ["failed"] * 8)
+        held = _drift(cat_dir, tmp_path)
+    assert held.alerts == ()
+    notes = [one.said for one in held.notes]
+    assert len(notes) == 2
+    assert notes[0] == (
+        "labeled:arm-y holds no finished task in common with run-a, so nothing is compared"
+    )
+    assert notes[1] == (
+        "run-b:arm-a holds no finished task in common with labeled, so nothing is compared"
+    )
+    by_run = {one.run_id: one for one in held.notes}
+    assert by_run["labeled"].arm_id == "arm-y"
+    assert by_run["labeled"].baseline_id == "run-a"
+    assert by_run["run-b"].arm_id == "arm-a"
+    assert by_run["run-b"].baseline_id == "labeled"
+
+
+def test_the_bound_is_the_config_at_hand_s_own(tmp_path: Path) -> None:
+    """The exclusion bound is the config at hand's own: a run holding three broken
+    trials of its ten — under the thirty-five hundredths the config allows, over the
+    tenth a default would hold — is no alert."""
+    cat_dir = _seed_catalog(tmp_path)
+    document = yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+    document["stats"]["max_excluded_share"] = 0.35
+    (tmp_path / "assay-eval.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["infra"] * 3 + ["passed"] * 7)
+    held = _drift(cat_dir, tmp_path)
+    assert held.alerts == ()

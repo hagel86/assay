@@ -641,6 +641,13 @@ assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from i
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.eval.drift.x_fisher_exact__mutmut_6@b9e9fb4d: a table of one observation is the only table its margins name, so the reading returns 1.0 as the early return does
+assay.eval.drift.x_fisher_exact__mutmut_41@51a4accc: the terms the range starts past weigh nothing: the second row's count is zero at each of them, so the sum from zero is the same sum
+assay.eval.drift.x__broken_share__mutmut_2@b83d2697: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.eval.drift.x__pairs__mutmut_11@d138eb17: the zip's two arguments are the same list, so their lengths are always equal and the strict flag can never fire
+assay.eval.drift.x__pairs__mutmut_14@beac2a54: the zip's two arguments are the same list, so their lengths are always equal and the strict flag can never fire
+assay.eval.drift.x__read__mutmut_59@03c2ef99: load_blob_config answers empty for a catalog of none itself, so asking it regardless is the same empty
+assay.eval.drift.x__read__mutmut_75@209e397c: a chain reads each run before it once, so what the cache holds after that read is read by nobody
 assay.eval.drift.x__read__mutmut_250@044e951a: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.drift.x__read__mutmut_253@d3a1ebb9: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.drift.x__read__mutmut_254@65b39876: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire

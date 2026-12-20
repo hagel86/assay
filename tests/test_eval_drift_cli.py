@@ -153,8 +153,19 @@ def test_a_run_nobody_stores_is_refused_at_exit_one(
     lines = capsys.readouterr().err.splitlines()
     assert code == 1
     assert len(lines) == 1
-    assert "no-such-run" in lines[0]
-    assert "run-1" in lines[0] and "run-2" in lines[0]
+    assert lines[0] == "assay: unknown run: 'no-such-run'. Runs stored: run-1, run-2"
+
+
+def test_a_run_of_a_store_that_holds_none_is_refused_with_what_there_is(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A name the store does not hold, where the store holds nothing at all: the line
+    says there is no run stored."""
+    cat_dir = _seed_catalog(tmp_path)
+    config_path = _write_config(tmp_path, cat_dir)
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "no-such-run"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == "assay: unknown run: 'no-such-run'. No run is stored"
 
 
 def test_a_set_aside_run_and_a_baseline_named_are_refused_at_exit_one(
@@ -167,7 +178,13 @@ def test_a_set_aside_run_and_a_baseline_named_are_refused_at_exit_one(
         EvalStore(cat).supersede("run-1", reason="recorded twice", by="run-2")
     assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "run-1"]) == 1
     (line,) = capsys.readouterr().err.splitlines()
-    assert "run-1" in line and "superseded" in line and "run-2" in line
+    assert line == "assay: cannot read run 'run-1': it is superseded by run 'run-2'"
+
+    with FileCatalog(dropper) as cat:
+        EvalStore(cat).supersede("run-2", reason="recorded twice")
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "run-2"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == "assay: cannot read run 'run-2': it is superseded"
 
     with FileCatalog(dropper, clock=FakeClock(NOW)) as cat:
         store = EvalStore(cat)
