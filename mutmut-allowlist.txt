@@ -697,3 +697,8 @@ assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede alway
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.web.eval_pages.x__trends_of__mutmut_81@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
 assay.web.eval_pages.x__trends_of__mutmut_121@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
+
+# the gate at e6a8b5c8 named these; read against the branch's code
+assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.eval_pages.x__trends_of__mutmut_23@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
+assay.web.eval_pages.x__trends_of__mutmut_33@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held
