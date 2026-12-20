@@ -848,7 +848,7 @@ def test_the_reader_names_utf_8_on_a_host_whose_own_encoding_is_ascii(
     """
     import os
 
-    import assay
+    import assay.eval.baseline as reader
 
     # Written by hand and not by _write: that one's json.dumps escapes the non-ASCII
     # letter, and a file of escapes is ascii bytes, which the host's default decodes
@@ -876,7 +876,10 @@ def test_the_reader_names_utf_8_on_a_host_whose_own_encoding_is_ascii(
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
     env["PYTHONCOERCECLOCALE"] = "0"
-    env["PYTHONPATH"] = str(Path(assay.__file__).resolve().parent.parent)
+    # The tree the reader itself was imported from, not the package's own file: where
+    # only some modules are loaded from a copy of the tree — the mutation gate does that —
+    # the package's file would point the child at the original and prove nothing.
+    env["PYTHONPATH"] = str(Path(reader.__file__).resolve().parents[2])
     said = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-B", "-c", program, str(path)],
         capture_output=True,
