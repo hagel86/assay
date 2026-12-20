@@ -64,6 +64,14 @@ def test_a_refused_blob_renders_the_refusal_card_whole() -> None:
         assert baseline_note(_T, _run(blob), ()) == _REFUSAL
 
 
+def test_a_record_that_misses_its_recorder_or_its_instant_renders_the_refusal_card() -> None:
+    """A record the reader takes carries its recorder and its instant: one that misses
+    either is refused by the reader, and the piece renders the refusal card naming the
+    run — not the facts with an empty instant, which said nothing of the miss."""
+    bare = _run(json.dumps({"label": "x", "tasks": 2, "passed": 1}))
+    assert baseline_note(_T, bare, ()) == _REFUSAL
+
+
 def test_a_record_taken_renders_its_facts_and_their_fallbacks() -> None:
     """A record the reader takes renders the warning and the facts: label, recorder,
     instant, the two counts, each as the record holds it. Where the record names no

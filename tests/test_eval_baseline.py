@@ -33,7 +33,7 @@ from assay.catalog.records import (
 )
 from assay.catalog.store import FileCatalog
 from assay.eval import run as eval_run
-from assay.eval.baseline import BaselineError, read_results, record_baseline
+from assay.eval.baseline import BaselineError, read_record, read_results, record_baseline
 from assay.eval.config import parse_eval_config
 from assay.eval.store import EvalStore
 from assay.eval.tasks import Selection, select_tasks, task_set_hash
@@ -1075,3 +1075,64 @@ def test_show_says_nobody_where_no_recorder_was_named(
 
     assert code == 0
     assert "by: nobody recorded\n" in out.getvalue()
+
+
+def test_a_record_that_misses_its_recorder_or_its_instant_is_refused_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose ``baseline_json`` carries a record with no recorder and no instant
+    is refused in one line naming the run, and nothing is printed: the reader takes
+    only records that carry all five keys, so `show` cannot crash reading a record it
+    took."""
+    cat_dir = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        config = _cfg(cat_dir)
+        from assay.eval.config import config_hash_without_budget, eval_config_hash
+        from assay.eval.store import EvalArm
+        from assay.eval.types import canonical_json
+
+        store.create_run(
+            run_id="bare-run",
+            config_hash=eval_config_hash(config),
+            config_hash_no_budget=config_hash_without_budget(config),
+            config_blob=cat.put_blob(canonical_json(config).encode("utf-8")),
+            task_set_hash=task_set_hash(_selection(cat_dir).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps({"label": "x", "tasks": 2, "passed": 1}),
+        )
+        store.add_arm(EvalArm("bare-run", "human", HASH, "human", "", None, None, "human", "{}"))
+
+    code = cli.main(
+        ["eval", "baseline", "show", "bare-run", "--config", str(tmp_path / "assay-eval.yaml")]
+    )
+    assert code == 1
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert len(said.err.splitlines()) == 1 and "bare-run" in said.err
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"label": "x", "tasks": 2, "passed": 1},
+        {"label": "x", "by": 3, "tasks": 2, "passed": 1},
+        {"label": "x", "by": None, "tasks": 2, "passed": 1},
+        {"label": "x", "by": None, "at": 3, "tasks": 2, "passed": 1},
+    ],
+    ids=["no-recorder", "recorder-no-str", "no-instant", "instant-no-str"],
+)
+def test_a_record_that_misses_its_recorder_or_its_instant_is_refused_naming_the_run(
+    record: dict[str, Any],
+) -> None:
+    """The reader requires the recorder (a string or none) and the instant (a string)
+    beside the label and the two counts: a record that misses one, or carries one of
+    another type, is refused naming the run — `baseline show` prints both out of the
+    record it takes, and a record without them crashed it."""
+    with pytest.raises(BaselineError, match="run 'run-1'"):
+        read_record("run-1", json.dumps(record))
