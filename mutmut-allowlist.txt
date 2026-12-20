@@ -144,10 +144,14 @@ assay.docker.x_streaming_runner__mutmut_23@43b772c1: a codec's name is case-inse
 assay.docker.x_streaming_runner__mutmut_31@273491c2: a codec's name is case-insensitive
 
 # docker: the streaming runner's cleanups and threads, where no caller can tell
-assay.docker.x__report_lines__mutmut_20@b80f7e0a: the drain ends at the end of its stream and nothing follows the loop, so return and break end it alike
+assay.docker.x_streaming_runner_bytes__mutmut_19@b80f7e0a: the drain ends at the end of its stream and nothing follows the loop, so return and break end it alike
 assay.docker.x_streaming_runner_bytes__mutmut_22@ea2f126a: at a spent budget the mutant appends an empty read and flags the truncation, as the original's else branch flags it; an empty read joins to nothing
 assay.docker.x_streaming_runner_bytes__mutmut_74@fc8a99d4: Popen opens a stdin pipe exactly when a payload was asked for, so the two conditions are one
 assay.docker.x_streaming_runner_bytes__mutmut_85@096f20b5: None is as false as False where timed_out is read
+assay.docker.x_streaming_runner_bytes__mutmut_92@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
+assay.docker.x_streaming_runner_bytes__mutmut_93@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_94@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_95@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
 assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named
 assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: the interrupt's kill: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
 assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: the interrupt's kill: PermissionError is an OSError, so naming it or not suppresses the same errors
@@ -205,6 +209,7 @@ assay.config.schema.x__auth__mutmut_211@8696e28e: a vault reference is refused i
 assay.config.schema.x__auth__mutmut_212@05242176: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
 assay.config.schema.x__auth__mutmut_213@8927f543: a vault reference is refused in the MVP, so refs holds None for token_secret whatever was written
 assay.config.schema.x__host_auth__mutmut_4@30dda5ee: tracker is read only for its truth, and None is as false as False
+assay.config.schema.x__host_identity__mutmut_22@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
 assay.config.schema.x__api_base_host__mutmut_16@8529687f: the text is lower-cased first, so no capital X is left for the strip to take
 assay.config.schema.x__readers__mutmut_55@18623df2: an absent read and a None one are refused alike, as neither "*" nor a list
 assay.config.schema.x__readers__mutmut_57@a3415b96: get with no default is None: the same refusal as above by another spelling
