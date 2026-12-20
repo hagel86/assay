@@ -641,6 +641,8 @@ assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from i
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.eval.run.x_run_eval_drift__mutmut_3@c4ed7044: out is the stream given, and print(file=None) writes to sys.stdout, which is what the original fell back to
+assay.eval.run.x_run_eval_drift__mutmut_54@dffda51f: an alert always carries its interval, so the condition holds whatever it says
 assay.cli.x__build_parser__mutmut_1874@82b212a8: the keyword closes the call either way: the help the parser holds is the same
 assay.cli.x__build_parser__mutmut_1896@0a705088: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_1900@e3350195: argparse derives the same dest from the option string when no dest is given
