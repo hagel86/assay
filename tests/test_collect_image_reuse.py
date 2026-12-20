@@ -666,3 +666,40 @@ def test_a_reuse_whose_entry_has_no_reference_freezes_in_the_reused_image(
 
     stored = json.loads(entry_files[0].read_text(encoding="utf-8"))
     assert stored["frozen_lock_ref"] == record.environment.frozen_lock_ref, stored
+
+
+def test_a_prebuilt_source_keeps_no_frozen_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+) -> None:
+    """A prebuilt image has no recipe, so nothing reassigns the run's frozen
+    reference on its path: its record keeps no frozen lock — ``None``, not the
+    empty string a per-entry reset would leave. Kills
+    ``assay.collect.run.x__run_sources__mutmut_14``'s reset."""
+    from test_collect_cli import fake_providers as _fp
+    from test_collect_cli import write_config as _wc
+    from test_collect_pipeline import History
+    from test_collect_pipeline import good as _good
+
+    import assay.collect.registry as _registry
+    from assay.testing.fake_testrunner import FakeTestRunner
+
+    history = History(git_repo)
+    history.land(1, {"src/a.py": "a = 1\n", "tests/test_p.py": "def test_p(): ...\n"})
+    premade_entry = source_entry("premade", "acme/payments-core")
+    premade_entry["paths"] = {"include": ["src/**", "tests/test_p*"]}
+    config = _wc(tmp_path, [premade_entry])
+    _fp(monkeypatch, {"premade": history.source})
+    fake = FakeDocker(inspect_id=BUILT)
+    monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: fake)
+    monkeypatch.setattr(_registry, "_RUNNER", lambda: FakeTestRunner(_good(1)))
+
+    code = main(["collect", "--config", str(config)])
+    _ = capsys.readouterr()
+
+    assert code == 0
+    premade_record = _record_of(tmp_path, "github:acme/payments-core:1")
+    assert premade_record is not None
+    assert premade_record.environment.frozen_lock_ref is None
