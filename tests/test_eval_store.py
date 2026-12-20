@@ -127,11 +127,11 @@ def _seed_run(store: EvalStore, run_id: str = "run-1") -> None:
     )
 
 
-def test_fresh_catalog_is_v19_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
+def test_fresh_catalog_is_v20_and_v7_upgrades_preserving_records(tmp_path: Path) -> None:
     fresh = tmp_path / "fresh"
     with FileCatalog(fresh) as cat:
         with cat.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
 
     old_dir = tmp_path / "v7"
     old_dir.mkdir()
@@ -166,7 +166,7 @@ def test_fresh_catalog_is_v19_and_v7_upgrades_preserving_records(tmp_path: Path)
 
     with FileCatalog(old_dir) as upgraded:
         with upgraded.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 20
         assert upgraded.get_record("github:org/repo:1") is not None
 
 
@@ -200,12 +200,16 @@ def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path
         "('t-infra', 'run-old', 'arm-a', 'task-1', 1, 'done', 'infra_error', NULL, 'boom', 0, 1), "
         "('t-pending', 'run-old', 'arm-a', 'task-1', 2, 'pending', NULL, NULL, NULL, NULL, NULL)"
     )
+    frozen.execute(
+        "INSERT INTO eval_artifacts (trial_id, kind, blob_ref, redacted, truncated) "
+        "VALUES ('t-pass', 'agent_stdout', 'blob-old-1', 1, 0)"
+    )
     frozen.commit()
     frozen.close()
 
     with FileCatalog(old_dir) as cat:
         with cat.transaction() as c:
-            assert c.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 20
         rows = {r.trial_id: r for r in EvalStore(cat).trials("run-old")}
         assert rows["t-pass"].outcome == "passed" and rows["t-pass"].score == 1
         assert rows["t-infra"].outcome == "infra_error" and rows["t-infra"].error_code == "boom"
@@ -215,6 +219,10 @@ def test_a_v9_catalog_upgrades_keeping_every_trial_and_its_result(tmp_path: Path
 
         # The added column is live: a trial finished after the upgrade can carry a signal.
         store = EvalStore(cat)
+        # The artifact the run kept before the upgrade is read back whole.
+        assert [
+            (a.kind, a.blob_ref, a.redacted, a.truncated) for a in store.artifacts("t-pass")
+        ] == [("agent_stdout", "blob-old-1", True, False)]
         store.finish_trial("t-pending", Outcome.INFRA_ERROR, error_code="x", provider_signal="s")
         stored = next(r for r in store.trials("run-old") if r.trial_id == "t-pending")
         assert stored.provider_signal == "s"

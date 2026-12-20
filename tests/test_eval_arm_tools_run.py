@@ -506,7 +506,7 @@ def test_arms_of_a_run_recorded_before_tools_were_read_as_unrecorded(tmp_path: P
 
     with FileCatalog(old) as cat:
         with cat.transaction() as opened:
-            assert opened.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert opened.execute("PRAGMA user_version").fetchone()[0] == 20
         store = EvalStore(cat)
         assert store.arm_tools("run-old") == {}
 

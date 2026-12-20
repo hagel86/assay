@@ -13,6 +13,7 @@ from assay.catalog.errors import CatalogError
 from assay.catalog.records import RecordFilter
 from assay.catalog.store import FileCatalog
 from assay.eval.cost import trial_costs
+from assay.eval.paired import paired_bootstrap_ci, sign_flip_test
 from assay.eval.sandbox.base import EgressDenial
 from assay.eval.setup import NO_SETUP, setup_said
 from assay.eval.stats import (
@@ -181,6 +182,69 @@ class Report:
     # That the run was set aside, or None where it was not: said at the top of the report,
     # its results being not to be read.
     superseded: SupersededRun | None = None
+    # The scorecard, where a report of a run with results is built; None where none was
+    # built.
+    scorecard: Scorecard | None = None
+
+
+@dataclass(frozen=True)
+class ScorecardCell:
+    """One arm — or the human — over one suite: what the scorecard says of it."""
+
+    arm_id: str
+    n: int
+    pass_rate: float | None
+    ci: tuple[float, float] | None
+    crash_adjusted: float | None
+    regressions: int
+    median_working: float | None
+    tokens: int | None
+    cost: float | None
+    tool_calls: int | None
+
+    def pass_rate_text(self) -> str:
+        """The rate as the scorecard says it: the passes of the tasks, then the rate.
+
+        Where the per-task scores are fractional (epochs), the count of whole tasks
+        would contradict the rate beside it — 7 of 8 is not 92.5% — so the mean is
+        said with its decimals instead."""
+        if self.pass_rate is None:
+            return "0 of 0 = NA"
+        whole = round(self.pass_rate * self.n)
+        if abs(whole / self.n - self.pass_rate) < 1e-9:
+            return f"{whole} of {self.n} = {self.pass_rate * 100:.1f}%"
+        return f"mean {self.pass_rate:.3g} of 1 over {self.n} tasks = {self.pass_rate * 100:.1f}%"
+
+
+@dataclass(frozen=True)
+class ScorecardPaired:
+    """One arm against the human arm on the tasks both hold, in one suite."""
+
+    arm_id: str
+    delta: float | None
+    ci: tuple[float, float] | None
+    call: str
+    ratio: str
+
+
+@dataclass(frozen=True)
+class ScorecardSuite:
+    """One suite — the whole task set or a tier — of the scorecard."""
+
+    suite: str
+    n_tasks: int
+    cells: tuple[ScorecardCell, ...]
+    paired: tuple[ScorecardPaired, ...]
+
+
+@dataclass(frozen=True)
+class Scorecard:
+    """The scorecard of a run: its suites, the baseline they were read against, and whether
+    a baseline was asked for at all."""
+
+    baseline: str | None
+    asked: bool
+    suites: tuple[ScorecardSuite, ...]
 
 
 @dataclass(frozen=True)
@@ -477,6 +541,14 @@ def _arm_report(
     )
 
 
+def time_ratio(arm_seconds: float | None, human_seconds: float | None) -> str:
+    """The arm's working time over the human's active time, to four places, where both
+    are measured; NA — never a zero — where either is not."""
+    if arm_seconds is None or human_seconds is None or arm_seconds <= 0.0 or human_seconds <= 0.0:
+        return "NA"
+    return f"{arm_seconds / human_seconds:.4f}"
+
+
 def build_report(
     store: EvalStore,
     run_id: str,
@@ -486,6 +558,7 @@ def build_report(
     max_excluded_share: float | None = None,
     bootstrap_resamples: int | None = None,
     costs: Mapping[str, float | None] | None = None,
+    baseline: str | bool | None = None,  # named, refused, or asked for by default
 ) -> Report:
     """Build a structured per-arm report for ``run_id`` from ``store``.
 
@@ -537,6 +610,17 @@ def build_report(
         )
         for arm in arms
     )
+    scorecard = _scorecard(
+        store,
+        catalog,
+        config,
+        run,
+        all_trials,
+        tier_by_task,
+        said,
+        baseline=baseline,
+        bootstrap=boot,
+    )
     incomplete = run.status != "finished" or any(
         a.finished_trials < a.planned_trials for a in arm_reports
     )
@@ -554,6 +638,7 @@ def build_report(
         arms=arm_reports,
         setup_hash=run.setup_hash,
         superseded=mark,
+        scorecard=scorecard,
     )
 
 
@@ -640,6 +725,288 @@ def _named_harness(arm: ArmReport) -> str:
     return f"{arm.harness} {arm.harness_version or 'version unknown'}"
 
 
+def _resolve_baseline(
+    store: EvalStore, run_id: str, baseline: str | bool | None
+) -> tuple[str | None, bool]:
+    """The baseline run a scorecard reads, and whether one was asked for at all: the run
+    named, where one is named; the newest baseline standing of the same task set, where
+    standing, where none is named; and none where ``--no-baseline`` was given."""
+    if baseline is False:
+        return None, False
+    if isinstance(baseline, str):
+        named = store.get_run(baseline)
+        if named is None or named.baseline_json is None:
+            raise EvalStoreError(f"run {baseline!r} is no baseline run")
+        if named.superseded:
+            raise EvalStoreError(f"run {baseline!r} was set aside, so it is not read as a baseline")
+        held = store.get_run(run_id)
+        if held is not None and named.task_set_hash != held.task_set_hash:
+            raise EvalStoreError(
+                f"run {baseline!r} is of another task set ({named.task_set_hash}"
+                f" against {held.task_set_hash})"
+            )
+        return named.run_id, True
+    for one in store.list_runs():
+        if one.run_id != run_id and one.baseline_json is not None and not one.superseded:
+            found = store.get_run(one.run_id)
+            if found is not None and found.task_set_hash == store.get_run(run_id).task_set_hash:  # type: ignore[union-attr]
+                return one.run_id, True
+    return None, True
+
+
+def _suite_of(trials: Iterable[EvalTrial], tasks: set[str]) -> tuple[EvalTrial, ...]:
+    """The trials of one suite: those whose task is in it."""
+    return tuple(one for one in trials if one.task_id in tasks)
+
+
+def _median(values: Sequence[float]) -> float | None:
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def _cell_of(
+    arm_id: str,
+    trials: tuple[EvalTrial, ...],
+    costs: Mapping[str, float | None],
+    catalog: FileCatalog | None,
+    store: EvalStore,
+    *,
+    bootstrap: int,
+    seed: int,
+) -> ScorecardCell:
+    """One arm's cell over one suite: its pass rate with the interval and n, the
+    crash-adjusted rate, the regressions, the working time's median, the tokens and the
+    cost the harness measured, and the tool calls."""
+    # Imported here and not at the module's head: metrics reads this module, so the tool
+    # calls are counted at the call.
+    from assay.eval.metrics import tool_calls
+
+    finished = [one for one in trials if one.status == "done" and one.outcome is not None]
+    valid = [one for one in finished if one.outcome not in _EXCLUDED_OUTCOMES]
+    by_task: dict[str, list[float]] = {}
+    for one in valid:
+        by_task.setdefault(one.task_id, []).append(
+            1.0 if one.outcome == Outcome.PASSED.value else 0.0
+        )
+    scores = {name: sum(ones) / len(ones) for name, ones in by_task.items()}
+    n = len(scores)
+    rate: float | None = sum(scores.values()) / n if n else None
+    ci: tuple[float, float] | None = (
+        cluster_bootstrap_ci(scores, resamples=bootstrap, seed=seed) if n else None
+    )
+    crash = [one for one in valid if one.outcome != Outcome.HARNESS_CRASH.value]
+    crash_by: dict[str, list[float]] = {}
+    for one in crash:
+        crash_by.setdefault(one.task_id, []).append(
+            1.0 if one.outcome == Outcome.PASSED.value else 0.0
+        )
+    crash_scores = {name: sum(ones) / len(ones) for name, ones in crash_by.items()}
+    walls = [one.agent_wall_seconds for one in finished if one.agent_wall_seconds is not None]
+    tokens = [
+        one.input_tokens + one.output_tokens
+        for one in finished
+        if one.input_tokens is not None and one.output_tokens is not None
+    ]
+    said = [costs[one.trial_id] for one in finished if costs.get(one.trial_id) is not None]
+    calls: list[int] = []
+    if catalog is not None:
+        for one in finished:
+            counted, _ = tool_calls(catalog, store, one)
+            if counted is not None:
+                calls.append(counted)
+    return ScorecardCell(
+        arm_id=arm_id,
+        n=n,
+        pass_rate=rate,
+        ci=ci,
+        crash_adjusted=sum(crash_scores.values()) / len(crash_scores) if crash_scores else None,
+        regressions=sum(1 for one in finished if one.outcome == Outcome.REGRESSION.value),
+        median_working=_median(walls),
+        tokens=sum(tokens) if tokens else None,
+        cost=math.fsum(one for one in said if one is not None) if said else None,
+        tool_calls=sum(calls) if calls else None,
+    )
+
+
+def _scorecard(
+    store: EvalStore,
+    catalog: FileCatalog | None,
+    config: EvalConfig | None,
+    run: Any,
+    all_trials: tuple[EvalTrial, ...],
+    tier_by_task: Mapping[str, str],
+    costs: Mapping[str, float | None],
+    *,
+    baseline: str | bool | None,
+    bootstrap: int,
+) -> Scorecard | None:
+    """The scorecard of the run: by suite — the whole task set and each tier — one cell per
+    arm and one Human cell where a baseline is named, each arm's paired difference against
+    the human arm on the tasks both hold, and the ratio of the times. A run that is itself
+    a baseline prints its own column and no comparison."""
+    baseline_id, asked = _resolve_baseline(store, run.run_id, baseline)
+    baseline_run = store.get_run(baseline_id) if baseline_id else None
+    if is_human_run(run):
+        baseline_run = None
+        baseline_id = None
+    tiers: dict[str, set[str]] = {}
+    for one in all_trials:
+        tiers.setdefault(tier_by_task.get(one.task_id, "unlabelled"), set()).add(one.task_id)
+    named: list[tuple[str, set[str]]] = [("all", {one.task_id for one in all_trials})]
+    named += sorted((name, tasks) for name, tasks in tiers.items() if name != "all" and tasks)
+    seed = run.seed
+    held_suites: list[
+        tuple[
+            str,
+            int,
+            list[ScorecardCell],
+            list[ScorecardPaired],
+            list[tuple[str, tuple[float, tuple[float, float], float, float, str]]],
+        ]
+    ] = []
+    for name, tasks in named:
+        cells: list[ScorecardCell] = []
+        paired: list[ScorecardPaired] = []
+        waiting: list[tuple[str, tuple[float, tuple[float, float], float, float, str]]] = []
+        arm_ids = sorted({one.arm_id for one in all_trials})
+        for arm_id in arm_ids:
+            trials = _suite_of(tuple(one for one in all_trials if one.arm_id == arm_id), tasks)
+            cells.append(
+                _cell_of(arm_id, trials, costs, catalog, store, bootstrap=bootstrap, seed=seed)
+            )
+        if baseline_run is not None:
+            human_trials_all = store.trials(baseline_run.run_id)
+            human_cell = _cell_of(
+                "human",
+                _suite_of(human_trials_all, tasks),
+                {},
+                catalog,
+                store,
+                bootstrap=bootstrap,
+                seed=seed,
+            )
+            cells.append(human_cell)
+            for arm_id in arm_ids:
+                held = _paired_of(
+                    store,
+                    catalog,
+                    config,
+                    run,
+                    baseline_run,
+                    arm_id,
+                    tasks,
+                    bootstrap,
+                    seed,
+                )
+                if held is None:
+                    paired.append(ScorecardPaired(arm_id, None, None, "unmatched", "NA"))
+                else:
+                    waiting.append((arm_id, held))
+        held_suites.append((name, len(tasks), cells, paired, waiting))
+
+    # The call is taken at the family-adjusted p, as a comparison's is: Holm across
+    # every paired row of the run, so two commands cannot disagree on one pair.
+    from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
+    from assay.eval.paired import holm
+
+    family = [held[2] for _n, _t, _c, _p, waiting in held_suites for _a, held in waiting]
+    adjusted = holm(family) if family else []
+    index = 0
+    suites = []
+    for name, n_tasks, cells, paired, waiting in held_suites:
+        said = list(paired)
+        for arm_id, (delta, ci, _p_raw, mde_value, ratio) in waiting:
+            p_adj = adjusted[index]
+            index += 1
+            verdict, side = decide_verdict(delta, ci, p_adj, mde_value)
+            if verdict == BETTER:
+                call = "worse" if side == "b" else "better"
+            elif verdict == BETTER_BUT_UNDERPOWERED:
+                call = "insufficient"
+            else:
+                call = TIE
+            said.append(ScorecardPaired(arm_id, delta, ci, call, ratio))
+        suites.append(ScorecardSuite(name, n_tasks, tuple(cells), tuple(said)))
+    return Scorecard(baseline_id, asked, tuple(suites))
+
+
+def _paired_of(
+    store: EvalStore,
+    catalog: FileCatalog | None,
+    config: EvalConfig | None,
+    run: Any,
+    baseline_run: Any,
+    arm_id: str,
+    tasks: set[str],
+    bootstrap: int,
+    seed: int,
+) -> tuple[float, tuple[float, float], float, float, str] | None:
+    """One arm against the human arm on the suite's tasks both hold: the difference, its
+    interval, the raw p of the sign-flip test, the gap its spread could have detected,
+    and the ratio of the working times — or None where the pair holds no task in common.
+    The call is taken by the caller, at the family-adjusted p."""
+    arm_trials = _suite_of(
+        tuple(one for one in store.trials(run.run_id) if one.arm_id == arm_id), tasks
+    )
+    human_trials = _suite_of(store.trials(baseline_run.run_id), tasks)
+    arm_scores = _valid_scores(arm_trials)
+    human_scores = _valid_scores(human_trials)
+    common = sorted(set(arm_scores) & set(human_scores))
+    if not common:
+        return None
+    d = [human_scores[one] - arm_scores[one] for one in common]
+    delta = sum(d) / len(d)
+    ci = paired_bootstrap_ci(d, resamples=bootstrap, seed=seed)
+    # Imported here and not at the module's head: compare reads this module, so the
+    # test, the detectable gap and the verdict function are taken at the call.
+    import statistics
+
+    from assay.eval.compare import (
+        _Z_80,
+        _Z_975,
+    )
+
+    stored = stats_settings(
+        load_blob_config(catalog, run.config_blob) if catalog is not None else {}, config
+    )
+    p = sign_flip_test(d, draws=stored.permutations, seed=seed)
+    mde_value = (_Z_975 + _Z_80) * statistics.pstdev(d) / math.sqrt(len(common))
+    arm_walls = [
+        one.agent_wall_seconds
+        for one in arm_trials
+        if one.agent_wall_seconds is not None and one.task_id in common
+    ]
+    human_walls = [
+        one.agent_wall_seconds
+        for one in human_trials
+        if one.agent_wall_seconds is not None and one.task_id in common
+    ]
+    ratio = time_ratio(_median(arm_walls), _median(human_walls))
+    return delta, ci, p, mde_value, ratio
+
+
+def _valid_scores(trials: tuple[EvalTrial, ...]) -> dict[str, float]:
+    """Per-task pass fraction over the valid finished trials."""
+    by_task: dict[str, list[float]] = {}
+    for one in trials:
+        if one.status != "done" or one.outcome is None or one.outcome in _EXCLUDED_OUTCOMES:
+            continue
+        by_task.setdefault(one.task_id, []).append(
+            1.0 if one.outcome == Outcome.PASSED.value else 0.0
+        )
+    return {name: sum(ones) / len(ones) for name, ones in by_task.items()}
+
+
+def is_human_run(run: Any) -> bool:
+    """Whether the run is a baseline: its arm is the person's."""
+    return bool(run.sandbox_backend == "human")
+
+
 def render_text(report: Report) -> str:
     """Render a human-readable CLI report."""
     lines: list[str] = []
@@ -714,6 +1081,45 @@ def render_text(report: Report) -> str:
             )
             lines.append(f"  tiers: {tier_str}")
         lines.append("")
+    if report.scorecard is not None:
+        lines.append("Scorecard")
+        if not report.scorecard.asked:
+            lines.append("  no baseline asked for")
+        elif report.scorecard.baseline is None:
+            if report.sandbox_backend == "human":
+                lines.append("  this run is a baseline: no comparison")
+            else:
+                lines.append("  no baseline of the same task set is recorded")
+        else:
+            lines.append(f"  baseline: {report.scorecard.baseline}")
+        for suite in report.scorecard.suites:
+            lines.append(f"  {suite.suite} ({suite.n_tasks} tasks)")
+            for cell in suite.cells:
+                bounds = (
+                    "NA"
+                    if cell.ci is None
+                    else f"[{cell.ci[0] * 100:.1f}%, {cell.ci[1] * 100:.1f}%]"
+                )
+                crash = "NA" if cell.crash_adjusted is None else f"{cell.crash_adjusted * 100:.1f}%"
+                working = "NA" if cell.median_working is None else f"{cell.median_working:.2f}s"
+                tokens = "NA" if cell.tokens is None else str(cell.tokens)
+                cost = "NA" if cell.cost is None else f"{cell.cost:.4f}"
+                calls = "NA" if cell.tool_calls is None else str(cell.tool_calls)
+                lines.append(
+                    f"    {cell.arm_id}: pass {cell.pass_rate_text()} {bounds}"
+                    f" crash-adjusted {crash} regressions {cell.regressions}"
+                    f" working {working} tokens {tokens} tool calls {calls};"
+                    f" cost {cost} (the harness-reported list price, not a bill)"
+                )
+            for one in suite.paired:
+                delta = "NA" if one.delta is None else f"{one.delta * 100:+.1f} points"
+                bounds = (
+                    "NA" if one.ci is None else f"[{one.ci[0] * 100:+.1f}, {one.ci[1] * 100:+.1f}]"
+                )
+                lines.append(
+                    f"    {one.arm_id} vs human: delta {delta} {bounds} {one.call};"
+                    f" time ratio {one.ratio}"
+                )
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -739,6 +1145,46 @@ def render_json(report: Report) -> str:
         "max_excluded_share": report.max_excluded_share,
         "incomplete": report.incomplete,
         "unreliable": report.unreliable,
+        "scorecard": (
+            None
+            if report.scorecard is None
+            else {
+                "baseline": report.scorecard.baseline,
+                "asked": report.scorecard.asked,
+                "suites": [
+                    {
+                        "suite": suite.suite,
+                        "n_tasks": suite.n_tasks,
+                        "cells": [
+                            {
+                                "arm_id": cell.arm_id,
+                                "n": cell.n,
+                                "pass_rate": cell.pass_rate,
+                                "ci": list(cell.ci) if cell.ci is not None else None,
+                                "crash_adjusted": cell.crash_adjusted,
+                                "regressions": cell.regressions,
+                                "median_working": cell.median_working,
+                                "tokens": cell.tokens,
+                                "cost": cell.cost,
+                                "tool_calls": cell.tool_calls,
+                            }
+                            for cell in suite.cells
+                        ],
+                        "paired": [
+                            {
+                                "arm_id": one.arm_id,
+                                "delta": one.delta,
+                                "ci": list(one.ci) if one.ci is not None else None,
+                                "call": one.call,
+                                "ratio": one.ratio,
+                            }
+                            for one in suite.paired
+                        ],
+                    }
+                    for suite in report.scorecard.suites
+                ],
+            }
+        ),
         "arms": [
             {
                 "arm_id": a.arm_id,

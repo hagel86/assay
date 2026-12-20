@@ -129,6 +129,6 @@ def test_a_trial_recorded_before_the_ref_was_kept_reads_none(tmp_path: Path) -> 
 
     with FileCatalog(old) as catalog:
         with catalog.transaction() as opened:
-            assert opened.execute("PRAGMA user_version").fetchone()[0] == 19
+            assert opened.execute("PRAGMA user_version").fetchone()[0] == 20
         # Nothing is invented for a row the column was not there to fill.
         assert kept(EvalStore(catalog), "run-old") == [("task-1", 0, None)]

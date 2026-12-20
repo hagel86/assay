@@ -182,7 +182,7 @@ def test_a_catalog_from_before_the_denials_were_kept_opens_as_it_was(tmp_path: P
         (row,) = store.trials("run-1")
         assert (row.outcome, row.egress_denied) == ("passed", 2)
     check = sqlite3.connect(tmp_path / "catalog.sqlite")
-    assert check.execute("PRAGMA user_version").fetchone()[0] == 19
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 20
     check.close()
 
 
