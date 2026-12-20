@@ -584,9 +584,7 @@ def test_a_source_without_a_freeze_keeps_no_frozen_lock(
     monkeypatch.setattr(_registry, "_RUNNER", lambda: FakeTestRunner(_good(1) * 4))
 
     code = main(["collect", "--config", str(config)])
-    captured = capsys.readouterr()
-    print("OUT:", repr(captured.out))
-    print("ERR:", repr(captured.err))
+    capsys.readouterr()
     assert code == 0
     frozen_record = _record_of(tmp_path, "github:acme/frozen:1")
     assert frozen_record is not None
@@ -645,8 +643,7 @@ def test_a_reuse_whose_entry_has_no_reference_freezes_in_the_reused_image(
     )
     monkeypatch.setattr(_registry, "_BUILD_PROCESS", lambda: second)
     code = main(["collect", "--config", str(config)])
-    captured = capsys.readouterr()
-    print("OUT2:", repr(captured.out), "ERR2:", repr(captured.err[-200:]))
+    capsys.readouterr()
     assert code == 0
 
     record = _record_of(tmp_path, "github:acme/payments-core:2")
@@ -703,3 +700,47 @@ def test_a_prebuilt_source_keeps_no_frozen_lock(
     premade_record = _record_of(tmp_path, "github:acme/payments-core:1")
     assert premade_record is not None
     assert premade_record.environment.frozen_lock_ref is None
+
+
+def test_a_no_mirror_source_freeze_runs_its_words_as_written(tmp_path: Path) -> None:
+    """A source that names no mirror runs its freeze words as written — the helper
+    fills ``{mirror}`` only where a mirror stands, so the literal stays in the
+    argv the create step receives. Kills
+    ``assay.collect.run.x__frozen_at_build__mutmut_4``, ``_5``, ``_6`` and ``_9``."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from assay.collect.image_cache import ImageCache, ImageEntry
+    from assay.collect.run import _frozen_at_build
+
+    source = SimpleNamespace(
+        id="a",
+        environment=SimpleNamespace(
+            freeze=("pip", "freeze", "--index-url", "{mirror}"),
+            setup=(),
+            mirror_prefix="",
+            setup_timeout=timedelta(minutes=10),
+        ),
+        secret_values=(),
+    )
+    entry = SimpleNamespace(source=source, secret_values=())
+    images = ImageCache(tmp_path / "images")
+    key = "k"
+    cached = ImageEntry(
+        image=BUILT, created_at="now", how="built", command=("kept",), lock_digest="ld"
+    )
+    images.put(key, image=cached.image, how=cached.how, command=cached.command, lock_digest="ld")
+    fake = FakeDocker(
+        create_results=[(0, "", "")],
+        start_results=[(0, "pkg==1.0\n", "")],
+        rm_results=[(0, "", "")],
+    )
+
+    with FileCatalog(tmp_path / "catalog") as catalog:
+        frozen = _frozen_at_build(entry, catalog, images, key, cached, fake)  # type: ignore[arg-type]
+        assert frozen is not None
+
+    create = fake.calls[0]
+    argv = [str(one) for one in create.argv]
+    assert "https://" not in " ".join(argv), argv
+    assert "--index-url" in argv and "{mirror}" in argv, argv
