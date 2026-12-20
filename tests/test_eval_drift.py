@@ -1162,6 +1162,15 @@ def test_an_arm_the_human_is_written_over_is_no_part_of_a_group(
             store.add_arm(
                 EvalArm("labeled", arm_id, FINGERPRINT, harness, "1.0", None, None, "m1", "{}")
             )
+        # the two arms the human is written over hold drifting trials of their own: a
+        # reading that took either for a plain arm would measure them, and alert
+        word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+        for arm_id, harness in (("arm-x", "human"), ("human", "fake")):
+            planned = store.plan_trials("labeled", [(arm_id, name, 0) for name in TASKS])
+            for trial in planned:
+                store.finish_trial(
+                    trial.trial_id, word["passed"] if trial.epoch % 5 == 0 else word["failed"]
+                )
         store.plan_trials("labeled", [("arm-y", name, 0) for name in TASKS])
         store.set_run_status("labeled", "finished")
         clock.advance(timedelta(minutes=1))
