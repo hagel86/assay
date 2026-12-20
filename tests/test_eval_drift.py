@@ -617,7 +617,9 @@ def test_two_candidates_at_the_level_are_notes_naming_the_adjusted_p(
     """Two groups, each losing half a task-point over twenty tasks: the stored settings
     draw thirty-nine sign assignments, so each raw exact p is one over forty, and Holm
     across the report's two candidates doubles it to the level itself — a note names
-    that number, and no alert stands."""
+    that number, and no alert stands. Kills assay.eval.drift.x__told__mutmut_13, which
+    makes the level check a strict one: a p at the level is not under it, and this is
+    the pair that stands there."""
     twenty = [f"github:acme/repo:{900 + number}" for number in range(20)]
     cat_dir = _seed_catalog(tmp_path)
     clock = FakeClock(NOW)

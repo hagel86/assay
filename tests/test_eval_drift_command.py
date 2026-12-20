@@ -138,8 +138,10 @@ def test_every_alert_kind_and_note_is_said_in_json(tmp_path: Path) -> None:
     interval under it (an infra alert carries none, so the JSON must not reach for
     one), the Fisher rise with its p and its two shares — and the underpowered store
     renders its note; the no-common note's shape is the same four keys, pinned beside.
-    Kills the defect the interval of an infra alert carried in JSON: the list of its
-    interval took a number the alert does not hold, and the whole JSON raised."""
+    The JSON carries an infra alert's interval as null — the guard ``"ci":
+    list(one.ci) if one.ci is not None else None`` — and the test kills
+    assay.eval.run.x_run_eval_drift__mutmut_54, which reached for the list of the
+    interval whatever the alert held, where an infra alert holds none."""
     from test_catalog_store import FakeClock as D_Clock
     from test_eval_drift import NOW as D_NOW
 
