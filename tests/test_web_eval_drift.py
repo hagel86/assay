@@ -201,3 +201,36 @@ def test_the_panel_of_a_run_with_two_alerts_is_said_whole(site: Site, tmp_path: 
         "</tbody>\n</table>\n</div>\n"
     )
     assert said_whole in page
+
+
+def test_the_trends_mark_reads_the_stored_draw_of_the_run(site: Site, tmp_path: Path) -> None:
+    """A cohort whose runs drew the exact test once: the movement is no drift by the
+    draw the run stored, and the trends table says nothing of one."""
+    from dataclasses import replace as dc_replace
+
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    once = dc_replace(config, stats=dc_replace(config.stats, permutations=1))
+    trend = "sha256:" + "e" * 64  # a cohort of the pair's own
+    names = [f"github:acme/once:{number}" for number in range(17)]
+    clock = FakeClock(NOW)
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, once, "once-1", (ARM_A,), status="finished", task_set=trend, prompt=trend
+        )
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("once-1", [(ARM_A, name, epoch)])
+                store.finish_trial(planned.trial_id, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store, cat, once, "once-2", (ARM_A,), status="finished", task_set=trend, prompt=trend
+        )
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("once-2", [(ARM_A, name, epoch)])
+                store.finish_trial(
+                    planned.trial_id, Outcome.PASSED if epoch == 0 else Outcome.FAILED_TESTS
+                )
+    page = site.get(f"/eval/trends?cohort={trend}:{trend}&facet=model&fixed=fake").text
+    assert "drift alert" not in page
