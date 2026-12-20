@@ -386,3 +386,59 @@ def test_a_landing_that_cannot_replace_says_where_it_stuck(
 
     assert "cannot put the trial's tree where it goes" in str(stuck.value)
     assert real_replace is not None
+
+
+def test_a_directory_removed_while_queued_is_skipped_and_the_later_one_still_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The walk keeps its queued paths on a stack, so of three branches the LAST is opened
+    # first, then the middle, then the first. While the middle is being opened the hook
+    # removes the first branch from disk — a queued path that is gone by its turn: the walk
+    # must skip it and still open the branch queued after it.
+    work = tmp_path / "work"
+    for name in ("first", "middle", "late"):
+        (work / name / "sub").mkdir(parents=True)
+        (work / name / "sub" / "made.txt").write_text("made\n", encoding="utf-8")
+    os.chmod(work / "first" / "sub", 0o000)
+
+    real_scandir = os.scandir
+    removed: list[Path] = []
+
+    def scandir_and_remove_the_first(path: Any) -> Any:
+        if path == work / "middle" and not removed:
+            removed.append(path)
+            os.chmod(work / "first" / "sub", 0o700)
+            (work / "first" / "sub" / "made.txt").unlink()
+            (work / "first" / "sub").rmdir()
+            (work / "first").rmdir()
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir_and_remove_the_first)
+    try:
+        open_again(work)
+    finally:
+        monkeypatch.undo()
+        for name in ("middle", "late"):
+            place = work / name / "sub"
+            if place.exists():
+                os.chmod(place, 0o700)
+
+    assert stat.S_IMODE((work / "late" / "sub").stat().st_mode) & 0o700 == 0o700
+    assert stat.S_IMODE((work / "middle" / "sub").stat().st_mode) & 0o700 == 0o700
+    assert not (work / "first").exists()
+
+
+def test_a_link_handed_as_the_tree_itself_is_not_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("kept\n", encoding="utf-8")
+    os.chmod(outside, 0o500)
+    work_link = tmp_path / "work_link"
+    work_link.symlink_to(outside, target_is_directory=True)
+    try:
+        open_again(work_link)
+
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+        assert [one.name for one in outside.iterdir()] == ["kept.txt"]
+    finally:
+        os.chmod(outside, 0o700)

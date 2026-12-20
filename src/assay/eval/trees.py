@@ -82,10 +82,14 @@ def open_again(tree: Path) -> None:
     """``tree``, and each directory under it, open to its owner again — to read it, to change
     it and to enter it — where an agent or a command left it closed, so that what an attempt
     left standing can be taken away or copied over. A link is not followed, for what it names
-    is not the copy's. What cannot be opened — a directory of another user's — is left as it
-    is."""
+    is not the copy's, and neither is a link handed as the tree itself. What cannot be
+    opened — a directory of another user's — is left as it is."""
     import stat
 
+    # A link handed as the tree itself names what is not the copy's: it is left exactly as
+    # it is, and so is everything it names.
+    if tree.is_symlink():
+        return
     waiting = [tree]
     while waiting:
         here = waiting.pop()

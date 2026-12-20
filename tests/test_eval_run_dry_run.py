@@ -23,12 +23,14 @@ import assay.eval.run as run_module
 from assay.catalog.store import FileCatalog
 from assay.config.errors import ConfigError
 from assay.eval.config import config_hash_without_budget, parse_eval_config
+from assay.eval.grader import Grader
 from assay.eval.run import RunOutcome, run_cli_eval, run_eval
 from assay.eval.sandbox.docker_backend import DockerBackend
 from assay.eval.store import EvalArm, EvalStore
 from assay.eval.trees import SourceTarget, TreeCache
 from assay.eval.types import ArmSpec, HarnessSpec, SourceSetup, canonical_json
 from assay.testing.fake_sandbox import FakeBackend
+from assay.testing.fake_testrunner import FakeTestRunner
 
 _SERVER = {"name": "memory", "command": ["node", "{bundle_dir}/memory/index.js"]}
 _HOOK = {"event": "Stop", "command": ["true"]}
@@ -306,7 +308,6 @@ def test_the_command_hands_the_run_what_was_asked(
     harness = replace(plain.harnesses[0])
     cfg = replace(plain, harnesses=(harness,))
     monkeypatch.setenv("ASSAY_CLAUDE_TOKEN", "the token the gateway holds")
-    sandbox = object()
     trees = object()
     grader = object()
     asked: dict[str, Any] = {}
@@ -324,7 +325,6 @@ def test_the_command_hands_the_run_what_was_asked(
         )
 
     monkeypatch.setattr(run_module, "run_eval", recorder)
-    monkeypatch.setattr(run_module, "_CLI_SANDBOX_FACTORY", lambda config: sandbox)
     monkeypatch.setattr(run_module, "_CLI_TREES_FACTORY", lambda config: trees)
     monkeypatch.setattr(run_module, "_CLI_GRADER_FACTORY", lambda config: grader)
 
@@ -528,6 +528,7 @@ def test_a_dry_run_answers_the_budget_refusal_before_the_tools_refusal(
 
     assert said.status == "failed"
     assert "exceeds budget.max_trials" in said.message
+    assert not (Path(plain.workdir) / "trials").exists()
 
 
 def test_a_refused_dry_run_builds_nothing_of_the_run(
@@ -576,3 +577,35 @@ def test_a_dry_run_asks_the_sandbox_the_run_was_given(tmp_path: Path) -> None:
 
     assert said.status == "failed"
     assert "the fake backend cannot run a setup command" in said.message
+
+
+def test_a_worker_error_is_scrubbed_of_the_secret(tmp_path: Path) -> None:
+    plain, _ = _seed_env(tmp_path, n_tasks=1)
+    canary = "sk-ant-api03-CanarySecret99887766"
+
+    class _BrokenTrees(TreeCache):
+        def base_tree(self, task: Any) -> Any:
+            raise RuntimeError(f"the trees broke with {canary} in the message")
+
+    broken = _BrokenTrees(
+        tmp_path / "trees", provider_for=lambda source: SourceTarget(str(tmp_path))
+    )
+
+    said = run_eval(
+        plain,
+        dry_run=False,
+        sandbox=FakeBackend(),
+        trees=broken,
+        grader=Grader(FakeTestRunner([])),
+        secrets=(canary,),
+    )
+
+    assert said.status == "finished" and said.run_id is not None
+    with FileCatalog(plain.catalog_path()) as cat:
+        rows = EvalStore(cat).trials(said.run_id)
+        assert rows and rows[0].error_code == "worker_error"
+        assert rows[0].agent_log_ref is not None
+        kept = cat.get_blob(rows[0].agent_log_ref).decode("utf-8")
+    assert "the trees broke with" in kept
+    assert canary not in kept
+    assert "***" in kept
