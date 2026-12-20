@@ -177,16 +177,7 @@ def drift_alerts(
     from assay.eval.stats import StatsError
 
     entities = _entities(store)
-    groups: dict[tuple[str, str, str | None], list[_Entity]] = {}
-    for one in entities:
-        key = (one.arm.fingerprint, one.run.task_set_hash, one.setup)
-        groups.setdefault(key, []).append(one)
-
-    measured: dict[str, tuple[_Entity, _Entity]] = {}
-    for members in groups.values():
-        for before, after in zip(members, members[1:], strict=False):
-            if run_ids is None or after.run.run_id in run_ids:
-                measured[after.run.run_id] = (before, after)
+    measured = _pairs(store, run_ids)
 
     notes: list[DriftNote] = []
     candidates: list[tuple[str, str, str, str | None, float, dict[str, Any]]] = []
@@ -335,9 +326,12 @@ def drift_alerts(
                 delta = extra["delta"]
                 ci = extra["ci"]
                 direction = extra["direction"]
+                # the line says the arm's own movement: a drift the pair read as the
+                # baseline's +70 points is the run's -70
+                movement = delta if direction == "better" else -delta
                 said = (
                     f"pass_rate_drift: {run_id}:{arm_id} drifted {direction} against"
-                    f" {baseline_id} by {delta * 100:+.1f} points"
+                    f" {baseline_id} by {movement * 100:+.1f} points"
                     f" ({ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%), adjusted p {p_adj:.4f}"
                 )
                 alerts.append(
@@ -347,7 +341,7 @@ def drift_alerts(
                         arm_id=arm_id,
                         baseline_id=baseline_id,
                         direction=direction,
-                        delta=delta,
+                        delta=movement,
                         ci=ci,
                         p=p_adj,
                         share=None,
@@ -379,6 +373,51 @@ def drift_alerts(
                     )
                 )
     return DriftReport(tuple(alerts), tuple(notes))
+
+
+def _pairs(
+    store: EvalStore, run_ids: list[str] | None = None
+) -> dict[str, tuple[_Entity, _Entity]]:
+    """The measured pairs of the store's groups: each run that stands after another of
+    its group, against the run before it — every group's chain, or the runs named only.
+
+    A run that was not named still stands in its chain: the one after it reads against
+    it all the same."""
+    entities = _entities(store)
+    groups: dict[tuple[str, str, str | None], list[_Entity]] = {}
+    for one in entities:
+        key = (one.arm.fingerprint, one.run.task_set_hash, one.setup)
+        groups.setdefault(key, []).append(one)
+
+    measured: dict[str, tuple[_Entity, _Entity]] = {}
+    for members in groups.values():
+        for before, after in zip(members, members[1:], strict=False):
+            if run_ids is None or after.run.run_id in run_ids:
+                measured[after.run.run_id] = (before, after)
+    return measured
+
+
+def drift_section(
+    store: EvalStore,
+    config: EvalConfig | None,
+    run_id: str,
+    *,
+    catalog: FileCatalog | None = None,
+) -> str | None:
+    """The Alerts section of a run's report: one line per alert of the run's own group,
+    or the word that none was found where the run holds a baseline, or None where the
+    run stands first in no group and has nothing to read against."""
+    held = drift_alerts(store, config, [run_id], catalog=catalog)
+    mine = [one for one in held.alerts if one.run_id == run_id]
+    if mine:
+        return "Alerts\n" + "\n".join(one.said for one in mine)
+    told = [one for one in held.notes if one.run_id == run_id]
+    if _pairs(store, [run_id]).get(run_id) is not None:
+        said = "Alerts\nno drift alert against run " + run_id
+        if told:
+            said += "\n" + "\n".join(one.said for one in told)
+        return said
+    return None
 
 
 def _pstdev(d: Sequence[float]) -> float:

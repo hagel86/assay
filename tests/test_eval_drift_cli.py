@@ -1,0 +1,210 @@
+"""`assay eval drift`: one line per alert, then the notes, exit 0, or exit 1 where
+`--fail-on-alert` asks and there is one; `--json` carries the same numbers; and `assay
+eval report RUN` says the alerts of the run's own group."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+from test_catalog_store import FakeClock
+from test_eval_drift import NOW, _arm_run, _seed_catalog
+
+from assay import cli
+from assay.catalog.store import FileCatalog
+from assay.eval.config import load_eval_config
+from assay.eval.store import EvalStore
+
+
+@pytest.fixture
+def dropper(tmp_path: Path) -> Path:
+    """A catalog whose second run dropped seven of a kind against the first: one
+    pass-rate alert, nothing else."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 9 + ["failed"])
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 2 + ["failed"] * 8)
+    return cat_dir
+
+
+def _write_config(tmp_path: Path, cat_dir: Path) -> Path:
+    held = tmp_path / "assay-eval.yaml"
+    if not held.exists():
+        held.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "catalog": f"file://{cat_dir}",
+                    "workdir": "/tmp/assay-drift-work",
+                    "epochs": 1,
+                    "stats": {"bootstrap": 50},
+                    "budget": {"max_trials": 200, "max_wall_hours": 1},
+                    "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+                    "arms": [{"id": "arm-a", "harness": "fake", "model": "m1"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+    return held
+
+
+def test_the_command_says_one_line_per_alert_then_the_notes(
+    tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_config(tmp_path, dropper)
+    code = cli.main(["eval", "drift", "--config", str(config)])
+    out = capsys.readouterr()
+    assert code == 0
+    lines = out.out.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(
+        "pass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points"
+    )
+    assert "adjusted p 0.0156" in lines[0]
+
+
+def test_the_command_json_carries_the_same_numbers(
+    tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    config = _write_config(tmp_path, dropper)
+    code = cli.main(["eval", "drift", "--config", str(config), "--json"])
+    out = capsys.readouterr()
+    assert code == 0
+    carried = json.loads(out.out)
+    assert carried["alerts"][0]["kind"] == "pass_rate_drift"
+    assert carried["alerts"][0]["run_id"] == "run-2"
+    assert carried["alerts"][0]["arm_id"] == "arm-a"
+    assert carried["alerts"][0]["baseline_id"] == "run-1"
+    assert carried["alerts"][0]["direction"] == "worse"
+    assert carried["alerts"][0]["p"] == pytest.approx(2 / 128)
+    assert carried["notes"] == []
+
+
+def test_fail_on_alert_exits_one_while_there_is_one(
+    tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_config(tmp_path, dropper)
+    assert cli.main(["eval", "drift", "--config", str(config), "--fail-on-alert"]) == 1
+
+
+def test_a_quiet_catalog_exits_zero_and_says_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 5 + ["failed"] * 5)
+    config = _write_config(tmp_path, cat_dir)
+    assert cli.main(["eval", "drift", "--config", str(config), "--json"]) == 0
+    import json
+
+    carried = json.loads(capsys.readouterr().out)
+    assert carried == {"alerts": [], "notes": []}
+
+
+def test_the_command_reads_only_the_runs_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 9 + ["failed"])
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 9 + ["failed"])
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-3", "arm-a", ["passed"] * 2 + ["failed"] * 8)
+    config = _write_config(tmp_path, cat_dir)
+    import json
+
+    assert cli.main(["eval", "drift", "--config", str(config), "--json", "--run", "run-3"]) == 0
+    carried = json.loads(capsys.readouterr().out)
+    assert [one["run_id"] for one in carried["alerts"]] == ["run-3"]
+    # run-2 was not named, but it stands in the chain: run-3 reads against it.
+    assert carried["alerts"][0]["baseline_id"] == "run-2"
+
+
+def test_the_report_prints_the_alerts_of_the_runs_own_group(
+    tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_config(tmp_path, dropper)
+    assert cli.main(["eval", "report", "run-2", "--config", str(config)]) == 0
+    said = capsys.readouterr().out
+    assert "Alerts" in said
+    assert (
+        "pass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points" in said
+    )
+
+
+def test_the_report_of_a_run_with_no_baseline_says_nothing_of_drift(
+    tmp_path: Path,
+) -> None:
+    """A run that stands first in its group holds no baseline to read against: no
+    Alerts section at all, not even a word of no-drift."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 9 + ["failed"])
+    config = _write_config(tmp_path, cat_dir)
+    import io
+
+    from assay.eval.run import run_report
+
+    held = io.StringIO()
+    code = run_report(load_eval_config(config), "run-1", stream=held)
+    said = held.getvalue()
+    assert code == 0
+    assert "Alerts" not in said
+
+
+def test_the_report_of_a_tied_run_says_no_drift_alert(tmp_path: Path) -> None:
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 9 + ["failed"])
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 9 + ["failed"])
+    config = _write_config(tmp_path, cat_dir)
+    import io
+
+    from assay.eval.run import run_report
+
+    held = io.StringIO()
+    code = run_report(load_eval_config(config), "run-2", stream=held)
+    said = held.getvalue()
+    assert code == 0
+    assert "no drift alert against run run-2" in said
+
+
+def test_the_report_of_a_run_with_no_baseline_says_nothing_of_alerts(tmp_path: Path) -> None:
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+    config = _write_config(tmp_path, cat_dir)
+    import io
+
+    from assay.eval.run import run_report
+
+    held = io.StringIO()
+    code = run_report(load_eval_config(config), "run-1", stream=held)
+    said = held.getvalue()
+    assert code == 0
+    assert "Alerts" not in said
