@@ -120,3 +120,168 @@ def test_naming_the_new_keys_does_not_move_the_digest() -> None:
 
     assert config_hash(parse_config(plain)) == config_hash(parse_config(named))
     assert yaml.safe_dump(plain) != yaml.safe_dump(named)
+
+
+# --- freeze and mirror (COLLECTOR 5.4, freeze and mirror) ---------------------------
+
+
+def test_the_freeze_and_mirror_keys_load_with_their_defaults() -> None:
+    parsed = parse_environment(golden_document())
+
+    assert parsed.freeze == ()
+    assert parsed.mirror_prefix is None
+
+
+def test_a_freeze_and_a_mirror_prefix_load_as_written() -> None:
+    parsed = parse_environment(
+        with_environment(
+            freeze=["pip", "freeze"],
+            mirror_prefix="http://EXample.invalid/",
+        )
+    )
+
+    assert parsed.freeze == ("pip", "freeze")
+    assert parsed.mirror_prefix == "http://EXample.invalid/"
+
+
+def test_a_freeze_of_no_word_is_refused() -> None:
+    problems = problems_of(with_environment(freeze=[]))
+
+    assert problems == ["sources[0].environment.freeze: must contain at least one argument"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "why"),
+    [
+        ("ftp://mirror.example.invalid/", "scheme"),
+        ("https://user:pw@mirror.example.invalid/", "userinfo"),
+        ("https://mirror.example.invalid/?a=b/", "query"),
+        ("https://mirror.example.invalid/#f", "fragment"),
+        ("https://mirror.example.invalid", "no trailing slash"),
+        ("https://mirror.example.invalid /", "whitespace"),
+        ("", "empty"),
+        ("https:///x/", "no host"),
+        ("https://Mirror.Example9.invalid/", "looks like a credential"),
+        ("https://mir\nror.example.invalid/", "control character"),
+        ("https://mirror.example.invalid/\x7f/", "del character"),
+        ("https://ho\u00a0st.example.invalid/", "no-break space"),
+        ("https://ho\u0085st.example.invalid/", "next line"),
+    ],
+    ids=[
+        "scheme",
+        "userinfo",
+        "query",
+        "fragment",
+        "trailing-slash",
+        "whitespace",
+        "empty",
+        "no-host",
+        "credential",
+        "control",
+        "del",
+        "nbsp",
+        "nel",
+    ],
+)
+def test_a_mirror_prefix_that_is_not_one_is_refused(prefix: str, why: str) -> None:
+    problems = problems_of(with_environment(mirror_prefix=prefix))
+
+    assert problems == [
+        "sources[0].environment.mirror_prefix: expected an http:// or https:// URL with a"
+        " host, and no userinfo, query, fragment, whitespace or control character, ending in /"
+    ], why
+
+
+def test_a_mirror_prefix_that_is_not_a_string_is_refused_naming_the_key() -> None:
+    problems = problems_of(with_environment(mirror_prefix=42))
+
+    assert problems == ["sources[0].environment.mirror_prefix: expected a string"], problems
+
+
+def test_a_mirror_placeholder_without_a_mirror_is_refused_naming_the_key() -> None:
+    problems = problems_of(with_environment(setup=["pip", "install", "--index-url", "{mirror}"]))
+
+    assert problems == [
+        "sources[0].environment.setup: '{mirror}' needs environment.mirror_prefix,"
+        " which this source does not name"
+    ]
+
+
+def test_a_mirror_placeholder_in_the_freeze_without_a_mirror_is_refused() -> None:
+    problems = problems_of(with_environment(freeze=["pip", "freeze", "--index-url", "{mirror}"]))
+
+    assert problems == [
+        "sources[0].environment.freeze: '{mirror}' needs environment.mirror_prefix,"
+        " which this source does not name"
+    ]
+
+
+def test_a_mirror_placeholder_with_a_mirror_named_loads() -> None:
+    parsed = parse_environment(
+        with_environment(
+            setup=["pip", "install", "--index-url", "{mirror}"],
+            freeze=["pip", "freeze"],
+            mirror_prefix="https://mirror.example.invalid/",
+        )
+    )
+
+    assert parsed.setup == ("pip", "install", "--index-url", "{mirror}")
+    assert parsed.mirror_prefix == "https://mirror.example.invalid/"
+
+
+def test_a_credential_placeholder_in_the_setup_is_refused() -> None:
+    problems = problems_of(
+        with_environment(setup=["pip", "install", "--index-url", "{credential}"])
+    )
+
+    assert problems == [
+        "sources[0].environment.setup: a word may not name {credential}: no credential"
+        " reaches these commands"
+    ]
+
+
+def test_a_credential_placeholder_in_the_freeze_is_refused() -> None:
+    problems = problems_of(with_environment(freeze=["pip", "freeze", "{credential}"]))
+
+    assert problems == [
+        "sources[0].environment.freeze: a word may not name {credential}: no credential"
+        " reaches these commands"
+    ]
+
+
+def test_credential_placeholders_in_the_setup_and_the_freeze_are_refused_in_both() -> None:
+    """Both commands' words are read, whatever the first refusal was. Kills
+    ``assay.config.schema.x__environment__mutmut_76``: a return where a break stands
+    would leave the freeze's words unread and the environment silently dropped."""
+    problems = problems_of(
+        with_environment(
+            setup=["pip", "install", "--index-url", "{credential}"],
+            freeze=["pip", "freeze", "{credential}"],
+        )
+    )
+
+    assert problems == [
+        "sources[0].environment.setup: a word may not name {credential}: no credential"
+        " reaches these commands",
+        "sources[0].environment.freeze: a word may not name {credential}: no credential"
+        " reaches these commands",
+    ]
+
+
+def test_an_environment_that_is_not_a_mapping_is_refused_naming_the_key() -> None:
+    document = golden_document()
+    document["sources"][0]["environment"] = 42
+
+    problems = problems_of(document)
+
+    assert problems == ["sources[0].environment: expected a mapping"], problems
+
+
+def test_naming_the_freeze_and_mirror_does_not_move_the_digest() -> None:
+    plain = golden_document()
+    named = with_environment(
+        freeze=["pip", "freeze"],
+        mirror_prefix="https://mirror.example.invalid/",
+    )
+
+    assert config_hash(parse_config(plain)) == config_hash(parse_config(named))

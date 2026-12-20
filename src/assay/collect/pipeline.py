@@ -282,6 +282,7 @@ def _take_pull(
     image_cache: ImageCache | None = None,
     docker_process: ProcessRunner = subprocess_runner,
     recipe: Recipe | None = None,
+    frozen_lock_ref: str | None = None,
 ) -> tuple[str | None, list[tuple[str, str]]]:
     """Take one candidate through the stages; return the task id of the record it earned,
     if any, and the ``(task id, code)`` of every decision a stage wrote for it.
@@ -523,9 +524,10 @@ def _take_pull(
                 return None, decisions
         run_digest = image_digest
         lock = ""
+        frozen = frozen_lock_ref
         if source.environment.setup and image_cache is not None:
             try:
-                run_digest, lock = install_overlay(
+                run_digest, lock, frozen = install_overlay(
                     source,
                     image_digest=image_digest,
                     dockerfile_ref=(dockerfile_ref if dockerfile_ref is not None else image_digest),
@@ -536,6 +538,7 @@ def _take_pull(
                     secrets=secrets,
                     recipe=recipe,
                     journal=journal,
+                    put_blob=catalog.put_blob,
                 )
             except OverlayRejected as rejected:
                 decide("rejected", "env_install", "validate", rejected.detail)
@@ -576,6 +579,7 @@ def _take_pull(
         gold_binaries=fetched,
         statement=statement,
         lock_digest=lock,
+        frozen_lock_ref=frozen,
     )
     if isinstance(assembled, Decision):
         if journal is not None:
@@ -617,6 +621,7 @@ def collect_source(
     image_cache: ImageCache | None = None,
     docker_process: ProcessRunner = subprocess_runner,
     recipe: Recipe | None = None,
+    frozen_lock_ref: str | None = None,
 ) -> CollectResult:
     """Mine one source once; see the module docs for the order of the stages.
 
@@ -705,6 +710,7 @@ def collect_source(
             image_cache=image_cache,
             docker_process=docker_process,
             recipe=recipe,
+            frozen_lock_ref=frozen_lock_ref,
         )
 
     cache_lock = threading.Lock()

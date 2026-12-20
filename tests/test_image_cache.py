@@ -35,8 +35,9 @@ def expected_key(*fields: str) -> str:
 
 
 # the key of the entry most tests use, spelled by the documented composition itself so
-# the module imports before the code under test exists
-KEY = expected_key("payments-core", "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16)
+# the module imports before the code under test exists; the fourth field is the mirror
+# the build was made under, empty where none was
+KEY = expected_key("payments-core", "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16, "")
 
 
 def put(cache: ImageCache, key: str = KEY, image: str = DIGEST) -> None:
@@ -47,15 +48,20 @@ def put(cache: ImageCache, key: str = KEY, image: str = DIGEST) -> None:
 
 
 def test_the_key_is_the_sha256_of_the_length_prefixed_fields() -> None:
-    assert image_key("a", "b", "c") == expected_key("a", "b", "c")
+    assert image_key("a", "b", "c") == expected_key("a", "b", "c", "")
+    assert image_key("a", "b", "c", mirror="m") == expected_key("a", "b", "c", "m")
 
 
 def test_the_key_matches_a_fixed_vector() -> None:
     # Computed once from the composition and hard-coded, so a change to the field order,
     # the length prefix or the encoding cannot pass silently.
     assert image_key("a" * 40, "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16) == (
-        "5f0544bf22501d55e1c09bad05cba83330c1dd82581f2e76dda1d58b10972ec9"
+        "34c92c2ff1e9ae2a15fb955a45b559c29739d8ce2d97ebd9cd20bdb83119538c"
     )
+    # a build made with another mirror is another image, so its key is another key
+    assert image_key(
+        "a" * 40, "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16, mirror="https://m/"
+    ) != image_key("a" * 40, "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16)
 
 
 @pytest.mark.parametrize("changed", [0, 1, 2])
@@ -147,7 +153,18 @@ def test_the_entry_is_written_as_sorted_ascii_json(tmp_path: Path) -> None:
 
     body = (cache.root / f"{KEY}.json").read_text(encoding="utf-8")
     keys = re.findall(r'"([a-z_]+)":', body)
-    assert keys == sorted(keys) == ["command", "created_at", "how", "image", "lock_digest"]
+    assert (
+        keys
+        == sorted(keys)
+        == [
+            "command",
+            "created_at",
+            "frozen_lock_ref",
+            "how",
+            "image",
+            "lock_digest",
+        ]
+    )
     assert body.isascii()
 
 

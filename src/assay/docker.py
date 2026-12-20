@@ -661,6 +661,7 @@ def build_image(
     context: Path,
     tag: str,
     *,
+    mirror: str = "",
     process: ProcessRunner = subprocess_runner,
     secrets: Sequence[str] = (),
 ) -> str:
@@ -669,7 +670,10 @@ def build_image(
     The build is one ``docker build --file <dockerfile> --tag <tag> <context>`` through
     ``process`` with the scrubbed child environment — build arguments and secrets are
     never put in argv, and the CLI sees none of the caller's environment beyond the
-    docker variables — followed by one ``docker image inspect`` of the tag. The returned
+    docker variables — followed by one ``docker image inspect`` of the tag. ``mirror``,
+    when named, reaches the build as ``--build-arg ASSAY_MIRROR=<mirror>`` placed before
+    ``--file``: an internal mirror prefix is not a secret (the loader refuses one with
+    userinfo), and it is the one build argument a build is ever given. The returned
     digest is the record's ``Id`` pushed through the same pin check
     :func:`resolve_image_digest` pins configured images with, so the caller holds
     ``sha256:`` and never the mutable tag.
@@ -680,9 +684,13 @@ def build_image(
     ``secrets``: enough to say why the build failed, never the whole log, never a
     credential. An inspect that fails or answers no readable ``Id`` raises it too.
     """
+    argv = ["docker", "build"]
+    if mirror:
+        argv.extend(["--build-arg", f"ASSAY_MIRROR={mirror}"])
+    argv.extend(["--file", str(dockerfile), "--tag", tag, str(context)])
     try:
         code, stdout, stderr = process(
-            ["docker", "build", "--file", str(dockerfile), "--tag", tag, str(context)],
+            argv,
             _child_env(),
             _BUILD_TIMEOUT_SECONDS,
         )
@@ -862,6 +870,60 @@ def _remove_quietly(process: ProcessRunner, name: str, env: Mapping[str, str]) -
         process(["docker", "rm", "-f", name], env, _KILL_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - whatever the cleanup raised, the answer stands
         pass
+
+
+def freeze_output(
+    image_digest: str,
+    tree: Path,
+    command: Sequence[str],
+    *,
+    timeout: timedelta,
+    process: ProcessRunner = subprocess_runner,
+) -> tuple[int, str]:
+    """Run the freeze command (COLLECTOR 5.4, freeze and mirror) in one container of
+    ``image_digest`` over the tree at ``tree`` — created and started attached exactly as
+    an overlay's is, under ``timeout`` — and answer the command's exit code and what it
+    printed on stdout. The freeze failing is data, not an error: a container that cannot
+    start or one that runs past its box answers a non-zero code and what was printed, and
+    no exception leaves this call. The container is removed on every exit."""
+    ref, _digest = _pinned(image_digest)
+    if not tree.is_absolute() or ":" in str(tree):
+        raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
+    name = f"assay-{uuid.uuid4()}"
+    env = _child_env()
+    try:
+        _overlay_step(
+            process,
+            env,
+            (),
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "-v",
+                f"{tree}:/work",
+                "-w",
+                "/work",
+                ref,
+                *command,
+            ],
+            _CREATE_TIMEOUT_SECONDS,
+            f"create {name}",
+        )
+        try:
+            code, stdout, _stderr = process(
+                ["docker", "start", "-a", name], env, timeout.total_seconds()
+            )
+            return code, stdout
+        except subprocess.TimeoutExpired as error:
+            return 124, _printed(error.stdout, error.stderr)
+        except OSError:
+            return 1, ""
+    except RunnerInstallError:
+        return 1, ""
+    finally:
+        _remove_quietly(process, name, env)
 
 
 def image_present(digest: str, *, process: ProcessRunner = subprocess_runner) -> bool:

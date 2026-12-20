@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, SupportsIndex
 
 from assay.collect.environment import (
     _args_offset,
@@ -22,6 +23,57 @@ from assay.collect.environment import (
 )
 
 PIN = "sha256:" + "ca11" * 16
+
+
+class _CountedLines:
+    """The lines a recipe's text splits into, counting how often the reader indexes
+    them, and refusing past a budget."""
+
+    def __init__(self, lines: list[str], budget: int) -> None:
+        self.lines = lines
+        self.reads = 0
+        self.budget = budget
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __getitem__(self, index: int) -> str:
+        self.reads += 1
+        if self.reads > self.budget:
+            raise AssertionError(
+                f"the reader indexed its lines {self.reads} times, past {self.budget}"
+            )
+        return self.lines[index]
+
+
+class _CountingText(str):
+    """A recipe text whose ``split`` answers the counted lines."""
+
+    counted: _CountedLines
+
+    def split(self, sep: str | None = None, maxsplit: SupportsIndex = -1) -> Any:
+        return self.counted
+
+
+def test_the_reader_touches_each_line_a_bounded_number_of_times() -> None:
+    """The line index moves forward only: a comment or blank line first, one second,
+    two instructions after, and a continuation, each read a bounded number of times,
+    the instructions coming back as they do from the plain text. Kills
+    ``assay.collect.environment.x__instructions__mutmut_13``, ``_14``, ``_54`` and
+    ``_55``: an index that resets or walks back never comes past the line it reads,
+    and the only death such a mutant had was a hang."""
+    lines = ["# a comment", "", "FROM python", "RUN echo a\\", "    b", "RUN echo ok"]
+    text = _CountingText("\n".join(lines))
+    text.counted = _CountedLines(lines, budget=6 * len(lines) + 10)
+
+    parsed = _instructions(text)
+
+    assert [(inst.word, inst.args, inst.first_line, inst.piece_lines) for inst in parsed] == [
+        ("from", "python", 3, (3,)),
+        ("run", "echo a\nb", 4, (4, 5)),
+        ("run", "echo ok", 6, (6,)),
+    ], parsed
+    assert text.counted.reads <= text.counted.budget
 
 
 # --- _instructions: splitting a recipe into instructions --------------------------

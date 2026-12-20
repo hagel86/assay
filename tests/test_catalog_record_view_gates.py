@@ -67,7 +67,7 @@ def a_view_tracker(
     )
 
 
-def a_view_environment() -> EnvironmentRef:
+def a_view_environment(frozen_lock_ref: str | None = "sha256:" + "f007" * 16) -> EnvironmentRef:
     """An environment whose every shown field names its own distinct value."""
     return EnvironmentRef(
         environment_id="view-env@0a1b",
@@ -77,6 +77,8 @@ def a_view_environment() -> EnvironmentRef:
         log_parser="view_log_parser",
         setup=("view_pip", "install"),
         lock_digest="view-lock-digest-3",
+        mirror_prefix="https://view-mirror.example.invalid/",
+        frozen_lock_ref=frozen_lock_ref,
     )
 
 
@@ -98,23 +100,25 @@ def test_show_json_names_every_view_field_with_the_value_its_own_record_holds(
     """A stored record whose metadata fields all differ shows every one of them back
     under its own key, with its own value: nothing renamed, dropped or swapped."""
     config = write_config(tmp_path)
-    record = make_record(
-        VIEW_TASK_ID,
-        "view-source",
-        content_hash=VIEW_CONTENT_HASH,
-        status=AdmissionStatus.REJECTED,
-        rejection_code="view_rejection_code",
-        collected_at=COLLECTED,
-        source=a_view_source(),
-        tracker=a_view_tracker(),
-        environment=a_view_environment(),
-        gates=a_view_gates(),
-        tenant="view-tenant",
-        visibility="held_out",
-        source_status="removed",
-        data_classification="view_classification",
-    )
     with FileCatalog(tmp_path / "catalog") as catalog:
+        frozen_body = b"view-frozen==1.0\n"
+        frozen_ref = catalog.put_blob(frozen_body)
+        record = make_record(
+            VIEW_TASK_ID,
+            "view-source",
+            content_hash=VIEW_CONTENT_HASH,
+            status=AdmissionStatus.REJECTED,
+            rejection_code="view_rejection_code",
+            collected_at=COLLECTED,
+            source=a_view_source(),
+            tracker=a_view_tracker(),
+            environment=a_view_environment(frozen_lock_ref=frozen_ref),
+            gates=a_view_gates(),
+            tenant="view-tenant",
+            visibility="held_out",
+            source_status="removed",
+            data_classification="view_classification",
+        )
         catalog.upsert_record(record)
 
     assert main(["catalog", "show", VIEW_TASK_ID, "--config", str(config), "--json"]) == 0
@@ -156,7 +160,9 @@ def test_show_json_names_every_view_field_with_the_value_its_own_record_holds(
         "log_parser": "view_log_parser",
         "setup": ["view_pip", "install"],
         "lock_digest": "view-lock-digest-3",
+        "mirror_prefix": "https://view-mirror.example.invalid/",
     }
+    assert view["blobs"]["frozen_lock"] == {"ref": frozen_ref, "size": len(frozen_body)}
     assert view["gates"] == {
         "g1_oracle": True,
         "g2_pre_fix_failure": False,

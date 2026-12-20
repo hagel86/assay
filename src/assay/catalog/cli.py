@@ -180,6 +180,7 @@ def record_view(catalog: FileCatalog, record: TaskRecord) -> dict[str, object]:
             "log_parser": record.environment.log_parser,
             "setup": list(record.environment.setup),
             "lock_digest": record.environment.lock_digest,
+            "mirror_prefix": record.environment.mirror_prefix,
         },
         "gates": {
             "g1_oracle": record.gates.g1_oracle,
@@ -217,6 +218,7 @@ def record_view(catalog: FileCatalog, record: TaskRecord) -> dict[str, object]:
                 {"path": binary.path, "ref": binary.sha256, "size": binary.size}
                 for binary in record.gold_binaries
             ],
+            "frozen_lock": _blob_ref(catalog, record.environment.frozen_lock_ref),
         },
         "collector_version": record.collector_version,
         "config_hash": record.config_hash,
@@ -280,6 +282,7 @@ def _blobs_line(catalog: FileCatalog, record: TaskRecord) -> str:
         ("test_patch", record.test_patch_ref),
         ("gold_patch", record.gold_patch_ref),
         ("validation", record.validation_ref),
+        ("frozen_lock", record.environment.frozen_lock_ref),
     )
     parts = []
     for name, ref in named:
@@ -289,8 +292,22 @@ def _blobs_line(catalog: FileCatalog, record: TaskRecord) -> str:
     return "blobs: " + ", ".join(parts)
 
 
-def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) -> int:
-    """``assay catalog show TASK_ID``: one record's metadata, gates and refs (E9)."""
+def run_show(
+    config: CollectorConfig, task_id: str, *, as_json: bool = False, frozen_lock: bool = False
+) -> int:
+    """``assay catalog show TASK_ID``: one record's metadata, gates and refs (E9).
+
+    ``--frozen-lock`` prints the text of the record's frozen lockfile blob (COLLECTOR
+    5.4, freeze and mirror), ``none`` where the record keeps none; a record the store
+    does not hold is the refusal ``show`` already gives, and so is a blob that is gone.
+    ``--json`` beside ``--frozen-lock`` is refused: one prints the record's view, the
+    other the lock's text, and neither is the other."""
+    if as_json and frozen_lock:
+        print(
+            "assay: catalog show: --frozen-lock prints the lock's text and takes no --json",
+            file=sys.stderr,
+        )
+        return 2
     if not _round_trips_utf8(task_id):
         print(f"assay: catalog show: task id {ascii(task_id)} is not UTF-8 text", file=sys.stderr)
         return 2
@@ -299,6 +316,20 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
         if record is None:
             print(f"assay: no record is stored for {task_id}", file=sys.stderr)
             return 1
+        if frozen_lock:
+            if record.environment.frozen_lock_ref is None:
+                print("none")
+                return 0
+            try:
+                body = catalog.get_blob(record.environment.frozen_lock_ref)
+            except BlobStoreError as error:
+                print(
+                    f"assay: the frozen lock of {task_id} cannot be read ({error})",
+                    file=sys.stderr,
+                )
+                return 1
+            print(body.decode("utf-8", "replace"), end="" if body.endswith(b"\n") else "\n")
+            return 0
         view = record_view(catalog, record)
         gates = record.gates
         lines = [

@@ -131,6 +131,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config's digest (`compare=False`), so a config that names none of them hashes as it did
   before they existed, no stored digest moves, and a run made before this version is resumed
   under the config it was made with.
+- A collector can freeze what a source installed and build behind an internal mirror. A
+  source may name `environment.freeze`, a command of words run as written after the setup
+  ended well — or, where the source names a freeze and no setup, once per recipe image over
+  an empty directory assay makes (its name begins `assay-freeze-`), there being no candidate
+  tree at build time — in a container of the image the dependencies live in, under the same
+  box. What it prints, read as UTF-8 and neither empty nor over five mebibytes, is stored once as
+  a catalog blob: the reference lands in the image cache entry and in every record admitted
+  under that image, and `assay catalog show` names the blob among the others and prints its
+  text with `--frozen-lock` (`none` where none is kept). A freeze that fails, prints nothing usable
+  or prints too much is said on stderr and the environment is recorded without a frozen
+  lock — the freeze is a record of what was installed, not a gate. A source may also name
+  `environment.mirror_prefix`, an internal `http` or `https` prefix with a host, no
+  userinfo, query, fragment, whitespace or control character, ending in `/`: the build gets
+  it as `--build-arg ASSAY_MIRROR=<prefix>` (a recipe that wants it says `ARG ASSAY_MIRROR`
+  and its own default; one that does not ignores it, and no other build argument is ever
+  passed), and the setup and freeze words may fill it as `{mirror}` — a `{mirror}` under no
+  mirror is refused when the config loads, naming the key, as a `{credential}` in these
+  words is refused too. The mirror is part of the recipe image's cache key and of the overlaid entry's key beside it, a build made
+  with another mirror being another image. Both keys are left out of a config's digest
+  (`compare=False`), so a config that names neither hashes as it did before they existed.
 - An arm names its own MCP servers, hooks and extra arguments, in a `tools` block under the arm
   (`mcp_servers`, `hooks`, `args`), so that two arms which share a harness and a model can differ
   in these alone. The config describes a server as any harness takes it — run by a command of its
