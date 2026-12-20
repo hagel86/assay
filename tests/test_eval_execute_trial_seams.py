@@ -519,6 +519,41 @@ def test_a_patch_over_the_configured_size_is_refused(tmp_path: Path) -> None:
 
     assert said.outcome is Outcome.INVALID
     assert said.error_code == "patch_too_large"
+    assert said.outcome is Outcome.INVALID
+    assert said.error_code == "patch_too_large"
+
+
+def test_a_patch_refused_on_a_trial_the_provider_cut_off_says_the_cut_off(
+    tmp_path: Path,
+) -> None:
+    # The provider's cut-off is said before a refused patch is: the trial answers the
+    # cut-off, with the agent's words kept, and not the patch's refusal.
+    trees, task, cfg, work, trial = _trial_of(tmp_path)
+    cfg = replace(cfg, patch=PatchSpec(allow_binary=False, max_kb=1))
+
+    def writes_a_big_change(work_tree: Path) -> None:
+        (work_tree / "app.py").write_text("x = 2\n" + "# " + "filler " * 400, encoding="utf-8")
+
+    sandbox = _said(
+        stdout="changed\n",
+        stderr="",
+        mutate=writes_a_big_change,
+        provider_signal="provider_error",
+    )
+
+    said = _run(
+        tmp_path,
+        trees,
+        task,
+        cfg,
+        work,
+        trial,
+        sandbox,
+        FakeAdapter(script=[_step()]),
+        _RecordingGrader(),
+    )
+
+    assert (said.outcome, said.error_code) == (Outcome.INFRA_ERROR, "provider_error")
 
 
 def test_the_secrets_are_handed_to_the_grader(tmp_path: Path) -> None:
