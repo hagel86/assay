@@ -376,7 +376,10 @@ permutation where scores are fractions — with Holm across the report's candida
 held back becoming notes that carry their adjusted p; the share
 of broken trials by Fisher's exact test where it rose; and the share itself against the
 config's exclusion bound with or without a baseline. Every compared number is the run's
-own against the run before it. One line per alert, then the notes, at exit 0;
+own against the run before it. Each run is read by the stats settings its own config
+stored where those are ones a config may hold, and by the config at hand — a note saying
+so — where the stored block holds a share outside 0 to 1, a draw count over the parser's
+caps, or a number no float holds. One line per alert, then the notes, at exit 0;
 `--fail-on-alert` exits 1 while there is any, so a scheduled job can gate on it. A run
 named that the store does not hold, that was set aside, or that is a baseline, is
 refused at exit 1. The command adjusts over every candidate of the store it reads at

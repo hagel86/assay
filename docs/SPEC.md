@@ -651,7 +651,12 @@ carry their adjusted p; a share of broken trials that rose carries
 Fisher's exact test of the two-by-two table; and a share over the config's exclusion
 bound is an alert with or without a baseline. Every compared number is the run's own
 movement against the run before it; the share over the bound has no baseline and is the
-run's own. Two families are read, and each surface says which: the `assay eval drift`
+run's own. A run is read by the stats settings its own config stored where those are ones
+a config may hold — an exclusion share between 0 and 1, counts of draws within the
+parser's own caps, bootstrap to 10000 and permutations to 20000; a stored setting outside
+those bounds, or a number no float holds, is not read, and the config at hand is read
+instead, the reading saying a note that names what it refused. Two families are read, and
+each surface says which: the `assay eval drift`
 command adjusts over every candidate of the store it reads at once, while the pages — a
 run's badge in the list of runs, the Alerts panel on its page and the mark on its point
 among the trends — adjust over the candidates of the run's own group alone, so a page
