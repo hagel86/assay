@@ -471,7 +471,6 @@ def test_the_baseline_page_refuses_a_blob_it_cannot_read(
     baseline_site: Site, tmp_path: Path
 ) -> None:
     from assay.catalog.store import FileCatalog
-    from assay.eval.store import EvalStore
 
     baseline = _baseline_id(tmp_path)
     with FileCatalog(tmp_path / CATALOG) as catalog:

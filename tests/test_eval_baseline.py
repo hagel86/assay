@@ -795,7 +795,7 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
 ) -> None:
     """A run whose ``baseline_json`` nests past what the interpreter follows is refused
     in one line naming the run, not a traceback."""
-    from assay.eval.baseline import EvalArm
+    from assay.eval.store import EvalArm
     from assay.eval.config import config_hash_without_budget, eval_config_hash
     from assay.eval.types import canonical_json
 
@@ -828,7 +828,6 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
     assert len(err.splitlines()) == 1 and "deep-run" in err
 
 
-
 def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -837,9 +836,7 @@ def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
     import locale
 
     monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale: "ascii")
-    entries = read_results(
-        _write(tmp_path, [{"task_id": "github:acme/répo:101", "passed": True}])
-    )
+    entries = read_results(_write(tmp_path, [{"task_id": "github:acme/répo:101", "passed": True}]))
     assert [(one.task_id, one.passed) for one in entries] == [
         ("github:acme/répo:101", True),
     ]

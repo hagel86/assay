@@ -1310,8 +1310,9 @@ def run_baseline_show(
         at = run.superseded_at
         if isinstance(at, str):
             at = _dt.fromisoformat(at)
-        mark = superseded_line(run.superseded_by, at, run.supersede_reason)
-        print(f"SUPERSEDED ({mark})", file=out)
+        if at is not None and run.supersede_reason is not None:
+            mark = superseded_line(run.superseded_by, at, run.supersede_reason)
+            print(f"SUPERSEDED ({mark})", file=out)
     if as_json:
         print(json.dumps(baseline, indent=2), file=out)
     else:
