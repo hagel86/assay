@@ -162,13 +162,13 @@ def _pairs(
         key = (one.arm.fingerprint, one.run.task_set_hash, one.setup)
         groups.setdefault(key, []).append(one)
 
-    measured: dict[str, tuple[_Entity, _Entity]] = {}
+    measured: dict[tuple[str, str], tuple[_Entity, _Entity]] = {}
     for members in groups.values():
         for before, after in zip(members, members[1:], strict=False):
             if before.run.run_id == after.run.run_id:
                 continue
             if run_ids is None or after.run.run_id in run_ids:
-                measured[after.run.run_id] = (before, after)
+                measured[(after.run.run_id, after.arm.arm_id)] = (before, after)
     return measured
 
 
@@ -439,7 +439,7 @@ def drift_section(
     if mine:
         return "Alerts\n" + "\n".join(one.said for one in mine)
     told = [one for one in held.notes if one.run_id == run_id]
-    if measured.get(run_id) is not None:
+    if any(after.run.run_id == run_id for _, after in measured.values()):
         said = "Alerts\nno drift alert against run " + run_id
         if told:
             said += "\n" + "\n".join(one.said for one in told)
