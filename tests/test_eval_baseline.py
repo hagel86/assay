@@ -828,21 +828,6 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
     assert len(err.splitlines()) == 1 and "deep-run" in err
 
 
-def test_the_baseline_page_refuses_a_blob_it_cannot_read(baseline_site, tmp_path):
-    from test_web_eval_baseline import CATALOG
-
-    from assay.catalog.store import FileCatalog
-    from assay.eval.store import EvalStore
-
-    baseline = _baseline_id(tmp_path)
-    with FileCatalog(tmp_path / CATALOG) as catalog:
-        with catalog.transaction() as conn:
-            conn.execute(
-                "UPDATE eval_runs SET baseline_json = 'not json' WHERE run_id = ?", (baseline,)
-            )
-    page = baseline_site.get(f"/eval/run/{baseline}").text
-    assert "200" not in page or "unreadable" in page.lower() or "no baseline record" in page.lower()
-
 
 def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]

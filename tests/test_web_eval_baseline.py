@@ -467,6 +467,22 @@ def test_the_run_page_holds_the_scorecard_line_by_line(baseline_site: Site) -> N
     assert said.splitlines() == list(_SCORECARD_LINES), said
 
 
+def test_the_baseline_page_refuses_a_blob_it_cannot_read(
+    baseline_site: Site, tmp_path: Path
+) -> None:
+    from assay.catalog.store import FileCatalog
+    from assay.eval.store import EvalStore
+
+    baseline = _baseline_id(tmp_path)
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        with catalog.transaction() as conn:
+            conn.execute(
+                "UPDATE eval_runs SET baseline_json = 'not json' WHERE run_id = ?", (baseline,)
+            )
+    page = baseline_site.get(f"/eval/run/{baseline}").text
+    assert "cannot be read" in page or "no baseline record" in page
+
+
 def test_the_baseline_page_holds_the_record_line_by_line(
     baseline_site: Site, tmp_path: Path
 ) -> None:
