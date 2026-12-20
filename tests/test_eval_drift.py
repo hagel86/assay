@@ -514,11 +514,18 @@ def test_two_arms_of_one_run_are_never_each_others_baseline(tmp_path: Path) -> N
             for trial, one in zip(planned, outcomes, strict=True):
                 store.finish_trial(trial.trial_id, word[one])
         store.set_run_status("solo", "finished")
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "after", "arm-a", ["passed"] * 10)
         held = _drift(cat_dir, tmp_path)
-    assert held.alerts == ()
+    # the plain arm of "solo" stands in the group after its fellow: the run after the
+    # run reads against that fellow, and the pair the two arms never make is no
+    # measure of the run after them
+    (alert,) = [one for one in held.alerts if one.kind == "pass_rate_drift"]
+    assert alert.run_id == "after"
+    assert alert.baseline_id == "solo"
     assert held.notes == ()
-    # and the run's own report keeps silent: nothing stands before the run itself, so
-    # there is no baseline to say "no drift alert" against
+    # and the run's own report keeps silent about the run itself: nothing stands
+    # before the run itself, so there is no baseline to say "no drift alert" against
     from assay.eval.drift import drift_section
 
     said = drift_section(EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), "solo")
@@ -1165,7 +1172,7 @@ def test_an_arm_the_human_is_written_over_is_no_part_of_a_group(
         # the two arms the human is written over hold drifting trials of their own: a
         # reading that took either for a plain arm would measure them, and alert
         word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
-        for arm_id, harness in (("arm-x", "human"), ("human", "fake")):
+        for arm_id, _harness in (("arm-x", "human"), ("human", "fake")):
             planned = store.plan_trials("labeled", [(arm_id, name, 0) for name in TASKS])
             for trial in planned:
                 store.finish_trial(
@@ -1207,3 +1214,20 @@ def test_the_bound_is_the_config_at_hand_s_own(tmp_path: Path) -> None:
         _arm_run(store, cat, config, "run-1", "arm-a", ["infra"] * 3 + ["passed"] * 7)
     held = _drift(cat_dir, tmp_path)
     assert held.alerts == ()
+
+
+def test_the_bound_reads_every_run_the_reading_measures(tmp_path: Path) -> None:
+    """A run nobody named stands before the one that is named: the named run's share
+    over the bound is said all the same."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _arm_run(store, cat, config, "quiet", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "loud", "arm-a", ["infra"] * 5 + ["passed"] * 5)
+    held = _drift(cat_dir, tmp_path, ["loud"])
+    (alert,) = [one for one in held.alerts if one.kind == "infra_share_high"]
+    assert alert.run_id == "loud"
+    assert alert.share == pytest.approx(0.5)
