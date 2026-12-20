@@ -206,7 +206,6 @@ def _read(
 ) -> tuple[DriftReport, dict[str, tuple[_Entity, _Entity]]]:
     """One reading of the store: the alerts and notes, and the pairs they came from."""
     from assay.eval.report import load_blob_config, stats_settings
-    from assay.eval.stats import StatsError
 
     entities = _entities(store)
     measured = _pairs(entities, run_ids)
@@ -295,10 +294,7 @@ def _read(
             discordant = a_pass_b_fail + b_pass_a_fail
             mde_value = mde(n, max(discordant / n, 1.0 / n))
         else:
-            try:
-                p_raw = sign_flip_test(d, draws=stored.permutations, seed=seed)
-            except StatsError:
-                p_raw = 1.0
+            p_raw = sign_flip_test(d, draws=stored.permutations, seed=seed)
             mde_value = (_Z_975 + _Z_80) * statistics.pstdev(d) / (n**0.5)
         from assay.eval.compare import BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
 
