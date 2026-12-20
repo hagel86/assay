@@ -13,6 +13,7 @@ import math
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from assay import __version__
 from assay.catalog.store import FileCatalog

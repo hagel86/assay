@@ -1245,7 +1245,8 @@ def run_baseline_record(
             )
             from assay.eval.baseline import read_record
 
-            baseline = read_record(run_id, store.get_run(run_id).baseline_json)
+            held_run = store.get_run(run_id)
+            baseline = read_record(run_id, held_run.baseline_json if held_run else None)
         except BaselineError as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1

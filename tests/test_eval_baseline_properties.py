@@ -154,15 +154,11 @@ def test_the_baseline_record_reader_raises_nothing_but_a_baseline_error(payload:
     BaselineError naming the run — never a KeyError, a TypeError or a traceback."""
     from assay.eval.baseline import read_record
 
-    if isinstance(payload, bytes):
-        try:
-            payload = payload.decode("utf-8")
-        except UnicodeDecodeError:
-            payload = payload.decode("utf-8", "replace")
+    payload_text = payload.decode("utf-8", "replace") if isinstance(payload, bytes) else payload
     try:
-        held = json.loads(payload)
+        held = json.loads(payload_text)
     except ValueError:
-        held = payload
+        held = payload_text
     try:
         read_record("run-1", held if isinstance(held, str) else json.dumps(held))
     except BaselineError:

@@ -799,8 +799,8 @@ def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
         store = EvalStore(cat)
         config = _cfg(cat_dir)
-        from assay.eval.baseline import EvalArm
         from assay.eval.config import config_hash_without_budget, eval_config_hash
+        from assay.eval.store import EvalArm
         from assay.eval.types import canonical_json
 
         store.create_run(

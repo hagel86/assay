@@ -1992,12 +1992,10 @@ def _trends_of(
     left_out = [moment for one in found.series for moment in one.moments if _unsound(moment)]
     set_aside = () if superseded else tuple(one for one in runs if one.superseded)
     baselines_out = (
-            ()
-            if baselines
-            else tuple(
-                one for one in runs if one.baseline_json is not None and not one.superseded
-            )
-        )
+        ()
+        if baselines
+        else tuple(one for one in runs if one.baseline_json is not None and not one.superseded)
+    )
     groups = "".join(
         _TREND_GROUP.format(
             name=t(track.name),

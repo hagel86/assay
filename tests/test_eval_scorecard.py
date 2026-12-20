@@ -188,9 +188,7 @@ def _seed(tmp_path: Path) -> tuple[Path, str]:
     return cat_dir, baseline_run
 
 
-def _seed_six(
-    tmp_path: Path, *, human_passed: bool, count: int = 6
-) -> tuple[Path, str]:
+def _seed_six(tmp_path: Path, *, human_passed: bool, count: int = 6) -> tuple[Path, str]:
     """A catalog of tasks and the eval config over it, with a human baseline that passed
     ``human_passed`` of all of them; returns the catalog dir and the baseline's id."""
     cat_dir = tmp_path / "cat"
@@ -511,9 +509,7 @@ def test_the_scorecards_call_is_holm_doubled_as_the_comparisons_are(
             assay_version="0.1.0",
         )
         for arm_id in ("arm-a", "arm-b"):
-            store.add_arm(
-                EvalArm("call-run", arm_id, HASH, "fake", "1.0", None, None, "m1", "{}")
-            )
+            store.add_arm(EvalArm("call-run", arm_id, HASH, "fake", "1.0", None, None, "m1", "{}"))
             planned = store.plan_trials("call-run", [(arm_id, name, 0) for name in tasks])
             for trial in planned:
                 store.finish_trial(trial.trial_id, Outcome.PASSED)
