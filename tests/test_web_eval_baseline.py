@@ -9,6 +9,7 @@ import json
 import re
 import tempfile
 from collections.abc import Generator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -371,6 +372,63 @@ def test_the_trends_leave_baselines_out_and_say_so(baseline_site: Site, tmp_path
     assert f"{baseline}: human" not in default
     assert f"{baseline}: human" in asked
     assert "1 baseline of this cohort is left out" in default
+    # The note is said whole, and its link asks for the page's own facet and arm, so the
+    # drawn page reads what this one left out.
+    from urllib.parse import urlencode
+
+    held = urlencode(
+        {
+            "cohort": cohort,
+            "facet": "model",
+            "fixed": "fake",
+            "baselines": "1",
+        }
+    )
+    assert (
+        '<p class="note">1 baseline of this cohort is left out of the timeline.'
+        f' <a href="/eval/trends?{held.replace("&", "&amp;")}">Draw the baselines</a>.</p>'
+    ) in default
+
+
+def test_a_second_baseline_is_counted_as_two_and_said_so(
+    baseline_site: Site, tmp_path: Path
+) -> None:
+    from urllib.parse import urlencode
+
+    from assay.eval.baseline import record_baseline
+    from assay.eval.config import load_eval_config as load
+    from assay.eval.store import EvalStore
+    from assay.eval.tasks import select_tasks
+
+    config_path = tmp_path / "assay-eval.yaml"
+    clock = FakeClock(NOW + timedelta(hours=1))
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as catalog:
+        record_baseline(
+            EvalStore(catalog),
+            catalog,
+            load(config_path),
+            select_tasks(catalog, load(config_path)),
+            (Entry(task_id=TASK_ID, passed=True, active_seconds=None),),
+            label="again",
+        )
+    from assay.eval.tasks import task_set_hash
+    from assay.eval.types import prompt_hash
+
+    cohort = (
+        f"{task_set_hash(_selection(config_path).tasks)}:{prompt_hash(load(config_path).prompt)}"
+    )
+
+    page = baseline_site.get(f"/eval/trends?cohort={cohort}&facet=model&fixed=fake").text
+    assert "2 baselines of this cohort are left out of the timeline." in page
+    held = urlencode(
+        {
+            "cohort": cohort,
+            "facet": "model",
+            "fixed": "fake",
+            "baselines": "1",
+        }
+    ).replace("&", "&amp;")
+    assert f'href="/eval/trends?{held}"' in page
 
 
 def test_the_baseline_page_says_who_recorded_it_and_what_it_holds(
@@ -379,7 +437,9 @@ def test_the_baseline_page_says_who_recorded_it_and_what_it_holds(
     baseline = _baseline_id(tmp_path)
 
     page = baseline_site.get(f"/eval/run/{baseline}").text
-
+    # The note is part of the head, not the whole of it: the page still says where the
+    # arms are compared.
+    assert 'href="/eval/compare"' in page
     assert LABEL in page
     assert BY in page
     assert "under_15_min" in page

@@ -344,6 +344,13 @@ def test_a_label_of_more_than_500_characters_refuses_the_record(tmp_path: Path) 
         _record(tmp_path, label="x" * 501)
 
 
+def test_a_label_of_the_bound_itself_is_recorded_whole(tmp_path: Path) -> None:
+    run_id = _record(tmp_path, label="x" * 500)
+    run = _open(tmp_path / "cat").get_run(run_id)
+    assert run is not None
+    assert json.loads(run.baseline_json or "{}")["label"] == "x" * 500
+
+
 def test_a_label_that_is_blank_is_refused(tmp_path: Path) -> None:
     with pytest.raises(BaselineError, match=r"^say a label that survives a strip$"):
         _record(tmp_path, label="   ")

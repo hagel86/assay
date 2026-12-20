@@ -479,6 +479,115 @@ def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:
     assert all(one["arm_id"] != "human" for one in carried["scorecard"]["suites"][0]["cells"])
 
 
+def test_the_scorecards_json_keys_are_the_ones_it_has_always_carried(
+    tmp_path: Path,
+) -> None:
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        report = build_report(
+            EvalStore(cat), "agent-run", catalog=cat, config=_cfg(tmp_path), baseline=baseline
+        )
+    carried = json.loads(render_json(report))
+    suite = carried["scorecard"]["suites"][0]
+    assert sorted(suite) == ["cells", "n_tasks", "paired", "suite"]
+    cell = suite["cells"][0]
+    assert sorted(cell) == [
+        "arm_id",
+        "ci",
+        "cost",
+        "crash_adjusted",
+        "median_working",
+        "n",
+        "pass_rate",
+        "regressions",
+        "tokens",
+        "tool_calls",
+    ]
+    # The interval is the list the cell carried, not a stand-in for one.
+    assert cell["ci"] is not None
+    paired = suite["paired"][0]
+    assert sorted(paired) == ["arm_id", "call", "ci", "delta", "ratio"]
+    assert paired["ci"] is not None
+
+
+def test_a_median_of_an_even_count_is_the_mean_of_the_middle_two() -> None:
+    from assay.eval.report import _median
+
+    assert _median((1.0, 2.0, 3.0, 4.0)) == 2.5
+    assert _median((4.0, 1.0, 3.0, 2.0)) == 2.5
+    assert _median((2.0, 4.0)) == 3.0
+    assert _median((5.0,)) == 5.0
+
+
+def test_a_time_of_zero_is_not_measured(tmp_path: Path) -> None:
+    from assay.eval.report import time_ratio
+
+    assert time_ratio(30.0, 0.0) == "NA"
+    assert time_ratio(0.0, 30.0) == "NA"
+
+
+def test_a_baseline_named_that_is_not_there_is_refused_saying_so(tmp_path: Path) -> None:
+    from assay.eval.store import EvalStoreError
+
+    cat_dir, _ = _seed(tmp_path)
+    with FileCatalog(cat_dir) as cat:
+        with pytest.raises(EvalStoreError, match="no baseline run"):
+            build_report(
+                EvalStore(cat),
+                "agent-run",
+                catalog=cat,
+                config=_cfg(tmp_path),
+                baseline="no-such-run",
+            )
+
+
+def test_a_broken_trial_is_left_out_of_the_scores_and_does_not_stop_the_rest(
+    tmp_path: Path,
+) -> None:
+    """A task whose trials include one the infra broke is scored on what passed of it —
+    the broken trial is no zero — and a broken task does not stop the tasks behind it."""
+    cat_dir, _ = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        tasks = [one.task_id for one in select_tasks(cat, config).tasks]
+        store.create_run(
+            run_id="excl-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("excl-run", "arm-x", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            "excl-run",
+            [
+                ("arm-x", tasks[0], 0),
+                ("arm-x", tasks[0], 1),
+                ("arm-x", tasks[1], 0),
+                ("arm-x", tasks[2], 0),
+            ],
+        )
+        store.finish_trial(planned[0].trial_id, Outcome.PASSED)
+        store.finish_trial(planned[1].trial_id, Outcome.INFRA_ERROR)
+        store.finish_trial(planned[2].trial_id, Outcome.PASSED)
+        store.finish_trial(planned[3].trial_id, Outcome.GRADER_ERROR)
+        store.set_run_status("excl-run", "finished")
+        report = build_report(store, "excl-run", catalog=cat, config=config, baseline=False)
+    carried = json.loads(render_json(report))
+    cells = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["cells"]}
+    # task-0 scored on its one valid trial of two, task-1 passed, task-2 broke and is
+    # left out: two tasks of scores, each 1.0.
+    assert cells["arm-x"]["pass_rate"] == pytest.approx(1.0)
+    assert cells["arm-x"]["n"] == 2
+
+
 def test_the_default_baseline_is_the_newest_of_the_same_task_set(tmp_path: Path) -> None:
     cat_dir, baseline = _seed(tmp_path)
     with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:

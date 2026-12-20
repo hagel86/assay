@@ -99,6 +99,11 @@ def test_the_ratio_is_na_where_either_side_is_not_measured(
     assert time_ratio(arm, human) == "NA"
 
 
+def test_the_ratio_is_na_where_a_time_is_zero() -> None:
+    assert time_ratio(30.0, 0.0) == "NA"
+    assert time_ratio(0.0, 30.0) == "NA"
+
+
 # --- the reader ----------------------------------------------------------------------------------
 
 READER_DOCS = st.recursive(
