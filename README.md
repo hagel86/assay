@@ -370,11 +370,15 @@ out — a baseline is not a point in time of a harness — and say so.
 `assay eval drift --config FILE [--run RUN_ID ...] [--json] [--fail-on-alert]` reads the
 groups of runs that finished, were not set aside and are no baseline — one arm's
 fingerprint, the task set and the setup — and measures each run against the run made
-before it in its group: the pass rate by the paired statistics a comparison runs, with
-Holm across the report's alerts; the share of broken trials by Fisher's exact test where
-it rose; and the share itself against the config's exclusion bound with or without a
-baseline. One line per alert, then the notes, at exit 0; `--fail-on-alert` exits 1 while
-there is any, so a scheduled job can gate on it. A run's report says its own alerts.
+before it in its group: the pass rate by the paired statistics a comparison runs — exact
+McNemar on the discordant tasks where a task is passed or failed outright, the sign-flip
+permutation where scores are fractions — with Holm across the report's alerts; the share
+of broken trials by Fisher's exact test where it rose; and the share itself against the
+config's exclusion bound with or without a baseline. Every number is the run's own
+against the run before it. One line per alert, then the notes, at exit 0;
+`--fail-on-alert` exits 1 while there is any, so a scheduled job can gate on it. A run
+named that the store does not hold, that was set aside, or that is a baseline, is
+refused at exit 1. A run's report says its own alerts.
 
 A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
 --config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces

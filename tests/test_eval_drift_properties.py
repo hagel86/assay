@@ -130,10 +130,10 @@ def test_two_hundred_seeds_of_one_coin_alert_at_no_more_than_the_level(
                     )
                 store.set_run_status(run_id, "finished")
                 clock.advance(timedelta(seconds=1))
-        from assay.eval.drift import _pairs
+        from assay.eval.drift import _entities, _pairs
 
         held = drift_alerts(store, config, catalog=cat)
-        pairs = len(_pairs(store))
+        pairs = len(_pairs(_entities(store)))
     assert pairs == 200 * 2 - 1
     # The level is 0.05 per family, and this is one family of every pair the sweep made.
     assert len(held.alerts) <= 0.05 * pairs

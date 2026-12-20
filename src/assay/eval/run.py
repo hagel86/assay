@@ -1451,14 +1451,20 @@ def run_eval_drift(
 
     One line per alert, then the notes; exit 0, or exit 1 where ``--fail-on-alert`` asks
     and there is any alert, so a scheduled job can gate on it. ``--json`` carries the
-    same numbers the lines say.
+    same numbers the lines say. A run named that the store does not hold, that was set
+    aside, or that is a baseline, is refused: one line and exit 1.
     """
     out = stream if stream is not None else sys.stdout
-    from assay.eval.drift import drift_alerts
+    from assay.eval.drift import checked_runs, drift_alerts
 
     with catalog_factory(config.catalog_path()) as cat:
         store = EvalStore(cat)
-        held = drift_alerts(store, config, list(run_ids) if run_ids else None, catalog=cat)
+        try:
+            named = checked_runs(store, run_ids) if run_ids else None
+        except EvalStoreError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
+        held = drift_alerts(store, config, named, catalog=cat)
     if as_json:
         print(
             json.dumps(

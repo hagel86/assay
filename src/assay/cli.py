@@ -473,7 +473,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     drift_p = eval_commands.add_parser("drift", help="alert on drift between runs of one arm")
     drift_p.add_argument("--config", required=True, metavar="FILE", help="assay-eval.yaml path")
-    drift_p.add_argument("--run", action="append", metavar="RUN_ID", help="the runs to read")
+    drift_p.add_argument(
+        "--run",
+        action="append",
+        metavar="RUN_ID",
+        help="the runs to read; a run not stored, set aside or a baseline is refused",
+    )
     drift_p.add_argument("--json", dest="as_json", action="store_true")
     drift_p.add_argument(
         "--fail-on-alert", dest="fail_on_alert", action="store_true", help="exit 1 on any alert"
