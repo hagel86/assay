@@ -1302,6 +1302,16 @@ def run_baseline_show(
         except BaselineError as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
+    if run.superseded:
+        from datetime import datetime as _dt
+
+        from assay.eval.store import superseded_line
+
+        at = run.superseded_at
+        if isinstance(at, str):
+            at = _dt.fromisoformat(at)
+        mark = superseded_line(run.superseded_by, at, run.supersede_reason)
+        print(f"SUPERSEDED ({mark})", file=out)
     if as_json:
         print(json.dumps(baseline, indent=2), file=out)
     else:

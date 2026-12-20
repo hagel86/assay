@@ -829,6 +829,22 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
 
 
 
+def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader names utf-8: a results file whose task id holds a non-ASCII letter
+    is read back whole even when the host's preferred encoding is ascii."""
+    import locale
+
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale: "ascii")
+    entries = read_results(
+        _write(tmp_path, [{"task_id": "github:acme/répo:101", "passed": True}])
+    )
+    assert [(one.task_id, one.passed) for one in entries] == [
+        ("github:acme/répo:101", True),
+    ]
+
+
 def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -872,6 +888,28 @@ def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
         err = capsys.readouterr().err
         assert len(err.splitlines()) == 1 and err.startswith("assay: "), err
         assert "blob-run" in err
+
+
+def test_show_of_a_set_aside_baseline_says_the_mark_before_the_record(
+    tmp_path: Path,
+) -> None:
+    cat_dir = _seed(tmp_path)
+    entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        run_id = record_baseline(
+            EvalStore(cat), cat, _cfg(cat_dir), _selection(cat_dir), entries, label=LABEL
+        )
+        store = EvalStore(cat)
+        store.supersede(run_id, reason="recorded twice")
+
+    from assay.eval.run import run_baseline_show
+
+    held = StringIO()
+    code = run_baseline_show(_cfg(cat_dir), run_id, stream=held)
+    said = held.getvalue()
+    assert code == 0
+    assert "SUPERSEDED" in said or "set aside" in said
+    assert "label:" in said
 
 
 def test_show_names_its_refusals_exactly(
