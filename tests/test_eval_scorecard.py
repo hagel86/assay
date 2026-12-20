@@ -483,6 +483,76 @@ def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:
     assert all(one["arm_id"] != "human" for one in carried["scorecard"]["suites"][0]["cells"])
 
 
+def test_a_config_of_one_permutation_flips_the_call(tmp_path: Path) -> None:
+    """A config held to one permutation and more than 16 non-zero differences: the
+    sign-flip test runs its Monte-Carlo form with one draw, and the call flips from
+    tie to a direction — the config is read, not a default."""
+    import statistics
+
+    from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
+    from assay.eval.paired import paired_bootstrap_ci, sign_flip_test
+    from assay.eval.report import _valid_scores
+
+    cat_dir, baseline = _seed_many(tmp_path, count=24, human_passed=False)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        import yaml
+
+        doc = yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+        doc["stats"]["permutations"] = 1
+        (tmp_path / "assay-eval.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+        config = parse_eval_config(
+            yaml.safe_load((tmp_path / "assay-eval.yaml").read_text(encoding="utf-8"))
+        )
+        assert config.stats.permutations == 1
+        store = EvalStore(cat)
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        plan = []
+        for number, name in enumerate(names):
+            passed_of_three = number % 3
+            for epoch in range(3):
+                plan.append(
+                    (
+                        name,
+                        epoch,
+                        Outcome.PASSED if epoch < passed_of_three else Outcome.FAILED_TESTS,
+                    )
+                )
+        _agent_with_epochs(cat_dir, tmp_path, run_id="perm-run", arm_id="arm-a", plan=plan, seed=33)
+        report = build_report(store, "perm-run", catalog=cat, config=config)
+    carried = json.loads(render_json(report))
+    suite = carried["scorecard"]["suites"][0]
+    (row,) = suite["paired"]
+    from assay.catalog.store import FileCatalog as FC
+    from assay.eval.store import EvalStore as ES
+
+    with FC(cat_dir) as cat:
+        store = ES(cat)
+        trials = store.trials("perm-run")
+        human_trials = store.trials(baseline)
+        scores = _valid_scores(trials)
+        human_scores = _valid_scores(human_trials)
+        common = sorted(set(scores) & set(human_scores))
+        d = [human_scores[one] - scores[one] for one in common]
+    assert len(d) > 16  # the Monte-Carlo path
+    p_raw = sign_flip_test(d, draws=1, seed=33)
+    mde_value = (1.959964 + 0.841621) * statistics.pstdev(d) / (len(d) ** 0.5)
+    delta = sum(d) / len(d)
+    verdict, _side = decide_verdict(delta, row["ci"], p_raw, mde_value)
+    want_call = (
+        "worse"
+        if verdict == BETTER and _side == "b"
+        else (
+            "better"
+            if verdict == BETTER
+            else ("insufficient" if verdict == BETTER_BUT_UNDERPOWERED else TIE)
+        )
+    )
+    assert row["call"] == want_call
+
+
 def test_the_scorecards_call_is_holm_doubled_as_the_comparisons_are(
     tmp_path: Path,
 ) -> None:
