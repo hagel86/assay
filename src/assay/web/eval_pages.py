@@ -488,7 +488,7 @@ def answer(
     path, _ = asked
     parts = path.split("/")
     if path in ("/eval", "/eval/"):
-        return runs_page(store, t)
+        return runs_page(store, config, t)
     if path == "/eval/plan":
         return plan_page(catalog, config, t)
     if len(parts) == 4 and parts[:3] == ["", "eval", "run"] and parts[3]:
@@ -508,9 +508,12 @@ def answer(
     return pages.said(t, 404, "Not found", "No such page.")
 
 
-def runs_page(store: EvalStore, t: Pen) -> Response:
+def runs_page(store: EvalStore, config: EvalConfig, t: Pen) -> Response:
     """Every run of the catalog with its arms and how far its trials got, the newest first."""
-    rows = "".join(_run_row(t, store, run) for run in store.list_runs())
+    from assay.web import eval_drift
+
+    drifting = eval_drift.drift_ids(store, config)
+    rows = "".join(_run_row(t, store, run, drifting) for run in store.list_runs())
     shown = (
         _RUNS_TABLE.format(table=pages.table_box("runs", "Runs"), rows=rows) if rows else _NO_RUNS
     )
@@ -652,6 +655,9 @@ def _run_page(
         from assay.web import eval_extra
 
         head += eval_extra.run_note(t, run)
+    from assay.web import eval_drift
+
+    head += eval_drift.alerts_panel(t, store, config, run_id, catalog=catalog)
 
     stored = store.trials(run_id)
     # Each trial's log is read once: for its row, and for the report's sums
@@ -2685,7 +2691,7 @@ def _counted(value: float) -> str:
     return f"{value:,.0f}"
 
 
-def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
+def _run_row(t: Pen, store: EvalStore, run: EvalRun, drifting: set[str]) -> str:
     """One run of the runs table: when it was made, how it stands, each of its arms as a link
     to the comparison page with that arm chosen, how many trials it holds, and how far they
     got. A run that was set aside is greyed, under its badge and its line."""
@@ -2694,6 +2700,12 @@ def _run_row(t: Pen, store: EvalStore, run: EvalRun) -> str:
         for arm in store.arms(run.run_id)
     )
     status = store.run_status(run.run_id)
+    if run.run_id in drifting:
+        # Imported here and not at the module's head: a line there has the mutation gate
+        # mutate the whole of this file, and what it holds beside these functions is as it was.
+        from assay.web import eval_drift
+
+        arms = f"{arms} {eval_drift.BADGE}"
     if run.baseline_json is not None:
         # Imported here and not at the module's head: a line there has the mutation gate
         # mutate the whole of this file, and what it holds beside these functions is as it was.
