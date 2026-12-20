@@ -5,11 +5,8 @@
 # test. An entry names a mutant that is killed now, that was not made in the run, or that
 # changes other lines than it did when the entry was written, fails the run, as does one
 # without a reason.
-#
 # One mutant per line, as the failing run prints it, with the reason at the end:
-#
 #   assay.eval.stats.x_wilson__mutmut_45@9f3c21ab: <why no test can tell it from the original>
-#
 # The name says which mutant, in mutmut's own words. The eight digits after the @ are a
 # fingerprint of the lines it changes: once the function is edited and its mutants are
 # numbered again, the name may be another mutant's, and the entry is then refused.
@@ -26,7 +23,6 @@ assay.parsers.junit_xml.x__scan_documents__mutmut_7@5637264a: Python codec looku
 assay.parsers.junit_xml.x__scan_documents__mutmut_14@30f8fcd5: at_root_end is only tested by truthiness; False and None are indistinguishable
 assay.parsers.junit_xml.x__scan_documents__mutmut_15@e8552ef3: at pos == 0 (start of line 1) continuation matching and line-start search match identically
 assay.parsers.junit_xml.x__scan_documents__mutmut_57@0b976b8b: at_root_end is only tested by truthiness; False and None are indistinguishable
-
 assay.collect.validation.x__validate__mutmut_286@53984e87: the flaky refusal returns before pruned is read whenever flake_policy != "test" and flaky is non-empty, and tuple(flaky) is () when flaky is empty
 assay.eval.tasks.x_load_task__mutmut_6@917c1c24: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
 assay.eval.tasks.x_load_task__mutmut_11@61569ec1: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all bytes inputs and errors
@@ -35,11 +31,9 @@ assay.eval.tasks.x_select_tasks__mutmut_26@44d6113f: when len(eligible) == sampl
 assay.eval.tasks.x_task_set_hash__mutmut_9@9e802650: ensure_ascii defaults to True in json.dumps, so omitting ensure_ascii=True produces identical output for every input
 assay.eval.tasks.x_task_set_hash__mutmut_11@013a5da7: pairs is a list of (str, str) tuples with no dict, so json.dumps never uses the key separator in separators=(",", ":")
 assay.eval.tasks.x_task_set_hash__mutmut_19@b3700b6f: Python codec lookup normalizes "UTF-8" and "utf-8" to the same utf_8 codec for all str inputs and errors
-
 # Grader.grade: the grade_infra fallback is never read in the branch that could not grade a run
 assay.eval.grader.xǁGraderǁgrade__mutmut_163@ee296a0f: _run_once returns (None, log, "grade_infra") whenever it answers code None, so problem is None never inside this branch, and the fallback of `problem or "grade_infra"` is never read
 assay.eval.grader.xǁGraderǁgrade__mutmut_164@f99029a7: the same fallback, never read: _run_once names a problem whenever it answers code None
-
 # Grader.grade: intermediate Grade objects in local run_results never have flags or dropped paths read
 assay.eval.grader.xǁGraderǁgrade__mutmut_145@5c6c5946: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so flags=None on the intermediate INFRA_ERROR Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_146@5d18417c: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so dropped_test_paths=None on the intermediate INFRA_ERROR Grade has no observable effect
@@ -53,9 +47,7 @@ assay.eval.grader.xǁGraderǁgrade__mutmut_187@630d9252: run_results is local an
 assay.eval.grader.xǁGraderǁgrade__mutmut_198@60871c64: run_results is local and chosen.flags is never read; the returned Grade uses local tuple(flags) directly, so omitting flags on the intermediate evaluated Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_199@ee80a101: run_results is local and chosen.dropped_test_paths is never read; the returned Grade uses local dropped_tests directly, so omitting dropped_test_paths on the intermediate evaluated Grade has no observable effect
 assay.eval.grader.xǁGraderǁgrade__mutmut_200@2ea38996: run_results is local and chosen.dropped_protected_paths is never read; the returned Grade uses local dropped_protected directly, so omitting dropped_protected_paths on the intermediate evaluated Grade has no observable effect
-
 assay.eval.grader.x__evaluate_run__mutmut_99@d811681c: norm_statuses[norm_id] = None instead of TestStatus.NONE after a folded-id dispute; the value is only ever read as `is TestStatus.PASSED` (false for both) or as `prev` at the next entry with the same norm id, where the id is already in disputed_norm, so the required-check answer cannot change
-
 assay.eval.grader.x__parse_diff_header__mutmut_107@eeaacca5: p2 is None is unreachable on that line: the branch is reached only after rest.rfind(" \"b/") matched, so the token _unquote_git_path reads at idx + 1 starts with "b/" and _strip_prefix never answers None
 assay.eval.grader.x__parse_diff_header__mutmut_109@4f28fc7d: the same unreachable branch as _107: it answers (None, True) only when p2 is None, and the token read from a ` "b/` match always starts "b/", so p2 is never None for every rest
 assay.eval.grader.x__unquote_git_path__mutmut_20@423038ee: a codec's name in another case: the registry is looked up by a normalized name, so "UTF-8" decodes every byte as "utf-8" does, with the same replacement for an undecodable one
@@ -74,7 +66,6 @@ assay.eval.grader.x__filter_patch__mutmut_7@a6614ee0: a section the splitter ret
 assay.eval.grader.x__filter_patch__mutmut_15@2762b289: a section the splitter returns is never empty (each holds at least its header line), so `section` is always true and the unreachable else branch ("XXXX") cannot be taken, for every patch
 assay.eval.grader.x__apply_patch__mutmut_35@24f68c4a: a codec's name in another case: the registry is looked up by a normalized name, so the patch is encoded to the same bytes as "UTF-8" as with "utf-8"
 assay.eval.grader.x__apply_patch__mutmut_45@0f42ced8: a codec's name in another case: the registry is looked up by a normalized name, so git's stderr decodes with the same replacements as "UTF-8" as with "utf-8"
-
 # eval.cost and eval.report: the gate judges report.py whole once ArmReport gains fields
 assay.eval.cost.x_trial_costs__mutmut_12@d372df9f: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.eval.cost.x_trial_costs__mutmut_16@131b450c: a log that cannot be read is no cost whichever text stands in for it: cost_in_log finds the key in neither "" nor "XXXX"
@@ -83,13 +74,11 @@ assay.eval.report.x__arm_report__mutmut_28@46a66216: the default is read only fo
 assay.eval.report.x__arm_report__mutmut_29@b45dc612: the default is read only for an arm with no trial, and k_epochs is 0 for that arm whatever number the default makes epochs
 assay.eval.report.x_load_blob_config__mutmut_10@aef9275b: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.eval.report.x__tier_lookup__mutmut_5@7622a975: list_records(None) is list_records(RecordFilter()): an empty filter lists every record, as no filter does
-
 assay.collect.pipeline.x__transient__mutmut_9@e20fd86a: none of the phrases in _TRANSIENT_STDERR appears in "xxxx" or "", and stderr is a local variable not returned or exposed
 assay.collect.pipeline.x__take_pull__mutmut_72@fd88b7e5: gate_linker is only bound when tracker is not None and tracker is never reassigned, so the tracker-is-None branch is unreachable
 assay.collect.pipeline.x__take_pull__mutmut_373@2f90fb48: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
 assay.collect.pipeline.x__take_pull__mutmut_374@643e6cfd: scratch is an ephemeral subdirectory inside a private TemporaryDirectory whose .git alone is copied before removal; its basename is unobservable
 assay.collect.pipeline.x__take_pull__mutmut_421@51feac4f: every real GitError has a non-empty message, str(None) is also truthy, and mismatch is only tested for truthiness and never stored or returned
-
 assay.collect.environment.x__install_findings__mutmut_52@53b6891f: "=" is never in bare when bare.lower() is in ("-r", "--requirement")
 assay.collect.environment.x__install_findings__mutmut_63@c0c207ef: "=" is never in bare when bare.lower() is in _VALUE_FLAGS
 assay.collect.environment.x__install_findings__mutmut_65@917ae6fa: incrementing index when index == len(tokens) exits the while loop identically and index is unused afterwards
@@ -132,19 +121,16 @@ assay.collect.pins.x__segments__mutmut_11@684696a4: None and the empty string ar
 assay.config.loader.x_read_config_text__mutmut_7@c4a8be47: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.config.loader.x_config_hash__mutmut_9@91e81ab6: ensure_ascii is True by default in json.dumps, so dropping the argument changes nothing
 assay.config.loader.x_config_hash__mutmut_21@b3700b6f: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
-
 assay.parsers.pytest_json.x__last_report__mutmut_1@ace38e8b: parse asks of the report only whether it is a dict, and "" is as little one as None
 assay.parsers.pytest_json.x_parse__mutmut_16@d2f90833: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
 assay.parsers.pytest_json.x_parse__mutmut_17@8f638240: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
 assay.parsers.pytest_json.x_parse__mutmut_18@65d1b125: unreachable: _last_report returns only a dict whose 'tests' is a list, so this refusal is never raised
-
 # docker: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.docker.x_subprocess_runner__mutmut_30@cce927dc: a codec's name is case-insensitive
 assay.docker.x_subprocess_runner__mutmut_38@87c46f2b: a codec's name is case-insensitive
 assay.docker.x_streaming_runner__mutmut_17@4fcc1e45: a codec's name is case-insensitive
 assay.docker.x_streaming_runner__mutmut_23@43b772c1: a codec's name is case-insensitive
 assay.docker.x_streaming_runner__mutmut_31@273491c2: a codec's name is case-insensitive
-
 # docker: the streaming runner's cleanups and threads, where no caller can tell
 assay.docker.x_streaming_runner_bytes__mutmut_19@b80f7e0a: the drain ends at the end of its stream and nothing follows the loop, so return and break end it alike
 assay.docker.x_streaming_runner_bytes__mutmut_22@ea2f126a: at a spent budget the mutant appends an empty read and flags the truncation, as the original's else branch flags it; an empty read joins to nothing
@@ -158,19 +144,16 @@ assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: the interrupt's kill
 assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: the interrupt's kill: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
 assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: the interrupt's kill: PermissionError is an OSError, so naming it or not suppresses the same errors
 assay.docker.x_streaming_runner_bytes__mutmut_107@06881147: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, and both stay named
-
 # docker: _report_lines
 assay.docker.x__report_lines__mutmut_8@e2988301: str.find reads a start of None as 0
 assay.docker.x__report_lines__mutmut_9@e6b30eff: starting at 1 skips index 0 alone: a brace there is a line start, which is never cut, and the decode of it sets start to 1 either way
 assay.docker.x__report_lines__mutmut_37@ea045da2: after a brace that decodes, the next brace is not at index + 1 (an object is two characters at least), so starting at index + 2 finds what index + 1 finds
-
 # collect.record: _has_unclosed_comment answers whether any comment is left open, and nothing else
 assay.collect.record.x__has_unclosed_comment__mutmut_4@f1387762: the last opener has no closer exactly when some opener that stays has none; the first one only decides how many closed comments are cut first
 assay.collect.record.x__has_unclosed_comment__mutmut_12@caedcbb6: a closer found before the opener is cut away with the same text left after it, where the opener with no closer is found again
 assay.collect.record.x__has_unclosed_comment__mutmut_14@f5c93f05: no start is the start 0: the closer before the opener is cut away and the opener is found again in what remains
 assay.collect.record.x__has_unclosed_comment__mutmut_15@f6472cce: the last closer after the opener stands at or after the first, and every opener the longer cut removes was closed by it
 assay.collect.record.x__has_unclosed_comment__mutmut_24@9ea76764: a cut three characters short keeps the closer in the text, which holds no opener, so the next opener looked for is the same
-
 # collect.record
 assay.collect.record.x_content_hash__mutmut_5@6d79c1ac: a codec's name is case-insensitive
 assay.collect.record.x_content_hash__mutmut_11@836502e5: to_bytes writes big-endian by default
@@ -191,13 +174,11 @@ assay.collect.record.x_assemble__mutmut_384@b88a0d1a: typing.cast returns its se
 assay.collect.record.x_assemble__mutmut_385@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_assemble__mutmut_386@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
-
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
 assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_30@e106bc13: this require fails only when human_origin is None, which is the value its message shows
 assay.catalog.records.xǁDifficultyǁ__post_init____mutmut_59@75db696a: this fail runs in the branch where human_minutes is None, the value its message shows
 assay.catalog.records.xǁGoldBinaryǁ__post_init____mutmut_80@de949754: this fail runs inside the branch where sha256 is None, the value its message shows
 assay.catalog.records.xǁDecisionǁ__post_init____mutmut_58@b7aa608c: this require fails only when duplicate_of is None, which is the value its message shows
-
 # config.schema
 assay.config.schema.x__auth__mutmut_170@5785de7f: data always holds "method" beside the two keys, so the two are a proper subset whenever they are a subset
 assay.config.schema.x__auth__mutmut_197@04dd1c4f: a file reference is refused in the MVP, so refs holds None for token_file whatever was written
@@ -216,13 +197,11 @@ assay.config.schema.x__api_base_host__mutmut_16@8529687f: the text is lower-case
 assay.config.schema.x__readers__mutmut_55@18623df2: an absent read and a None one are refused alike, as neither "*" nor a list
 assay.config.schema.x__readers__mutmut_57@a3415b96: get with no default is None: the same refusal as above by another spelling
 assay.config.schema.x_build_config__mutmut_12@4670b69e: a path of "" and one of None spell the same in _at: the key alone
-
 # collect.validation
 assay.collect.validation.x_run_tests__mutmut_25@261a98b0: typing.cast returns its second argument whatever its first is
 assay.collect.validation.x__build_markers__mutmut_6@67293950: the default is asked only by its truthiness, a case no named suite encloses being no marker, and a marker keeps the value the dict gave
 assay.collect.validation.x__build_markers__mutmut_8@f13ba351: the same without a default: asked only by its truthiness
 assay.collect.validation.x__validate__mutmut_204@79689c0d: at_base is read only for an excused key, and an excuse means the base run's statuses have replaced the empty mapping first
-
 # review.queue
 assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
 assay.review.queue.x_run_approve__mutmut_8@191ac5d2: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -235,11 +214,9 @@ assay.review.queue.x_run_edit_statement__mutmut_12@95630ea4: a codec's name is c
 assay.review.queue.x_run_edit_statement__mutmut_19@4fb60402: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.review.queue.x_run_show_statement__mutmut_23@32e4776e: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.review.queue.x_run_edit_statement__mutmut_3@7d96998a: given is read nowhere but as edit_statement's text, which refuses None as it refuses "" and with the same words
-
 # catalog.cli
 assay.catalog.cli.x__round_trips_utf8__mutmut_3@eccec2ca: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _round_trips_utf8, whose answer alone is read; "" and "XXXX" both encode, and the message names value
-
 # cli
 assay.cli.x__build_parser__mutmut_416@92a5132a: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_420@c8352bbb: argparse derives the same dest from the option string when no dest is given
@@ -259,7 +236,6 @@ assay.cli.x__build_parser__mutmut_669@c748535b: argparse shows an option's dest 
 assay.cli.x__build_parser__mutmut_672@dbbd0ad2: argparse shows an option's dest in capitals as its metavar when no keyword is given, and --text's dest is text
 assay.cli.x__build_parser__mutmut_681@94576581: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_685@73cfb9ee: argparse derives the same dest from the option string when no dest is given
-
 # collect.batch
 assay.collect.batch.x_collect_configs__mutmut_28@c7b9301e: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x_collect_configs__mutmut_32@4ef62bfd: typing.cast returns its second argument whatever its first is
@@ -277,7 +253,6 @@ assay.collect.batch.x__counts__mutmut_30@12ca5765: typing.cast returns its secon
 assay.collect.batch.x__counts__mutmut_36@38552e04: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x__counts__mutmut_42@f185c4d2: typing.cast returns its second argument whatever its first is
 assay.collect.batch.x__counts__mutmut_48@f6399aa2: typing.cast returns its second argument whatever its first is
-
 # collect.statement
 assay.collect.statement.x__closes__mutmut_6@844c86b5: a fence is three or more of one character, so its second is its first
 assay.collect.statement.x__closes__mutmut_8@b692f78c: a fence is three or more of one character, so its second is its first
@@ -290,7 +265,6 @@ assay.collect.statement.x__version__mutmut_8@4ea060bc: a codec's name is case-in
 assay.collect.statement.x_rewrite_statement__mutmut_13@48a712af: a codec's name is case-insensitive
 assay.collect.statement.x_rewrite_statement__mutmut_24@8aa01bbc: a codec's name is case-insensitive
 assay.collect.statement.x_rewrite_statement__mutmut_34@e0199332: communicate closes the standard input at once with None as with b"": --version reads the same end of file
-
 # catalog.store: SQLite reads a keyword or a table's name whatever its case, and every
 # reader of these statements takes a row by position, never by a column's name
 assay.catalog.store.xǁFileCatalogǁ_load__mutmut_7@b3977ff5: SQLite reads a keyword or a table's name whatever its case
@@ -364,15 +338,12 @@ assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_7@6ff18873: SQLite r
 assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_8@8b82a0fd: SQLite reads a keyword or a table's name whatever its case
 assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_10@13997fad: SQLite reads a keyword or a table's name whatever its case
 assay.catalog.store.xǁFileCatalogǁstatement_edits__mutmut_11@f287c8e2: SQLite reads a keyword or a table's name whatever its case
-
 # catalog.store.remove_source: every id in retired or in cancelled is one the same pass marked
 assay.catalog.store.xǁFileCatalogǁremove_source__mutmut_121@d4f8d049: every id in retired or in cancelled is one the same pass marked, so marked alone is true whenever either list holds an id
-
 # docker: typing.cast returns its second argument and never reads the first
 assay.docker.x__printed__mutmut_12@ffebf2df: typing.cast returns its second argument and never reads the first
 # collect.gate.with_caches: typing.cast returns its second argument and never reads the first
 assay.collect.gate.x_with_caches__mutmut_15@0a134c86: typing.cast returns its second argument and never reads the first
-
 # docker, collect.runlog, catalog.decisions: a codec's name is case-insensitive
 assay.catalog.decisions.x__text__mutmut_7@43771d11: a codec's name is case-insensitive
 assay.collect.runlog.x__kept_run__mutmut_11@ebd26ade: a codec's name is case-insensitive
@@ -380,52 +351,39 @@ assay.collect.runlog.x__whole__mutmut_7@bdc728a6: a codec's name is case-insensi
 assay.collect.runlog.x__whole__mutmut_11@2683406f: a codec's name is case-insensitive
 assay.docker.x__printed__mutmut_9@ac924910: a codec's name is case-insensitive
 assay.docker.x__digest__mutmut_4@22116d6b: a codec's name is case-insensitive
-
 # catalog.store.retire: the labels of three rules that cannot fail
 assay.catalog.store.xǁFileCatalogǁretire__mutmut_21@4eeb41bf: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
 assay.catalog.store.xǁFileCatalogǁretire__mutmut_24@77cd5636: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
 assay.catalog.store.xǁFileCatalogǁretire__mutmut_25@86fda584: a reason that is no text, or blank, is refused just above, so this rule never fails and its label is never read
-
 # collect.run: a path label that nothing prints
 assay.collect.run.x_run_collect__mutmut_72@cdee9061: the path is a label this call never reads: only each reference's name is taken, into the journal's list of credential names
-
 # collect.run._run_status
 assay.collect.run.x_run_status__mutmut_11@4f8e146a: the first value is overwritten by the lease holder before anything reads it, and an empty string is no run's id
-
 # collect.validation._kept_run
 assay.collect.validation.x__kept_run__mutmut_17@dfa195f8: the runner is called without on_output when no report file is named, and printed is read only when one is
-
 # collect.validation._validate
 assay.collect.validation.x__validate__mutmut_101@87e66c2f: the flag is read only for state B, and this call's state is C
 assay.collect.validation.x__validate__mutmut_109@1c006065: the flag is read only for state B, and this call's state is C
-
 # collect.run._dry_run
 assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run never prints: each source's line says none needed, yes or no
-
 # collect.run._prepare
 assay.collect.run.x__prepare__mutmut_61@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
-
 # collect.run._prepare: a source with an image keeps no recipe
 assay.collect.run.x__prepare__mutmut_66@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
-
 # collect.run: the host's and the tracker's credentials
 assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
 assay.collect.run.x__host_token__mutmut_13@e75c19a4: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
 assay.collect.run.x__tracker_token__mutmut_6@d1edfea3: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
 assay.collect.run.x__tracker_token__mutmut_8@1c396fbf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
-
 # collect.run._run_sources
 assay.collect.run.x__run_sources__mutmut_1@41f67f1a: the flag is only tested for its truth, and None is as false as False
-
 # collect.clone_cache: the names of the clone caches' directories
 assay.collect.clone_cache.x_clone_cache_root__mutmut_7@c5470854: a codec's name is case-insensitive
 assay.collect.clone_cache.x_clone_cache_root__mutmut_8@db45b187: the catalog's directory is named by a digest of the catalog's location and nothing reads its name, so a digest one digit longer names it as uniquely
 assay.collect.clone_cache.x_clone_cache_dir__mutmut_10@0d6aa2cf: a codec's name is case-insensitive
-
 # catalog.blobs.delete
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_1@bc9c9a98: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
 assay.catalog.blobs.xǁBlobStoreǁdelete__mutmut_4@c96719e3: a missing blob's FileNotFoundError is an OSError, which delete swallows either way
-
 # eval.store: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_7@369d68ff: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_8@0f95cad6: SQLite reads a keyword or a table's name whatever its case
@@ -544,13 +502,11 @@ assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_11@67da5083: SQLite reads a key
 assay.eval.store.xǁEvalStoreǁarm_tools__mutmut_12@39936a43: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_13@21c7c28c: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁnote_tools__mutmut_28@d72f8b65: SQLite reads a keyword or a table's name whatever its case
-
 # eval.gateway: a header's name is case-insensitive as http.server reads it, and a request
 # that sends no Authorization is refused whatever text stands in for it
 assay.eval.gateway.xǁ_Handlerǁ_proxy__mutmut_8@3342e11d: a header's name is case-insensitive, as http.server reads it, so "authorization" is "Authorization"
 assay.eval.gateway.xǁ_Handlerǁ_proxy__mutmut_9@e00584d4: a header's name is case-insensitive, as http.server reads it, so "AUTHORIZATION" is "Authorization"
 assay.eval.gateway.xǁ_Handlerǁ_proxy__mutmut_10@0228d6ea: the default stands only where no Authorization header is, and any text but the placeholder is refused alike
-
 # web.app
 assay.web.app.xǁWebAppǁrespond__mutmut_48@8a51be38: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.app.xǁWebAppǁ_preview__mutmut_38@a61c807a: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -567,7 +523,6 @@ assay.web.app.x_run_web__mutmut_7@9f9f6131: bind_address refuses every host but 
 assay.web.app.xǁWebAppǁ__init____mutmut_4@43f6ccb0: secrets.token_bytes reads None as its default entropy, which is the 32 bytes named here
 assay.web.app.x__declared__mutmut_8@a429d5a8: lstrip reads its argument as a set of characters, and the guard above admits ASCII digits alone, so there is no X to strip
 assay.web.app.x__static__mutmut_24@6f915dc2: importlib.resources reads None as the module that called, and a module's resources are its package's
-
 # web.pages
 assay.web.pages.xǁPenǁ__call____mutmut_4@a542ba2a: html.escape quotes by default, so the keyword names the value the function takes without it
 assay.web.pages.x_page__mutmut_18@4adb8071: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -577,7 +532,6 @@ assay.web.pages.xǁPenǁ__init____mutmut_1@546fbd97: a pen asked for no path mar
 assay.web.pages.xǁPenǁ_mark__mutmut_5@5fd104b4: rstrip reads its argument as a set of characters, and no page the app gives stands at a path ending in an X (such a path under the nav's is refused, and a refusal marks nothing), so the slash alone comes off
 assay.web.pages.xǁPenǁ_mark__mutmut_9@95dc0eb2: rstrip reads its argument as a set of characters, and a link of the nav's ends in a slash or a letter, never in an X, so the slash alone comes off
 assay.web.pages.x_said__mutmut_13@fb1abf46: a refusal's nav marks no link, and the nav reads its mark by truth alone, so False and None say the same
-
 # web.eval_pages
 assay.web.eval_pages.x_answer__mutmut_103@b2343534: the path has eight segments here, so a slice that ends at the ninth names the five a slice that ends at the eighth does
 assay.web.eval_pages.x__facts__mutmut_3@36856edf: facts is "" when the line first runs, so adding to it and setting it are one
@@ -594,18 +548,15 @@ assay.web.eval_pages.x__trial_page__mutmut_204@eac966a5: quote never escapes a l
 assay.web.eval_pages.x__trial_page__mutmut_165@48ab5b3c: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__trend_row__mutmut_44@b2096818: quote never escapes a letter, so a safe set of letters adds nothing to the empty one
 assay.web.eval_pages.x__hash_short__mutmut_2@bbe06ed8: a hash is stored as its algorithm's name, one colon and its hex, so the first colon and the last are the same one
-
 # web.eval_pages._steps_of: the flag that says a point was left out since the last one drawn
 assay.web.eval_pages.x__steps_of__mutmut_2@b8531939: the flag is read by its truth alone, and None is as false as False
 assay.web.eval_pages.x__steps_of__mutmut_3@d459055f: a series' first drawn point has nothing before it to join, so the flag's value before any point was left out is never read
 assay.web.eval_pages.x__steps_of__mutmut_20@2ed5d852: joined is read by its truth alone where a line is drawn, and None is as false as False
 assay.web.eval_pages.x__steps_of__mutmut_27@ff93c8ee: the flag is read by its truth alone, and None is as false as False
-
 assay.testing.fake_gateway_docker.x__said__mutmut_8@13fa18f9: Python's codec lookup ignores case ("utf-8" and "UTF-8" are one codec)
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ__call____mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁstream__mutmut_1@27feccb1: the line only names two arguments the double does not read; what it binds them to nothing reads
 assay.testing.fake_gateway_docker.xǁFakeGatewayDockerǁ_stop__mutmut_7@2955272b: running is read by its truthiness alone, so None and False are one
-
 # eval.adapters.claude_code: three values that nothing reads
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁreport__mutmut_1@9a525c22: ctx is bound to a name nothing reads, as the CLI adapter's report binds it; what it is bound to cannot be told
 assay.eval.adapters.claude_code.x__objects__mutmut_3@779d1eca: whole is read only by whether it is a dict, and "" is as little one as None
@@ -626,7 +577,6 @@ assay.eval.run.x_run_eval__mutmut_637@335b0a00: the two conditions part only in 
 assay.eval.run.x_run_eval__mutmut_638@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
 assay.eval.run.x_run_eval__mutmut_639@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
 assay.eval.run.x_run_eval__mutmut_738@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
-
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
 assay.eval.sandbox.changes.x__ancestors__mutmut_6@1a3660e2: one part earlier the loop joins no parts, to an empty string: no path, and in no set of paths
@@ -635,7 +585,6 @@ assay.eval.sandbox.changes.x_read_listing__mutmut_16@9ee980c0: a link's line spl
 assay.eval.sandbox.changes.x_read_listing__mutmut_85@30a50ebc: a path the listing named no file for is read as what nothing holds, "" or "XXXX": neither begins with "f-", and the listing is refused either way
 assay.eval.sandbox.openshell_inside.x__add_tree__mutmut_6@fdfde638: `recursive=None` is as false as `False` to `tarfile.add`, which adds the one path it is given and nothing under it
 assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_listing__mutmut_24@5eae290c: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
-
 assay.eval.config.x_parse_eval_config__mutmut_4@c2d78046: the root's path is read by no problem: a document that is no mapping is refused in words of its own before any problem is read
 assay.eval.config.x_parse_eval_config__mutmut_9@1d70fe44: the root's path is read by no problem: a document that is no mapping is refused in words of its own before any problem is read
 assay.eval.config.x_parse_eval_config__mutmut_53@ffbf94e3: read only where the value was refused, and a refusal raises before the config is made
@@ -653,20 +602,16 @@ assay.eval.config.x__parse_arms__mutmut_96@5cd921b5: read only where the value w
 assay.eval.config.x__parse_hooks__mutmut_63@96930870: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_servers__mutmut_41@3482b73c: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.xǁ_Vǁerr__mutmut_13@f4dbddcd: the root's path is read by no problem: a document that is no mapping there is refused in words of its own before any problem is read
-
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x__open_again__mutmut_12@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
-
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_80@aeb3dd7a: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
-
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_11@606c2539: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_13@b3d87b46: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeholder of 'XXXX' exempts only the word 'XXXX', which looks as little like a credential as anything
-
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 # eval.baseline: a new file, judged whole
@@ -706,30 +651,25 @@ assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede alway
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.web.eval_pages.x__trends_of__mutmut_83@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
 assay.web.eval_pages.x__trends_of__mutmut_133@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
-assay.web.eval_pages.x__trends_of__mutmut_131@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
 # eval.baseline on the page: what the record always carries, and what no quoting escapes
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
 assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.eval.run.x_run_baseline_show__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.web.eval_pages.x__run_row__mutmut_54@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
-
 # eval.baseline: the reader and the label rules of the review
 assay.eval.baseline.x_read_results__mutmut_4@254f4282: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.eval.baseline.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
-
 # eval.report: the scorecard's wiring the tests cannot reach, and interval ends that no count or seed moves
 assay.eval.report.x__scorecard__mutmut_10@aab00c96: get_run of nothing is nothing, so the branch is read nowhere
 assay.eval.report.x__scorecard__mutmut_25@b8ed2748: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
 assay.eval.report.x__scorecard__mutmut_26@8d28bcd9: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
 assay.eval.report.x__scorecard__mutmut_33@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
 assay.eval.report.x__cell_of__mutmut_2@b83d2697: a trial that is not done holds no outcome in every run the tests hold, so the second clause decides nothing
-
 # the gate at e6a8b5c8 named these; read against the branch's code
 assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.eval_pages.x__trends_of__mutmut_25@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
 assay.web.eval_pages.x__trends_of__mutmut_35@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held
-
 # the helpers' equivalents, entered with the prints they measured at c7d5e735
 assay.eval.run.x_run_tasks__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
 assay.eval.run.x_plan__mutmut_24@e9122595: the condition always slices, and tasks[:None] is the whole tuple as tasks is; with a limit given both slice alike, and nothing reads the tuple's identity
@@ -739,7 +679,6 @@ assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insens
 # the review of the merged tree: equivalents read by nothing the tests can vary
 assay.web.eval_pages.x__trends_of__mutmut_87@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
 assay.web.eval_pages.x__trends_of__mutmut_146@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
-assay.web.eval_pages.x__trends_of__mutmut_144@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
 assay.eval.baseline.x_read_results__mutmut_2@5314e8c7: the encoding named is the one the host reads by default wherever the tests run, and anything else a file is written in is refused
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
 assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
