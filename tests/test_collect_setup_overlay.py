@@ -876,7 +876,7 @@ def test_the_show_names_the_frozen_lock_and_prints_its_text(
     out = capsys.readouterr().out
     assert "frozen_lock sha256:" in out, out
     assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 0
-    assert "pkg==1.0" in capsys.readouterr().out
+    assert capsys.readouterr().out == "pkg==1.0\n"
 
 
 def test_the_show_says_none_where_no_frozen_lock_is_kept(
@@ -888,13 +888,16 @@ def test_the_show_says_none_where_no_frozen_lock_is_kept(
 
     run_overlay_source(tmp_path, catalog, history, runner, fake, setup=SETUP)
 
-    from assay.catalog.cli import run_show
-    from assay.config.loader import load_config
+    from assay.cli import main
 
-    config = load_config(write_show_config(tmp_path))
-
-    assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 0
-    assert "none" in capsys.readouterr().out
+    config = str(write_show_config(tmp_path))
+    assert (
+        main(
+            ["catalog", "show", "github:acme/payments-core:1", "--config", config, "--frozen-lock"]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == "none\n"
 
 
 def test_the_show_takes_no_json_beside_the_frozen_lock_text(
@@ -908,7 +911,10 @@ def test_the_show_takes_no_json_beside_the_frozen_lock_text(
     config = load_config(write_show_config(tmp_path))
 
     assert run_show(config, "github:acme/payments-core:1", as_json=True, frozen_lock=True) == 2
-    assert "takes no --json" in capsys.readouterr().err
+    assert (
+        capsys.readouterr().err
+        == "assay: catalog show: --frozen-lock prints the lock's text and takes no --json\n"
+    )
 
 
 def test_a_frozen_lock_whose_blob_is_gone_is_a_refusal(
@@ -1217,3 +1223,175 @@ def test_the_rejection_carries_the_tail_as_its_message() -> None:
     rejected = OverlayRejected("the tail of the install")
     assert str(rejected) == "the tail of the install"
     assert rejected.detail == "the tail of the install"
+
+
+def test_a_frozen_lock_without_a_trailing_newline_prints_one(
+    tmp_path: Path, catalog: FileCatalog, history: History, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A lock text that ends without a newline prints with exactly one added — one,
+    not none and not two."""
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0")
+    runner = FakeTestRunner(good(1))
+
+    run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    from assay.catalog.cli import run_show
+    from assay.config.loader import load_config
+
+    config = load_config(write_show_config(tmp_path))
+
+    assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 0
+    assert capsys.readouterr().out == "pkg==1.0\n"
+
+
+def test_a_frozen_lock_holding_an_invalid_byte_prints_the_replacement(
+    tmp_path: Path,
+    catalog: FileCatalog,
+    history: History,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blob that is not UTF-8 prints U+FFFD for the bytes that cannot decode, and
+    raises nothing."""
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
+    runner = FakeTestRunner(good(1))
+
+    real_put = catalog.put_blob
+    monkeypatch.setattr(
+        catalog,
+        "put_blob",
+        lambda data: real_put(data.replace(b"pkg==1.0\n", b"\xff")),
+    )
+    run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    from assay.catalog.cli import run_show
+    from assay.config.loader import load_config
+
+    config = load_config(write_show_config(tmp_path))
+
+    assert run_show(config, "github:acme/payments-core:1", frozen_lock=True) == 0
+    assert capsys.readouterr().out == "\ufffd\n"
+
+
+def test_the_show_help_names_the_frozen_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``catalog show --help`` carries the flag and its help line as written. Kills
+    the mutants that drop, wrap or re-case the help."""
+    from assay.cli import main
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["catalog", "show", "--help"])
+
+    assert stopped.value.code == 0
+    out = capsys.readouterr().out
+    assert "--frozen-lock" in out, out
+    assert "print the record's frozen lockfile text instead of the metadata" in " ".join(
+        out.split()
+    ), out
+
+
+def test_a_hit_with_a_freeze_and_no_reference_freezes_then(tmp_path: Path) -> None:
+    """A hit whose entry holds no frozen reference yet runs the freeze in the cached
+    image — the cached digest, the tree, the mirror-filled words, an env with no
+    credential in it — and rewrites the entry with the reference under the key it
+    was found at, every field as it was beside the new one. Kills the reuse-path
+    freeze call's mutants (``x_install_overlay__mutmut_42`` to ``_56``) and the
+    re-put's (``_57`` to ``_67``)."""
+    mirror = "https://mirror.example.invalid/"
+    lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
+    key = image_key(SOURCE_ID, IMAGE, lock, mirror=mirror)
+    images = ImageCache(tmp_path / "images")
+    images.put(key, image=COMMITTED, how="overlaid", command=SETUP, lock_digest=lock)
+    tree = tmp_path / "trees" / "one"
+    tree.mkdir(parents=True)
+    (tree / "requirements.lock").write_bytes(b"requests==2.31.0\n")
+    seen: dict[str, object] = {}
+    blobs: list[bytes] = []
+
+    def _keep(recorded: list[bytes], data: bytes, ref: str) -> str:
+        recorded.append(data)
+        return ref
+
+    fake = overlay_fake(
+        [(0, "pkg==9.9\n", "")],
+        committed=[],
+        presence=[COMMITTED],
+        on_call={
+            "create": lambda call: seen.update(
+                argv=[str(one) for one in call.argv], env=dict(call.env)
+            ),
+        },
+    )
+
+    digest, _lock, frozen = install_overlay(
+        make_effective(
+            SETUP,
+            freeze=("pip", "freeze", "--index-url", "{mirror}"),
+            mirror=mirror,
+        ).source,
+        image_digest=IMAGE,
+        dockerfile_ref=IMAGE,
+        tree=tree,
+        lock_tree=tree,
+        cache=images,
+        process=fake,
+        secrets=("%freeze-secret%",),
+        recipe=None,
+        journal=None,
+        put_blob=lambda data: _keep(blobs, data, "sha256:" + "feed" * 8),
+    )
+
+    assert (digest, frozen) == (COMMITTED, "sha256:" + "feed" * 8)
+    argv = seen["argv"]
+    assert isinstance(argv, list)
+    assert COMMITTED in argv, argv  # the freeze runs in the cached image
+    assert f"{tree}:/work" in argv, argv  # over the hit's own tree
+    assert "https://mirror.example.invalid/" in argv, argv  # the words, mirror filled
+    env = seen["env"]
+    assert isinstance(env, dict)
+    assert "%freeze-secret%" not in env.values(), env  # no credential in the container
+    assert blobs == [b"pkg==9.9\n"], blobs  # put_blob called with the lock text
+    kept = images.get(key)
+    assert kept is not None
+    assert (kept.image, kept.how) == (COMMITTED, "overlaid")
+    assert kept.command == SETUP and kept.lock_digest == lock
+    assert kept.frozen_lock_ref == "sha256:" + "feed" * 8
+
+
+def test_a_miss_with_a_freeze_stores_the_lock_digest_it_made(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """A miss installs, and the entry it stores carries the lock digest the overlay
+    was made for beside the frozen lock's reference. Kills
+    ``assay.collect.environment.x_install_overlay__mutmut_157``."""
+    history.land(1, {"requirements.lock": "requests==2.31.0\n"})
+    fake = freeze_fake(COMMITTED, frozen="pkg==4.4\n")
+    runner = FakeTestRunner(good(1))
+    journal = RunJournal(tmp_path / "journal", "run-1")
+
+    _result, images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        fake,
+        setup=SETUP,
+        freeze=("pip", "freeze"),
+        journal=journal,
+    )
+    journal.close()
+
+    lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
+    entry = images.get(image_key(SOURCE_ID, IMAGE, lock))
+    assert entry is not None
+    assert entry.lock_digest == lock, entry
+    assert entry.frozen_lock_ref is not None
+    record = record_of(catalog, 1)
+    assert record.environment.frozen_lock_ref == entry.frozen_lock_ref

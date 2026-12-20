@@ -873,7 +873,7 @@ def _rebuilt_recipe_image(
     *,
     process: ProcessRunner,
     secrets: Sequence[str] = (),
-    mirror: str = "",
+    mirror: str,
 ) -> tuple[str, str]:
     """The recipe's image built again — the cache bypassed for the build, the new digest
     stored under the recipe's key — as ``(digest, key)``. The staging is the recipe's

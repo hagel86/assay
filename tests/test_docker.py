@@ -1161,3 +1161,16 @@ def test_a_commit_that_answers_no_digest_names_the_call_and_the_pin() -> None:
         " 'name@sha256:<64 hex digits>' or 'sha256:<64 hex digits>' — got 'not a digest'"
     )
     assert [call.argv[1] for call in fake.calls] == ["create", "start", "commit", "rm"]
+
+
+def test_a_freeze_tree_holding_a_colon_is_refused_naming_the_tree() -> None:
+    """A ``:`` in the tree breaks the mount spec, and the refusal names the tree that
+    holds it. Kills ``assay.docker.x_freeze_output__mutmut_5``, ``_7``, ``_8`` and
+    ``_9``."""
+    fake = FakeProcess([])
+
+    with pytest.raises(ValueError) as raised:
+        freeze(fake, tree=Path("/trees/one:two"))
+
+    assert fake.calls == []
+    assert str(raised.value) == "tree '/trees/one:two' must be an absolute path without ':'"

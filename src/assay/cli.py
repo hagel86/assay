@@ -312,7 +312,6 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     )
     catalog_show.add_argument(
         "--frozen-lock",
-        dest="frozen_lock",
         action="store_true",
         help="print the record's frozen lockfile text instead of the metadata",
     )
