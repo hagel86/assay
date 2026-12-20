@@ -740,3 +740,17 @@ assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case
 assay.eval.run.x_run_baseline_record__mutmut_34@d2bf190e: the record command reads back only the blob it just wrote through record_baseline — the blob is valid at that point, so the run id in the reader's refusal text is read nowhere
 assay.eval.run.x_run_baseline_show__mutmut_33@f480cd38: a superseded run always carries both the instant and the reason, so the or holds whenever and does
+
+# the gate at a0e0b5db: the note's defaults the reader's own refusals make unreachable, and the paired wiring of a catalog left out
+assay.web.eval_extra.x_baseline_note__mutmut_2@480658bb: read_record reads its run_id only in the text of the BaselineError it raises, and baseline_note catches that error and returns its own card naming the run from run.run_id, so the error text is never shown
+assay.web.eval_extra.x_baseline_note__mutmut_31@7d025457: the reader returns a record only where its label is a str, so a record with no label is refused and the default is never read
+assay.web.eval_extra.x_baseline_note__mutmut_33@e9870210: the reader returns a record only where its label is a str, so a record with no label is refused and the default is never read
+assay.web.eval_extra.x_baseline_note__mutmut_36@90604f0b: the reader returns a record only where its label is a str, so a record with no label is refused and the default is never read
+assay.web.eval_extra.x_baseline_note__mutmut_55@c63b0ce8: the same for tasks, which the reader requires to be an int
+assay.web.eval_extra.x_baseline_note__mutmut_57@f52561a1: the same for tasks, which the reader requires to be an int
+assay.web.eval_extra.x_baseline_note__mutmut_60@911b1e53: the same for tasks, which the reader requires to be an int
+assay.web.eval_extra.x_baseline_note__mutmut_64@5aae8851: the same for passed
+assay.web.eval_extra.x_baseline_note__mutmut_66@9ed9942d: the same for passed
+assay.web.eval_extra.x_baseline_note__mutmut_69@234b082b: the same for passed
+assay.eval.report.x__paired_of__mutmut_43@33ce506e: the guard read as always true still calls load_blob_config, which returns the same empty dict for a catalog of None that the guard's else branch would have
+assay.eval.report.x__scorecard__mutmut_130@0c99b335: holm of an empty family returns an empty tuple where the else branch gave an empty list, and the adjusted list is never indexed when there are no paired rows
