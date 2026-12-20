@@ -97,3 +97,63 @@ def test_the_panel_escapes_a_hostile_baseline_and_encodes_its_link(
     page = site.get("/eval/run/after").text
     assert '<a href="/eval/run/%3Cx%3E%22y">&lt;x&gt;&quot;y</a>' in page
     assert '<x>"y' not in page
+
+
+def test_the_trends_point_of_an_alerting_run_carries_the_mark(site: Site, tmp_path: Path) -> None:
+    """On the trends page, the point of a run with an alert carries the mark the row
+    holds beside the unreliable and cut-off words; the run before it, with no alert,
+    carries none."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    trend = "sha256:" + "c" * 64  # a cohort of the pair's own
+    names = [f"github:acme/tide:{number}" for number in range(10)]
+    clock = FakeClock(NOW)
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "tide-1", (ARM_A,), status="finished", task_set=trend, prompt=trend
+        )
+        for name in names:
+            (planned,) = store.plan_trials("tide-1", [(ARM_A, name, 0)])
+            store.finish_trial(planned.trial_id, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store, cat, config, "tide-2", (ARM_A,), status="finished", task_set=trend, prompt=trend
+        )
+        for name in names:
+            (planned,) = store.plan_trials("tide-2", [(ARM_A, name, 0)])
+            store.finish_trial(planned.trial_id, Outcome.FAILED_TESTS)
+    page = site.get(f"/eval/trends?cohort={trend}:{trend}&facet=model&fixed=fake").text
+    from test_web_eval_trends import _points
+
+    rows = {row[4]: row[-1] for row in _points(page)}
+    assert rows["tide-2: arm-a"] == "drift alert"
+    assert "drift alert" not in rows["tide-1: arm-a"]
+
+
+def test_the_badge_and_the_panel_read_the_stored_stats(site: Site, tmp_path: Path) -> None:
+    """A run whose own config drew the exact test once: the badge the list of runs
+    carries and the panel its page holds read the run the same way, and agree."""
+    from dataclasses import replace as dc_replace
+
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    once = dc_replace(config, stats=dc_replace(config.stats, permutations=1))
+    names = [f"github:acme/draw:{number}" for number in range(17)]
+    clock = FakeClock(NOW)
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(store, cat, once, "draw-1", (ARM_A,), status="finished")
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("draw-1", [(ARM_A, name, epoch)])
+                store.finish_trial(planned.trial_id, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(store, cat, once, "draw-2", (ARM_A,), status="finished")
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("draw-2", [(ARM_A, name, epoch)])
+                store.finish_trial(
+                    planned.trial_id, Outcome.PASSED if epoch == 0 else Outcome.FAILED_TESTS
+                )
+    page = site.get("/eval/").text
+    run_page = site.get("/eval/run/draw-2").text
+    assert ("badge-drift" in page) == ('<h2 id="alerts">Alerts</h2>' in run_page)
