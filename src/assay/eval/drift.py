@@ -346,7 +346,6 @@ def _read(
                     before.run.run_id,
                     p_raw_fisher,
                     {
-                        "direction": "rise",
                         "share": run_share,
                         "baseline_share": base_share,
                     },
