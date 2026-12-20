@@ -327,7 +327,7 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
     said = render_text(report)
     # The arm's row reads the mean, not a rounded count of tasks: 7.4 of 8 tasks is
     # 0.925, and "7 of 8" beside 92.5% would lie by half a task.
-    assert "mean 0.925 of 1 over 8 tasks" in said
+    assert "mean 0.925 of 1 over 8 tasks = 92.5%" in said
     carried = json.loads(render_json(report))
     paired = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["paired"]}
     # The arm's own cell is read as the scores were taken: seven tasks of 1 and one of
@@ -481,6 +481,38 @@ def test_no_baseline_asked_for_prints_no_human_column(tmp_path: Path) -> None:
     carried = json.loads(render_json(report))
     assert carried["scorecard"]["baseline"] is None
     assert all(one["arm_id"] != "human" for one in carried["scorecard"]["suites"][0]["cells"])
+
+
+def test_no_paired_rows_is_no_family_and_no_error(tmp_path: Path) -> None:
+    """A run with no baseline has no paired rows: the Holm family is empty, nothing
+    raises, and the paired list is empty."""
+    cat_dir, _ = _seed_many(tmp_path, count=4, human_passed=True)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        store.create_run(
+            run_id="solo-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("solo-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials("solo-run", [("arm-a", name, 0) for name in names])
+        for trial in planned:
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("solo-run", "finished")
+        report = build_report(store, "solo-run", catalog=cat, config=config, baseline=False)
+    carried = json.loads(render_json(report))
+    assert carried["scorecard"]["suites"][0]["paired"] == []
 
 
 def test_a_config_of_one_permutation_flips_the_call(tmp_path: Path) -> None:
