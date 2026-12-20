@@ -896,6 +896,7 @@ def test_the_gap_the_spread_could_not_quite_detect_stays_a_note(
         report = _drift(cat_dir, tmp_path)
     assert report.alerts == ()
     (note,) = [one for one in report.notes if one.run_id == "edge-2"]
+    assert note.arm_id == "arm-a"
     assert note.baseline_id == "edge-1"
 
 
@@ -922,3 +923,53 @@ def test_a_rise_over_a_baseline_that_broke_one_trial_is_measured_by_its_own_coun
     assert said == [
         "run-2:arm-a drifted against run-1, and the family-adjusted p of 0.1409 is over the level"
     ]
+
+
+def test_a_fractional_pair_that_drifts_is_an_alert(tmp_path: Path) -> None:
+    """Five tasks a fifth lower and five two tenths lower, each task held over ten
+    epochs: the exact test reads far under the level and the spread could detect the
+    gap many times over — an alert, at fractional scores."""
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    ten = TASKS[:10]
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        for run_id, drop in (("half-1", None), ("half-2", (0.4, 0.2))):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=cat.put_blob(b"{}"),
+                task_set_hash=HASH,
+                prompt_hash=prompt_hash(config.prompt),
+                seed=11,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version="0.1.0",
+            )
+            store.add_arm(
+                EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}")
+            )
+            planned = store.plan_trials(
+                run_id, [("arm-a", name, epoch) for name in ten for epoch in range(10)]
+            )
+            for trial in planned:
+                lost = (
+                    0
+                    if drop is None
+                    else (
+                        round(drop[0] * 10) if ten.index(trial.task_id) < 5 else round(drop[1] * 10)
+                    )
+                )
+                outcome = Outcome.PASSED if trial.epoch >= lost else Outcome.FAILED_TESTS
+                store.finish_trial(trial.trial_id, outcome)
+            store.set_run_status(run_id, "finished")
+            clock.advance(timedelta(minutes=1))
+        report = _drift(cat_dir, tmp_path)
+    (alert,) = [one for one in report.alerts if one.kind == "pass_rate_drift"]
+    assert alert.run_id == "half-2"
+    assert alert.baseline_id == "half-1"
+    assert alert.delta == pytest.approx(-0.3)
+    assert alert.p == pytest.approx(2 / 1024)
