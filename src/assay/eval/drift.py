@@ -205,6 +205,11 @@ def _read(
     catalog: FileCatalog | None,
 ) -> tuple[DriftReport, dict[tuple[str, str], tuple[_Entity, _Entity]]]:
     """One reading of the store: the alerts and notes, and the pairs they came from."""
+    # One reading is one look at a time, not a snapshot: the store offers no
+    # whole-store snapshot to take, so the runs, their arms and trials and the configs
+    # they stored are read as separate queries. One writer at a time is the assumption
+    # the eval commands keep among themselves; a reading may stand an instant behind a
+    # write, and says what the store said at each of its looks.
     from assay.eval.report import load_blob_config, stats_settings, stats_settings_said
 
     entities = _entities(store)

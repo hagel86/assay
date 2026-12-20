@@ -372,14 +372,17 @@ groups of runs that finished, were not set aside and are no baseline — one arm
 fingerprint, the task set and the setup — and measures each run against the run made
 before it in its group: the pass rate by the paired statistics a comparison runs — exact
 McNemar on the discordant tasks where a task is passed or failed outright, the sign-flip
-permutation where scores are fractions — with Holm across the report's alerts; the share
+permutation where scores are fractions — with Holm across the report's candidates, those
+held back becoming notes that carry their adjusted p; the share
 of broken trials by Fisher's exact test where it rose; and the share itself against the
-config's exclusion bound with or without a baseline. Every number is the run's own
-against the run before it. One line per alert, then the notes, at exit 0;
+config's exclusion bound with or without a baseline. Every compared number is the run's
+own against the run before it. One line per alert, then the notes, at exit 0;
 `--fail-on-alert` exits 1 while there is any, so a scheduled job can gate on it. A run
 named that the store does not hold, that was set aside, or that is a baseline, is
-refused at exit 1. A run's report says its own alerts; the list of runs badges a run
-that holds one, its page an Alerts panel, and the trends page marks its point.
+refused at exit 1. The command adjusts over every candidate of the store it reads at
+once, and the pages over the candidates of a run's own group: a run's report says its
+own alerts, the list of runs badges a run that holds one, its page an Alerts panel,
+and the trends page marks its point.
 
 A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
 --config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces
