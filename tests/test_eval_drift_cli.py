@@ -495,3 +495,77 @@ def test_a_hostile_stored_draw_count_is_not_read_as_a_number(
     assert code == 0
     carried = json_module.loads(capsys.readouterr().out)
     assert [one["run_id"] for one in carried["alerts"]] == ["run-2"]
+
+
+def test_a_stored_block_says_only_the_settings_no_config_may_hold(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stored block whose every setting is one a config may hold says nothing; one
+    whose draw count alone is outside the bounds names it and it alone; one that holds
+    two refused settings names both, in the order the reading reads them. Kills the
+    fourteen mutants of the said line that assay.eval.report carries
+    (x_stats_settings_said__mutmut_36 to _48 and _71): a key read under another name,
+    a name said under another spelling, and a separator the join never used."""
+    import json as json_module
+
+    from test_catalog_store import FakeClock as D_Clock
+    from test_eval_drift import NOW as D_NOW
+
+    cases = [
+        (
+            json_module.dumps(
+                {"stats": {"max_excluded_share": 0.5, "bootstrap": 40, "permutations": 10**400}}
+            ).encode(),
+            [
+                {
+                    "run_id": "run-2",
+                    "arm_id": "arm-a",
+                    "baseline_id": "run-1",
+                    "said": (
+                        "run-2:arm-a: the config it stored holds permutations outside"
+                        " what a config may hold, so it is read by the config at hand"
+                    ),
+                }
+            ],
+        ),
+        (
+            json_module.dumps(
+                {"stats": {"max_excluded_share": 0.5, "bootstrap": 40, "permutations": 400}}
+            ).encode(),
+            [],
+        ),
+        (
+            json_module.dumps(
+                {"stats": {"max_excluded_share": 2.0, "permutations": 10**400}}
+            ).encode(),
+            [
+                {
+                    "run_id": "run-2",
+                    "arm_id": "arm-a",
+                    "baseline_id": "run-1",
+                    "said": (
+                        "run-2:arm-a: the config it stored holds max_excluded_share,"
+                        " permutations outside what a config may hold, so it is read by"
+                        " the config at hand"
+                    ),
+                }
+            ],
+        ),
+    ]
+    for number, (blob, wanted) in enumerate(cases):
+        root = tmp_path / f"case-{number}"
+        root.mkdir()
+        cat_dir = _seed_catalog(root)
+        clock = D_Clock(D_NOW)
+        with FileCatalog(cat_dir, clock=clock) as cat:
+            store = EvalStore(cat)
+            config_path = _write_config(root, cat_dir)
+            config = load_eval_config(config_path)
+            _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+            clock.advance(timedelta(minutes=1))
+            _arm_run(
+                store, cat, config, "run-2", "arm-a", ["infra"] * 5 + ["passed"] * 5, blob=blob
+            )
+        assert cli.main(["eval", "drift", "--config", str(config_path), "--json"]) == 0
+        carried = json_module.loads(capsys.readouterr().out)
+        assert carried["notes"] == wanted
