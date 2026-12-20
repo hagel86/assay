@@ -172,7 +172,7 @@ def checked_runs(store: EvalStore, run_ids: Sequence[str]) -> list[str]:
     """The runs named, each one the store holds that was not set aside and is no
     baseline: anything else is refused, one line naming every run it does not hold
     and how many runs are stored."""
-    known = {run.run_id for run in store.list_runs()}
+    known = {run.run_id: run for run in store.list_runs()}
     unknown = [one for one in dict.fromkeys(run_ids) if one not in known]
     if unknown:
         raise EvalStoreError(
@@ -180,9 +180,8 @@ def checked_runs(store: EvalStore, run_ids: Sequence[str]) -> list[str]:
         )
     said: list[str] = []
     for run_id in run_ids:
-        run = store.get_run(run_id)
-        if run is None:
-            raise EvalStoreError(f"unknown run: {run_id!r}. {_runs_stored(store)}")
+        # a run, for the guard above has refused every id the store does not hold
+        run = known[run_id]
         if run.superseded:
             replaces = (
                 f"superseded by run {run.superseded_by!r}" if run.superseded_by else "superseded"
