@@ -696,6 +696,9 @@ assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from i
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
+assay.eval.drift.x__read__mutmut_250@044e951a: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.drift.x__read__mutmut_253@d3a1ebb9: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
+assay.eval.drift.x__read__mutmut_254@65b39876: holm returns one adjusted p-value per candidate given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.run.x_run_status__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.eval.run.x_run_supersede__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
