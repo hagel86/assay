@@ -1677,3 +1677,71 @@ def test_the_trends_table_says_a_version_nobody_recorded_is_unknown(
         "unknown",
         "1.0",
     ]
+
+
+def test_the_baselines_note_names_the_held_facet_in_its_link(site: Site, tmp_path: Path) -> None:
+    """A cohort that holds a baseline run, fetched without ``baselines=1``: the note's
+    link to draw them keeps the facet the page holds — it does not say ``fixed=None``.
+    Kills assay.web.eval_pages.x__trends_of__mutmut_144@1d322be5, whose mutant makes
+    ``held`` None in that one link's query, so the drawn page loses the facet it held."""
+    import json as json_module
+
+    from assay.eval.store import EvalArm
+
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    cohort = "sha256:" + "7" * 64
+    names = [f"github:acme/drawn:{number}" for number in range(4)]
+    clock = FakeClock(NOW)
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store,
+            cat,
+            config,
+            "with-1",
+            (ARM_A,),
+            status="finished",
+            task_set=cohort,
+            prompt=cohort,
+        )
+        for name in names:
+            make_trial(store, "with-1", ARM_A, name, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store,
+            cat,
+            config,
+            "with-2",
+            (ARM_A,),
+            status="finished",
+            task_set=cohort,
+            prompt=cohort,
+        )
+        for name in names:
+            make_trial(store, "with-2", ARM_A, name, Outcome.FAILED_TESTS)
+        store.create_run(
+            run_id="with-base",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=cohort,
+            prompt_hash=cohort,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json_module.dumps(
+                {
+                    "label": "a person",
+                    "by": "hana",
+                    "at": "2026-12-19T09:00:00+00:00",
+                    "tasks": 4,
+                    "passed": 4,
+                }
+            ),
+        )
+        store.add_arm(EvalArm("with-base", "human", HASH, "human", "", None, None, "human", "{}"))
+    page = site.get(f"/eval/trends?cohort={cohort}:{cohort}&facet=model&fixed=fake").text
+    assert "fixed=None" not in page
+    assert "fixed=fake" in page
+    assert "Draw the baselines</a>" in page
