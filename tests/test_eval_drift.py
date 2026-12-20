@@ -973,3 +973,131 @@ def test_a_fractional_pair_that_drifts_is_an_alert(tmp_path: Path) -> None:
     assert alert.baseline_id == "half-1"
     assert alert.delta == pytest.approx(-0.3)
     assert alert.p == pytest.approx(2 / 1024)
+
+
+def test_a_pair_that_cannot_be_compared_leaves_the_pairs_after_it_alone(
+    tmp_path: Path,
+) -> None:
+    """The first pair of a chain holds no finished task in common and is said so; the
+    pair after it is still measured, against the run before it."""
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        store.create_run(
+            run_id="empty",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=prompt_hash(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("empty", "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
+        store.set_run_status("empty", "finished")
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-3", "arm-a", ["passed"] * 2 + ["failed"] * 8)
+        report = _drift(cat_dir, tmp_path)
+    said = {one.run_id: one for one in report.alerts}
+    assert said["run-3"].baseline_id == "run-2"
+    notes = [one.said for one in report.notes if one.run_id == "run-2"]
+    assert len(notes) == 1
+    assert "holds no finished task in common" in notes[0]
+
+
+def test_the_alerts_numbers_are_taken_at_the_draws_and_the_seed_the_run_stored(
+    tmp_path: Path,
+) -> None:
+    """Twenty tasks at two epochs, eighteen of them discordant, so the exact test is
+    sampled and not closed: the interval comes at the fifty resamples the run stored
+    and the p at its hundred draws and its own seed.
+
+    Kills the mutants that read the interval at another seed, and the p at another
+    seed or at none."""
+    from assay.eval.drift import drift_alerts
+    from assay.eval.paired import paired_bootstrap_ci, sign_flip_test
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    twenty = [
+        *TASKS,
+        *(f"github:acme/repo:{600 + number}" for number in range(10)),
+    ]
+    word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        blob = cat.put_blob(b'{"stats": {"bootstrap": 50, "permutations": 1000}}')
+        for run_id, plan in (
+            (
+                "drawn-1",
+                [(name, "failed") for name in twenty[:10] for _ in range(4)]
+                + [
+                    (name, "passed" if epoch < 2 else "failed")
+                    for name in twenty[10:18]
+                    for epoch in range(4)
+                ]
+                + [(twenty[18], "passed")] * 4
+                + [(twenty[19], "failed")] * 4,
+            ),
+            (
+                "drawn-2",
+                [(name, "passed") for name in twenty[:10] for _ in range(4)]
+                + [
+                    (name, "failed" if epoch < 3 else "passed")
+                    for name in twenty[10:18]
+                    for epoch in range(4)
+                ]
+                + [(twenty[18], "passed")] * 4
+                + [(twenty[19], "failed")] * 4,
+            ),
+        ):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=blob,
+                task_set_hash=HASH,
+                prompt_hash=prompt_hash(config.prompt),
+                seed=7,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version="0.1.0",
+            )
+            store.add_arm(
+                EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}")
+            )
+            held: dict[str, list[str]] = {}
+            for name, kind in plan:
+                held.setdefault(name, []).append(kind)
+            planned = store.plan_trials(
+                run_id,
+                [("arm-a", name, e) for name, kinds in held.items() for e in range(len(kinds))],
+            )
+            for trial in planned:
+                store.finish_trial(trial.trial_id, word[held[trial.task_id][trial.epoch]])
+            store.set_run_status(run_id, "finished")
+            clock.advance(timedelta(minutes=1))
+        report = drift_alerts(EvalStore(FileCatalog(cat_dir)), config, catalog=cat)
+    (alert,) = [one for one in report.alerts if one.kind == "pass_rate_drift"]
+    a_scores = (
+        {name: 0.0 for name in twenty[:10]}
+        | {name: 0.75 for name in twenty[10:18]}
+        | {twenty[18]: 1.0, twenty[19]: 0.0}
+    )
+    b_scores = (
+        {name: 1.0 for name in twenty[:10]}
+        | {name: 0.5 for name in twenty[10:18]}
+        | {twenty[18]: 1.0, twenty[19]: 0.0}
+    )
+    d = [b_scores[task] - a_scores[task] for task in sorted(a_scores)]
+    assert len([one for one in d if one != 0.0]) == 18
+    assert alert.ci == paired_bootstrap_ci(d, resamples=50, seed=7)
+    assert alert.p == sign_flip_test(d, draws=1000, seed=7)
