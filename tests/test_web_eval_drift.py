@@ -329,3 +329,77 @@ def test_the_badge_reads_the_config_at_hand_for_a_run_that_stored_none(
     with served(review_app(root, config)) as running:
         page = running.get("/eval/").text
     assert "badge-drift" not in page
+
+
+def test_the_list_survives_a_run_whose_stored_share_is_hostile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose stored config holds a four-hundred-digit exclusion share — a number
+    no float can hold: the list of runs still answers and badges the pair by the
+    config at hand, where the stored share's float conversion raised."""
+    import json as json_module
+
+    import yaml
+    from test_web_app import TOKEN, TOKEN_ENV, build, served
+    from test_web_eval_pages import review_app
+
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    root = tmp_path / "hostile"
+    root.mkdir()
+    build(root / CATALOG)
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "catalog": f"file://{root / CATALOG}",
+        "workdir": str(root / "work"),
+        "epochs": 1,
+        "stats": {"bootstrap": 50},
+        "budget": {"max_trials": 200, "max_wall_hours": 1},
+        "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+        "arms": [{"id": ARM_A, "harness": "fake", "model": "m1"}],
+    }
+    (root / "assay-eval.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    config = load_eval_config(root / "assay-eval.yaml")
+    names = [f"github:acme/hand:{number}" for number in range(17)]
+    cohort = "sha256:" + "8" * 64
+    clock = FakeClock(NOW)
+    with FileCatalog(root / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store,
+            cat,
+            config,
+            "hand-1",
+            (ARM_A,),
+            status="finished",
+            task_set=cohort,
+            prompt=cohort,
+        )
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("hand-1", [(ARM_A, name, epoch)])
+                store.finish_trial(planned.trial_id, Outcome.PASSED)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store,
+            cat,
+            config,
+            "hand-2",
+            (ARM_A,),
+            status="finished",
+            task_set=cohort,
+            prompt=cohort,
+        )
+        for name in names:
+            for epoch in range(2):
+                (planned,) = store.plan_trials("hand-2", [(ARM_A, name, epoch)])
+                store.finish_trial(
+                    planned.trial_id, Outcome.PASSED if epoch == 0 else Outcome.FAILED_TESTS
+                )
+        blob = json_module.dumps({"stats": {"max_excluded_share": int("9" * 400)}}).encode("utf-8")
+        ref = cat.put_blob(blob)
+        with cat.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET config_blob = ? WHERE run_id = 'hand-2'", (ref,))
+    with served(review_app(root, config)) as running:
+        reply = running.get("/eval/")
+    assert reply.status == 200
+    assert "badge-drift" in reply.text

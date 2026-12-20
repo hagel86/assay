@@ -10,12 +10,13 @@ from pathlib import Path
 import pytest
 import yaml
 from test_catalog_store import FakeClock
-from test_eval_drift import NOW, _arm_run, _seed_catalog
+from test_eval_drift import FINGERPRINT, HASH, NOW, TASKS, _arm_run, _seed_catalog
 
 from assay import cli
 from assay.catalog.store import FileCatalog
 from assay.eval.config import load_eval_config
-from assay.eval.store import EvalStore
+from assay.eval.store import EvalArm, EvalStore
+from assay.types import Outcome
 
 
 @pytest.fixture
@@ -220,7 +221,7 @@ def test_the_report_reads_the_draw_the_run_stored(
     own draw, and the report says nothing of alerts."""
     import yaml
     from test_catalog_store import FakeClock
-    from test_eval_drift import FINGERPRINT, HASH, NOW, TASKS, _seed_catalog
+    from test_eval_drift import FINGERPRINT, HASH, NOW, _seed_catalog
 
     from assay.eval.store import EvalArm
     from assay.types import Outcome
@@ -349,3 +350,113 @@ def test_the_report_of_a_run_with_no_baseline_says_nothing_of_alerts(tmp_path: P
     said = held.getvalue()
     assert code == 0
     assert "Alerts" not in said
+
+
+def test_a_hostile_stored_share_is_not_read_as_a_number(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose stored config holds a four-hundred-digit exclusion share: the
+    reading falls back to the config at hand and the command says the alert whole —
+    it does not raise."""
+    import json as json_module
+
+    from test_catalog_store import FakeClock as D_Clock
+    from test_eval_drift import NOW as D_NOW
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = D_Clock(D_NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = _write_config(tmp_path, cat_dir)
+        config = load_eval_config(config_path)
+        blob = json_module.dumps({"stats": {"max_excluded_share": int("9" * 400)}}).encode()
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["infra"] * 5 + ["passed"] * 5, blob=blob)
+    code = cli.main(["eval", "drift", "--config", str(config_path), "--json"])
+    assert code == 0
+    carried = json_module.loads(capsys.readouterr().out)
+    assert [one["kind"] for one in carried["alerts"]] == ["infra_share_high"]
+    assert carried["notes"] == [
+        {
+            "run_id": "run-2",
+            "arm_id": "arm-a",
+            "baseline_id": "run-1",
+            "said": (
+                "run-2:arm-a: the config it stored holds max_excluded_share outside"
+                " what a config may hold, so it is read by the config at hand"
+            ),
+        }
+    ]
+
+
+@pytest.mark.timeout(30)
+def test_a_hostile_stored_draw_count_is_not_read_as_a_number(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose stored config asks for a four-hundred-digit draw count: the reading
+    falls back to the config at hand and the command answers whole. The pair's scores
+    are fractions over twenty tasks, so the stored draw count is the one the reading
+    would have used.
+
+    Kills the defect the stored draw count carried: a count the config would refuse
+    went to the permutation loop, which never returned."""
+    import json as json_module
+
+    from test_catalog_store import FakeClock as D_Clock
+    from test_eval_drift import NOW as D_NOW
+
+    from assay.eval.types import prompt_hash as prompt_hash_of
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = D_Clock(D_NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = _write_config(tmp_path, cat_dir)
+        config = load_eval_config(config_path)
+        blob = json_module.dumps({"stats": {"permutations": int("9" * 400)}}).encode()
+        twenty = [*TASKS, *(f"github:acme/repo:{600 + n}" for n in range(10))]
+        store.create_run(
+            run_id="run-1",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=prompt_hash_of(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("run-1", "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
+        planned0 = store.plan_trials(
+            "run-1", [("arm-a", name, epoch) for name in twenty for epoch in range(2)]
+        )
+        for trial in planned0:
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("run-1", "finished")
+        clock.advance(timedelta(minutes=1))
+        store.create_run(
+            run_id="run-2",
+            config_hash=HASH,
+            config_blob=cat.put_blob(blob),
+            task_set_hash=HASH,
+            prompt_hash=prompt_hash_of(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("run-2", "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            "run-2", [("arm-a", name, epoch) for name in twenty for epoch in range(2)]
+        )
+        for trial in planned:
+            store.finish_trial(
+                trial.trial_id,
+                Outcome.PASSED if trial.epoch == 0 else Outcome.FAILED_TESTS,
+            )
+        store.set_run_status("run-2", "finished")
+    code = cli.main(["eval", "drift", "--config", str(config_path), "--json"])
+    assert code == 0
+    carried = json_module.loads(capsys.readouterr().out)
+    assert [one["run_id"] for one in carried["alerts"]] == ["run-2"]

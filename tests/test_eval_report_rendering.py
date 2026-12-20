@@ -708,6 +708,27 @@ def test_the_permutations_a_run_stored_are_read_and_the_configs_stand_in_where_i
     assert stats_settings({}, None).permutations == 20000
 
 
+def test_a_stored_count_no_config_may_hold_stands_aside_for_the_configs(tmp_path: Path) -> None:
+    # A draw count over the cap the config's own bounds hold (bootstrap to 10000,
+    # permutations to 20000), or one no float could count, is passed over for the
+    # config at hand: the readers settle the bound on the stored number itself,
+    # where the float a share is read as would overflow.
+    at_hand = _cfg(tmp_path / "cat")
+
+    assert stats_settings({"stats": {"permutations": 20001}}, at_hand).permutations == (
+        at_hand.stats.permutations
+    )
+    assert stats_settings({"stats": {"permutations": 10**400}}, at_hand).permutations == (
+        at_hand.stats.permutations
+    )
+    assert stats_settings({"stats": {"bootstrap": 10001}}, at_hand).bootstrap == (
+        at_hand.stats.bootstrap
+    )
+    assert stats_settings({"stats": {"bootstrap": 10**400}}, at_hand).bootstrap == (
+        at_hand.stats.bootstrap
+    )
+
+
 def test_the_refusals_are_counted_the_most_refused_first_and_by_who_was_refused() -> None:
     # c.com was refused before a.com was, and its port is the lower: neither the order they
     # came in nor their ports put a.com first; its name does.

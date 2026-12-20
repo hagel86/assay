@@ -119,15 +119,17 @@ def _arm_run(
     *,
     task_set: str = HASH,
     fingerprint: str = FINGERPRINT,
+    blob: bytes | None = None,
 ) -> None:
     """A finished run of one arm, its trials finished in the order of ``outcomes``: each
-    a word of passed, failed, infra or grader. The run is stamped when the clock stands."""
+    a word of passed, failed, infra or grader. The run is stamped when the clock stands.
+    The stored config is ``blob`` where one is given, else the empty config."""
     from assay.eval.types import prompt_hash
 
     store.create_run(
         run_id=run_id,
         config_hash=HASH,
-        config_blob=catalog.put_blob(b"{}"),
+        config_blob=catalog.put_blob(b"{}" if blob is None else blob),
         task_set_hash=task_set,
         prompt_hash=prompt_hash(config.prompt),
         seed=11,
@@ -1267,11 +1269,14 @@ def test_a_run_of_two_arms_is_measured_arm_by_arm(tmp_path: Path) -> None:
                 )
             dropped = run_id == "second"
             for arm_id, _fingerprint in arms:
-                planned = store.plan_trials("labeled" if False else run_id, [(arm_id, name, 0) for name in TASKS])
+                planned = store.plan_trials(run_id, [(arm_id, name, 0) for name in TASKS])
                 for trial in planned:
                     store.finish_trial(
                         trial.trial_id,
-                        word["passed"] if (not dropped and trial.task_id in TASKS[:9]) or (dropped and trial.task_id in TASKS[:2]) else word["failed"],
+                        word["passed"]
+                        if (not dropped and trial.task_id in TASKS[:9])
+                        or (dropped and trial.task_id in TASKS[:2])
+                        else word["failed"],
                     )
             store.set_run_status(run_id, "finished")
             clock.advance(timedelta(minutes=1))
