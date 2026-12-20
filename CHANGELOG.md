@@ -97,6 +97,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line and names the change. Runs made before a setup command existed were run with the agent
   unable to run the repository's own tests, and are not comparable with runs that name a setup
   command.
+- A collector builds a source's recipe image once and reuses it while it stands. The image
+  cache lives under the catalog root, an `images/` directory beside `blobs/` and the journals'
+  `state/`: one JSON entry per image, a file per key, written through a temporary file and
+  renamed, a torn or unreadable entry read as absent — no SQLite table and no migration. A
+  recipe's image is cached under a key of the source's id, the recipe's content digest and the
+  staged context's digest — every file the build can copy, sorted by path with its mode and its
+  content digest, the recipe's text included — so a changed recipe, a changed context file and
+  a pruned image each build again, and a run whose recipe and context are unchanged runs no
+  `docker build`; one line on stderr says whether a source's image was reused or built, and
+  the journal records an image reused, built, overlaid and rebuilt. A source may name
+  `environment.setup`, a command of words run as written once per candidate, before any
+  validation run, in a container of the source's image created by digest with the candidate's
+  base tree mounted at `/work`, the scrubbed child environment, no credential and the network
+  the image's build had, under `environment.setup_timeout` (ten minutes by default). A
+  container that exits 0 is committed without a tag — `docker commit` answers the image's
+  own `sha256:` Id, pinned through the same check every image is pinned by, so the read-back
+  depends on no name another overlay beside it could move — and that digest is what the
+  candidate's validation runs in and its record pins — every admitted task still pins exactly
+  one immutable image digest. The overlaid image is cached under the dependency lock digest at the candidate's own
+  commit (the lock files of npm, cargo, Maven, Gradle, .NET, Go and the common spellings of
+  the rest, named by spelling only — no package manager is run or parsed — with
+  `environment.lockfiles` adding whole-path globs), so two candidates whose commits hold one
+  dependency set run the overlay once — sequential candidates do; two same-lock candidates
+  in flight together each install, and the second to store wins the entry both can hit —
+  and a pull that adds a dependency of its own gets it installed. A non-zero exit, a timeout or a container that cannot start is the cheap path
+  failing: a Dockerfile source's recipe image is rebuilt from its recipe and the overlay is
+  tried once more; a second failure — or a first one on a source whose `environment.image` is
+  prebuilt, which has no recipe to rebuild — rejects the candidate as `env_install`, with the
+  scrubbed tail of the install (the last 40 lines and at most the last 4,096 characters) in
+  the decision's detail. A record's environment carries the setup command and the lock digest,
+  and `assay catalog show` prints them with the environment. The three keys are left out of a
+  config's digest (`compare=False`), so a config that names none of them hashes as it did
+  before they existed, no stored digest moves, and a run made before this version is resumed
+  under the config it was made with.
 - An arm names its own MCP servers, hooks and extra arguments, in a `tools` block under the arm
   (`mcp_servers`, `hooks`, `args`), so that two arms which share a harness and a model can differ
   in these alone. The config describes a server as any harness takes it — run by a command of its

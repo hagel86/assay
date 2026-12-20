@@ -32,6 +32,7 @@ from assay.catalog.errors import CatalogError, CatalogSchemaGap, CatalogSchemaTo
 from assay.catalog.records import AdmissionStatus, Watermark
 from assay.catalog.store import FileCatalog, LeaseStatus
 from assay.cli import main
+from assay.collect.image_cache import ImageCache
 from assay.collect.pipeline import CollectResult
 from assay.config.schema import (
     EnvironmentConfig,
@@ -42,7 +43,7 @@ from assay.config.schema import (
 )
 from assay.git import GitError
 from assay.sources.base import Commit, PullRequest, SourceProvider
-from assay.testing.fake_docker import FakeDocker
+from assay.testing.fake_docker import FakeDocker, inspect_record
 from assay.testing.fake_source import FakeSource
 from assay.testing.fake_testrunner import FakeTestRunner
 from assay.trackers.base import Candidate
@@ -1282,6 +1283,38 @@ def test_a_source_without_auth_hands_no_token_name_to_the_pipeline(
     assert calls[0]["clone_credential_env"] is None
 
 
+def test_a_dockerfile_source_hands_the_build_seam_and_the_recipe_to_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's image cache, the docker seam the environment builds shell out
+    through, and the source's own recipe ride the same ``collect_source`` call as the
+    rest of the run's wiring. Kills ``assay.collect.run.x__run_sources__mutmut_57``,
+    ``_58``, ``_59``, ``_77``, ``_78`` and ``_79``: an argument dropped from that call
+    lands nowhere else — a pipeline left no image cache reuses nothing, a pipeline
+    left with the default seam builds through a real subprocess, and a pipeline left
+    with no recipe can neither rebuild nor freeze once per image."""
+    text = f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n"
+    config = write_config(tmp_path, [dockerfile_entry("a", "acme/a", tmp_path, text)])
+    fake_providers(monkeypatch, {"a": gated_source()})
+    calls = record_collect_source(monkeypatch)
+    fake = FakeDocker(
+        build_results=[(0, "", "")],
+        inspect_results=[(0, inspect_record(IMAGE), "")],
+    )
+    monkeypatch.setattr(registry, "_BUILD_PROCESS", lambda: fake)
+
+    assert main(["collect", "--config", str(config)]) == 0
+
+    assert calls
+    # the recipe image was built before the candidate ran: _prepare left the source
+    # with no digest, so the run built one
+    assert "build" in [call.argv[1] for call in fake.calls], fake.calls
+    assert isinstance(calls[0].get("image_cache"), ImageCache)
+    assert calls[0].get("docker_process") is fake
+    assert calls[0].get("recipe") is not None
+    assert calls[0]["recipe"].content_ref.startswith("sha256:")
+
+
 # --- a tracked source through the registry: the ticket the run records ------------
 
 TRACKER_TOKEN = "tracker-token-value-never-printed"
@@ -1997,3 +2030,41 @@ def test_status_and_resume_are_listed_in_collects_help(
     out = capsys.readouterr().out
     assert "status" in out
     assert "resume" in out
+
+
+def test_prepare_hands_a_prebuilt_source_its_digest_and_a_recipe_source_its_recipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_prepare`` leaves a prebuilt source its pinned digest and no recipe, and a
+    Dockerfile source its linted recipe and no digest — ``""`` is neither of the two,
+    and a Dockerfile source handed ``""`` would skip its build while a prebuilt one
+    would hunt for a recipe it does not have. Kills
+    ``assay.collect.run.x__prepare__mutmut_66`` and ``_67``."""
+    from assay.config.loader import load_config
+
+    text = f"FROM python@{PIN}\nRUN pip install requests==2.31.0\n"
+    config = write_config(
+        tmp_path,
+        [
+            dockerfile_entry("dockerful", "acme/dockerful", tmp_path, text),
+            source_entry("premade", "acme/premade"),
+        ],
+    )
+    fake_providers(monkeypatch, {"dockerful": gated_source(), "premade": gated_source()})
+
+    parsed = load_config(config)
+    dockerful = _prepare_one(parsed, "dockerful", tmp_path)
+    premade = _prepare_one(parsed, "premade", tmp_path)
+
+    assert dockerful.image_digest is None
+    assert dockerful.recipe is not None
+    assert dockerful.recipe.content_ref.startswith("sha256:")
+    assert premade.image_digest is not None and premade.image_digest.startswith("sha256:")
+    assert premade.recipe is None
+
+
+def _prepare_one(parsed: Any, source_id: str, tmp_path: Path) -> Any:
+    from assay.collect.run import _prepare
+
+    source = next(one for one in parsed.sources if one.id == source_id)
+    return _prepare(parsed, source, {}, no_wait=False, config_dir=tmp_path)

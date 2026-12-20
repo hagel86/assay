@@ -106,7 +106,6 @@ assay.collect.environment.x__stage_tree__mutmut_23@bab7e371: staged is a fresh e
 assay.collect.environment.x__stage_tree__mutmut_47@04f968c9: destination.parent is already created by the top-down walk, so mkdir(parents=None) behaves identically
 assay.collect.environment.x__stage_tree__mutmut_49@783d8b12: destination.parent is already created by the top-down walk, so omitting parents=True behaves identically
 assay.collect.environment.x__stage_tree__mutmut_51@16e94047: destination.parent is already created by the top-down walk, so mkdir(parents=False) behaves identically
-assay.collect.environment.x_build_recipe__mutmut_14@54d98eaa: Python codec names are case-insensitive ("utf-8" and "UTF-8" resolve to the same codec)
 assay.collect.environment.xǁ_Instructionǁline_at__mutmut_5@8fffeb46: zip(..., strict=None) is falsy and behaves identically to strict=False
 assay.collect.environment.xǁ_Instructionǁline_at__mutmut_8@4d4741af: strict=False is the default of zip()
 assay.collect.environment.x__instructions__mutmut_30@dce0b1ac: segment comes from raw[index].strip() and has neither leading nor trailing whitespace, so lstrip() equals rstrip()
@@ -175,21 +174,21 @@ assay.collect.record.x__has_unclosed_comment__mutmut_24@9ea76764: a cut three ch
 assay.collect.record.x_content_hash__mutmut_5@6d79c1ac: a codec's name is case-insensitive
 assay.collect.record.x_content_hash__mutmut_11@836502e5: to_bytes writes big-endian by default
 assay.collect.record.x__patch_lines__mutmut_8@4ee54ef1: _patch_lines has one caller, _count_patch, where a line counts only inside a hunk; the empty element left at the end arrives once the last hunk is spent, and the counts are not read again
-assay.collect.record.x_assemble__mutmut_2@6aa62c97: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
-assay.collect.record.x_assemble__mutmut_93@96b720e6: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_125@ae184b03: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_137@0e96839e: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_377@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_381@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_382@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_383@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_384@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_385@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_386@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_3@6aa62c97: PullRequest refuses merged_at set while is_merged is false, so `not is_merged` already means `merged_at is None`, and the regrouped condition refuses the same pulls
+assay.collect.record.x_assemble__mutmut_94@96b720e6: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_126@ae184b03: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_138@0e96839e: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_151@2a8642ee: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_184@fa8aca6d: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_189@da924ace: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_224@d2a61801: a codec's name is case-insensitive
+assay.collect.record.x_assemble__mutmut_382@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_386@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_387@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_388@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_389@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_390@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_391@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
 
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
@@ -404,9 +403,6 @@ assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run
 
 # collect.run._prepare
 assay.collect.run.x__prepare__mutmut_61@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
-
-# collect.run._prepare: a source with an image keeps no recipe
-assay.collect.run.x__prepare__mutmut_66@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
 
 # collect.run: the host's and the tracker's credentials
 assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
@@ -662,3 +658,27 @@ assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeho
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
+
+
+
+# collect.image_cache
+assay.collect.image_cache.xǁImageCacheǁput__mutmut_36@8d154f41: None is as false as False for missing_ok, and the FileNotFoundError it makes is an OSError the very next line suppresses: the entry stands either way
+assay.collect.image_cache.xǁImageCacheǁput__mutmut_37@4721f2cb: a missing_ok=False unlink of the renamed-away temporary raises FileNotFoundError, an OSError the very next line suppresses: the entry stands either way
+
+# collect.journal
+assay.collect.journal.xǁRunJournalǁappend__mutmut_10@1c768430: every appended line is json.dumps(..., sort_keys=True) output, pure ASCII, and the scrub inserts ASCII only, so the locale's codec writes the bytes "utf-8" writes
+assay.collect.journal.xǁRunJournalǁappend__mutmut_12@1b6337e1: the same, on the read of the first append
+assay.collect.journal.xǁRunJournalǁappend__mutmut_16@e3ede601: a codec's name is case-insensitive
+assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_4@ecb4881c: keep is read only by keep < 0 and max(keep, 0), both the same for -1 and -2
+assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_6@e25162a0: the backward scan stops at the last newline before the end whatever the window's width
+assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_14@2243e405: keep is only ever -1 or at least 1, never 0, so < 0 and <= 0 loop alike
+assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_15@4ae8a245: keep is only ever -1 or at least 1, never 0, so < 0 and <= 0 loop alike
+assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_27@ccd94266: the bytes past end hold no newline (the loop moves end past a window that had none), so the three reads find the same newline
+assay.collect.journal.xǁRunJournalǁ_drop_torn_tail__mutmut_28@fd5a5d64: the bytes past end hold no newline (the loop moves end past a window that had none), so the three reads find the same newline
+assay.collect.journal.x_find_journal__mutmut_15@3e894145: pathlib's glob over a non-directory yields nothing and raises nothing, so without the is_dir() guard the same empty list and the same JournalError follow
+assay.collect.journal.x_funnel__mutmut_4@00db96a8: any state that is not finished or aborted is recomputed before the return, so an initial empty string is rederived as None is
+assay.collect.journal.xǁRunJournalǁ__init____mutmut_16@fb32d753: _warned is read only by its truthiness in _warn and set True there, so None is as false as False
+assay.collect.journal.xǁRunJournalǁappend__mutmut_26@4e83c6db: the journal line's key order is read by no reader: every reader parses the line as JSON, and the scrub re-walks the parsed event
+assay.docker.x_image_present__mutmut_19@cd2e2ca5: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
+assay.testing.fake_docker.xǁFakeDockerǁ__call____mutmut_7@876a51db: a command of no words routes to no verb either way, and the refusal names the call it had
+assay.collect.environment.x_install_overlay__mutmut_93@06633552: the entry's lock digest is written for a reader that compares the command alone, so the lock it stores is asked of the run and not of the cache
