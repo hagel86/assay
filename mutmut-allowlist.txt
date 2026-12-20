@@ -731,7 +731,6 @@ assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insens
 # the review of the merged tree: equivalents read by nothing the tests can vary
 assay.web.eval_pages.x__trends_of__mutmut_87@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
 assay.web.eval_pages.x__trends_of__mutmut_144@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
-assay.eval.baseline.x_read_results__mutmut_2@5314e8c7: the encoding named is the one the host reads by default wherever the tests run, and anything else a file is written in is refused
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
 assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case

@@ -842,6 +842,70 @@ def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
     ]
 
 
+def test_the_reader_names_utf_8_on_a_host_whose_own_encoding_is_ascii(
+    tmp_path: Path,
+) -> None:
+    """The reader names the encoding itself, so a results file is the UTF-8 it is
+    written in whatever the host reads: on a child whose locale is C, whose locale
+    coercion is off and whose UTF-8 mode is off, a file whose task id holds a
+    non-ASCII letter reads back as one entry.
+
+    Kills ``assay.eval.baseline.x_read_results__mutmut_2@5314e8c7``, which drops the
+    encoding from ``read_text`` and leaves the host's default. The child is needed
+    because a process's own encoding is fixed at its start: on this host the suite
+    runs UTF-8, and no change inside the running process makes the default the
+    mutant would take into ascii. The child imports assay from this tree's ``src``,
+    prints the entries escaped so its ascii stdout carries them, and exits saying so
+    where the reader refuses. The same file is read in this process too: a proof
+    that runs in a child counts only when the function it pins is called here as
+    well.
+    """
+    import os
+
+    import assay
+
+    # Written by hand and not by _write: that one's json.dumps escapes the non-ASCII
+    # letter, and a file of escapes is ascii bytes, which the host's default decodes
+    # too. The file holds the raw UTF-8 the reader is held to.
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(
+            {"results": [{"task_id": "github:acme/répo:101", "passed": True}]}, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
+    program = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from assay.eval.baseline import read_results\n"
+        "try:\n"
+        "    entries = read_results(Path(sys.argv[1]))\n"
+        "except Exception as exc:\n"
+        "    print(type(exc).__name__)\n"
+        "    raise SystemExit(3)\n"
+        "print(len(entries), ascii(entries[0].task_id))\n"
+    )
+    env = dict(os.environ)  # the child's environment, built at the call
+    env.pop("PYTHONUTF8", None)
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    env["PYTHONCOERCECLOCALE"] = "0"
+    env["PYTHONPATH"] = str(Path(assay.__file__).resolve().parent.parent)
+    said = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-B", "-c", program, str(path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert said.returncode == 0, said.stdout + said.stderr
+    assert said.stdout.strip() == "1 'github:acme/r\\xe9po:101'"
+    entries = read_results(path)
+    assert [(one.task_id, one.passed) for one in entries] == [
+        ("github:acme/répo:101", True),
+    ]
+
+
 def test_show_of_a_run_the_store_does_not_hold_is_one_line_naming_the_id(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
