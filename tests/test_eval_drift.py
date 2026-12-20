@@ -189,23 +189,89 @@ def test_a_run_is_measured_against_the_run_made_before_it_in_its_group(
     assert said["run-2"].p == pytest.approx(2 / 128)
 
 
+def _baseline_run(
+    store: EvalStore, catalog: FileCatalog, config: Any, run_id: str, outcomes: list[str]
+) -> None:
+    """A finished baseline run of one human arm, its record saying what it holds."""
+    import json
+
+    from assay.eval.types import prompt_hash
+
+    word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=catalog.put_blob(b"{}"),
+        task_set_hash=HASH,
+        prompt_hash=prompt_hash(config.prompt),
+        seed=11,
+        sandbox_backend="human",
+        budget_json="{}",
+        assay_version="0.1.0",
+        status="finished",
+        baseline_json=json.dumps(
+            {
+                "label": "a person",
+                "by": "hana",
+                "at": "2026-12-19T09:00:00+00:00",
+                "tasks": len(outcomes),
+                "passed": outcomes.count("passed"),
+            }
+        ),
+    )
+    store.add_arm(EvalArm(run_id, "human", FINGERPRINT, "human", "", None, None, "human", "{}"))
+    planned = store.plan_trials(run_id, [("human", name, 0) for name in TASKS[: len(outcomes)]])
+    for trial, one in zip(planned, outcomes, strict=True):
+        store.finish_trial(trial.trial_id, word[one])
+
+
+def _planned_run(store: EvalStore, catalog: FileCatalog, config: Any, run_id: str) -> None:
+    """A run that is going: its trials planned, none finished, its status running."""
+    from assay.eval.types import prompt_hash
+
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=catalog.put_blob(b"{}"),
+        task_set_hash=HASH,
+        prompt_hash=prompt_hash(config.prompt),
+        seed=11,
+        sandbox_backend="docker",
+        budget_json="{}",
+        assay_version="0.1.0",
+    )
+    store.add_arm(EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
+    store.plan_trials(run_id, [("arm-a", name, 0) for name in TASKS])
+
+
 def test_superseded_runs_and_baselines_are_nobody_in_a_group(tmp_path: Path) -> None:
+    """A run that was set aside stands in no group and leaves its successor to the run
+    before it; a recorded baseline, and a run that is still going, are no part of one
+    either — run-3 reads against run-1, and nothing names the runs that stand aside."""
     cat_dir = _seed_catalog(tmp_path)
     clock = FakeClock(NOW)
     with FileCatalog(cat_dir, clock=clock) as cat:
         store = EvalStore(cat)
         config = _cfg(tmp_path)
-        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 8 + ["failed"] * 2)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 3 + ["failed"] * 7)
+        clock.advance(timedelta(minutes=1))
+        _baseline_run(store, cat, config, "person", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        _planned_run(store, cat, config, "going")
         clock.advance(timedelta(minutes=1))
         _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 10)
         clock.advance(timedelta(minutes=1))
         _arm_run(store, cat, config, "run-3", "arm-a", ["passed"] * 10)
         store.supersede("run-2", reason="recorded twice", by="run-3")
         held = _drift(cat_dir, tmp_path)
-    # run-2 was set aside: it stands in no group, so run-3 reads against run-1.
+    # run-2 was set aside: it stands in no group, so run-3 reads against run-1 — not the
+    # baseline, and not the run that is still going.
+    (alert,) = [one for one in held.alerts if one.kind == "pass_rate_drift"]
+    assert alert.run_id == "run-3"
+    assert alert.baseline_id == "run-1"
     for one in held.alerts + held.notes:
-        if one.run_id == "run-3":
-            assert one.baseline_id == "run-1"
+        assert "person" not in (one.run_id, one.baseline_id)
+        assert "going" not in (one.run_id, one.baseline_id)
 
 
 def test_a_pass_rate_that_drifts_is_an_alert_under_holm(tmp_path: Path) -> None:
@@ -326,6 +392,10 @@ def test_a_rise_in_broken_trials_is_an_alert_under_fisher(tmp_path: Path) -> Non
     assert alert.direction == "rise"
     assert alert.share == pytest.approx(0.5)
     assert alert.baseline_share == pytest.approx(0.0)
+    assert alert.said == (
+        "infra_failure_drift: run-2:arm-a holds 50% of its trials broken"
+        " against run-1's 0%, adjusted p 0.0325"
+    )
 
 
 def test_a_fall_in_broken_trials_is_no_alert(tmp_path: Path) -> None:
@@ -375,6 +445,56 @@ def test_a_baseline_too_small_to_compare_is_a_note(tmp_path: Path) -> None:
         held = _drift(cat_dir, tmp_path)
     assert held.alerts == ()
     assert any(note.run_id == "run-2" for note in held.notes)
+
+
+def test_two_candidates_at_the_level_are_notes_naming_the_adjusted_p(
+    tmp_path: Path,
+) -> None:
+    """Two groups, each losing half a task-point over twenty tasks: the stored settings
+    draw thirty-nine sign assignments, so each raw exact p is one over forty, and Holm
+    across the report's two candidates doubles it to the level itself — a note names
+    that number, and no alert stands."""
+    twenty = [f"github:acme/repo:{900 + number}" for number in range(20)]
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        blob = cat.put_blob(b'{"stats": {"permutations": 39}}')
+        for fingerprint in ("fp-note-1", "fp-note-2"):
+            for half in ("base", "run"):
+                run_id = f"{fingerprint}-{half}"
+                store.create_run(
+                    run_id=run_id,
+                    config_hash=HASH,
+                    config_blob=blob,
+                    task_set_hash=HASH,
+                    prompt_hash=HASH,
+                    seed=11,
+                    sandbox_backend="docker",
+                    budget_json="{}",
+                    assay_version="0.1.0",
+                )
+                store.add_arm(
+                    EvalArm(run_id, "arm-a", fingerprint, "fake", "1.0", None, None, "m1", "{}")
+                )
+                planned = store.plan_trials(
+                    run_id, [("arm-a", name, epoch) for name in twenty for epoch in range(2)]
+                )
+                for trial in planned:
+                    store.finish_trial(
+                        trial.trial_id,
+                        Outcome.PASSED
+                        if half == "base" or trial.epoch == 1
+                        else Outcome.FAILED_TESTS,
+                    )
+                store.set_run_status(run_id, "finished")
+                clock.advance(timedelta(seconds=1))
+        held = _drift(cat_dir, tmp_path)
+    assert held.alerts == ()
+    said = [one.said for one in held.notes]
+    assert len(said) == 2
+    for line in said:
+        assert "the family-adjusted p of 0.0500 is over the level" in line
 
 
 def test_the_runs_named_are_the_ones_read(tmp_path: Path) -> None:

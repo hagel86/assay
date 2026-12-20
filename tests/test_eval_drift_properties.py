@@ -70,6 +70,18 @@ def test_a_paired_table_of_agreeing_rows_is_one(b: int, c: int) -> None:
     assert mcnemar_exact(c, c) == 1.0
 
 
+@settings(max_examples=100, deadline=None)
+@given(st.integers(min_value=1, max_value=64))
+def test_differences_all_zero_are_one_whatever_the_draws(k: int) -> None:
+    """The equal-proportions law as the drift reader runs it: differences all zero —
+    the run passed just what its baseline passed — give the exact test 1 whatever the
+    draw count asks of it."""
+    from assay.eval.paired import sign_flip_test
+
+    assert sign_flip_test([0.0] * k, draws=1) == 1.0
+    assert sign_flip_test([0.0] * k, draws=17) == 1.0
+
+
 def test_two_hundred_seeds_of_one_coin_alert_at_no_more_than_the_level(
     tmp_path: Path,
 ) -> None:
