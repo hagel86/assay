@@ -795,8 +795,8 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
 ) -> None:
     """A run whose ``baseline_json`` nests past what the interpreter follows is refused
     in one line naming the run, not a traceback."""
-    from assay.eval.store import EvalArm
     from assay.eval.config import config_hash_without_budget, eval_config_hash
+    from assay.eval.store import EvalArm
     from assay.eval.types import canonical_json
 
     cat_dir = _seed(tmp_path)
@@ -845,7 +845,7 @@ def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
 def test_show_of_a_run_the_store_does_not_hold_is_one_line_naming_the_id(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cat_dir = _seed(tmp_path)
+    _seed(tmp_path)
     code = cli.main(
         ["eval", "baseline", "show", "no-such-run", "--config", str(tmp_path / "assay-eval.yaml")]
     )
