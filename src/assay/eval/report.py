@@ -203,10 +203,17 @@ class ScorecardCell:
     tool_calls: int | None
 
     def pass_rate_text(self) -> str:
-        """The rate as the scorecard says it: the passes of the tasks, then the rate."""
-        passes = 0 if self.pass_rate is None else round(self.pass_rate * self.n)
-        rate = "NA" if self.pass_rate is None else f"{self.pass_rate * 100:.1f}%"
-        return f"{passes} of {self.n} = {rate}"
+        """The rate as the scorecard says it: the passes of the tasks, then the rate.
+
+        Where the per-task scores are fractional (epochs), the count of whole tasks
+        would contradict the rate beside it — 7 of 8 is not 92.5% — so the mean is
+        said with its decimals instead."""
+        if self.pass_rate is None:
+            return "NA of NA = NA"
+        whole = round(self.pass_rate * self.n)
+        if abs(whole / self.n - self.pass_rate) < 1e-9:
+            return f"{whole} of {self.n} = {self.pass_rate * 100:.1f}%"
+        return f"mean {self.pass_rate:.3g} of 1 over {self.n} tasks = {self.pass_rate * 100:.1f}%"
 
 
 @dataclass(frozen=True)

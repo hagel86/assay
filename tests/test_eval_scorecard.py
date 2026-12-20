@@ -326,12 +326,16 @@ def test_the_call_of_an_arm_that_sweeps_the_human_is_better_and_of_one_that_coul
             store.finish_trial(trial.trial_id, outcome)
         store.set_run_status("call-run", "finished")
         report = build_report(store, "call-run", catalog=cat, config=config)
+    said = render_text(report)
+    # The arm's row reads the mean, not a rounded count of tasks: 7.4 of 8 tasks is
+    # 0.925, and "7 of 8" beside 92.5% would lie by half a task.
+    assert "mean 0.925 of 1 over 8 tasks" in said
     carried = json.loads(render_json(report))
     paired = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["paired"]}
-    # The arm's own cell is read as the scores were taken: five tasks of 1 and one of
-    # 2 of its 5 epochs, three of the misses regressions, so the rate is 5.4 of 6 and
-    # the regressions are counted as they ran. The crash-adjusted rate of the mixed arm is 2.4
-    # of 6, its crashes being none.
+    # The arm's own cell is read as the scores were taken: seven tasks of 1 and one of
+    # 2 of its 5 epochs, three of the misses regressions, so the rate is 7.4 of 8 and
+    # the regressions are counted as they ran. The crash-adjusted rate of the mixed arm is 3.25
+    # of 8, its crashes being none.
     cells = {one["arm_id"]: one for one in carried["scorecard"]["suites"][0]["cells"]}
     assert cells["great"]["pass_rate"] == pytest.approx(7.4 / 8)
     assert cells["great"]["regressions"] == 3

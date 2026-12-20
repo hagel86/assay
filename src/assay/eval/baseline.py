@@ -220,6 +220,26 @@ def record_baseline(
     return run_id
 
 
+def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
+    """The baseline record a run carries, as the commands read it: a JSON object with the
+    label, the recorder, the instant and the counts. Anything else a host can write in
+    the column is refused naming the run — a list, a string that is no JSON, a record
+    that misses its label."""
+    if blob is not None:
+        try:
+            held = json.loads(blob)
+        except ValueError:
+            raise BaselineError(f"run {run_id!r} holds a baseline that is no JSON") from None
+        if (
+            isinstance(held, dict)
+            and isinstance(held.get("label"), str)
+            and isinstance(held.get("tasks"), int)
+            and isinstance(held.get("passed"), int)
+        ):
+            return held
+    raise BaselineError(f"run {run_id!r} holds no baseline record the commands can read")
+
+
 def arm_fingerprint_of(config: EvalConfig) -> str:
     """The human arm's fingerprint, taken by the function that takes every arm's."""
     from assay.eval.types import arm_fingerprint

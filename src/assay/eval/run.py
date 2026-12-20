@@ -1243,7 +1243,9 @@ def run_baseline_record(
             run_id = record_baseline(
                 store, cat, config, select_tasks(cat, config), entries, label=label, by=by
             )
-            baseline = json.loads(store.get_run(run_id).baseline_json or "{}")  # type: ignore[union-attr]
+            from assay.eval.baseline import read_record
+
+            baseline = read_record(run_id, store.get_run(run_id).baseline_json)
         except BaselineError as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
@@ -1289,7 +1291,13 @@ def run_baseline_show(
                 file=sys.stderr,
             )
             return 1
-        baseline = json.loads(run.baseline_json)
+        from assay.eval.baseline import BaselineError, read_record
+
+        try:
+            baseline = read_record(run_id, run.baseline_json)
+        except BaselineError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
     if as_json:
         print(json.dumps(baseline, indent=2), file=out)
     else:

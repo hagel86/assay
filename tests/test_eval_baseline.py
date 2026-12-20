@@ -790,6 +790,51 @@ def test_the_command_records_the_id_line_as_it_is_asked(tmp_path: Path) -> None:
     assert baseline["label"] == LABEL
 
 
+def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose ``baseline_json`` was written by anything other than the record
+    command is refused in one line naming the run — the blob is bytes a host can write."""
+    cat_dir = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        config = _cfg(cat_dir)
+        from assay.eval.baseline import EvalArm
+        from assay.eval.config import config_hash_without_budget, eval_config_hash
+        from assay.eval.types import canonical_json
+
+        store.create_run(
+            run_id="blob-run",
+            config_hash=eval_config_hash(config),
+            config_hash_no_budget=config_hash_without_budget(config),
+            config_blob=cat.put_blob(canonical_json(config).encode("utf-8")),
+            task_set_hash=task_set_hash(_selection(cat_dir).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps({"tasks": 2, "passed": 1}),
+        )
+        store.add_arm(EvalArm("blob-run", "human", HASH, "human", "", None, None, "human", "{}"))
+
+    for blob in ('{"tasks": 2, "passed": 1}', "not json", "[]"):
+        with FileCatalog(cat_dir) as cat:
+            store = EvalStore(cat)
+            with cat.transaction() as conn:
+                conn.execute(
+                    "UPDATE eval_runs SET baseline_json = ? WHERE run_id = 'blob-run'", (blob,)
+                )
+        code = cli.main(
+            ["eval", "baseline", "show", "blob-run", "--config", str(tmp_path / "assay-eval.yaml")]
+        )
+        assert code == 1
+        err = capsys.readouterr().err
+        assert len(err.splitlines()) == 1 and err.startswith("assay: "), err
+        assert "blob-run" in err
+
+
 def test_show_names_its_refusals_exactly(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

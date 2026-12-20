@@ -145,3 +145,27 @@ def test_the_results_reader_raises_nothing_but_a_baseline_error(payload: bytes) 
             read_results(path)
         except BaselineError:
             pass
+
+
+@settings(max_examples=100, deadline=None)
+@given(READER_PAYLOADS)
+def test_the_baseline_record_reader_raises_nothing_but_a_baseline_error(payload: bytes) -> None:
+    """Whatever a host writes into ``baseline_json``, reading it ends in a record or a
+    BaselineError naming the run — never a KeyError, a TypeError or a traceback."""
+    from assay.eval.baseline import read_record
+
+    if isinstance(payload, bytes):
+        try:
+            payload = payload.decode("utf-8")
+        except UnicodeDecodeError:
+            payload = payload.decode("utf-8", "replace")
+    try:
+        held = json.loads(payload)
+    except ValueError:
+        held = payload
+    try:
+        read_record("run-1", held if isinstance(held, str) else json.dumps(held))
+    except BaselineError:
+        return
+    assert isinstance(held, dict)
+    assert isinstance(held.get("label"), str)
