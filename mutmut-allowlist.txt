@@ -437,8 +437,8 @@ assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_17@497c7e56: SQLite reads a 
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_11@b6e51fd1: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_12@0e77718e: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_14@49d10151: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_16@c4d4a7ea: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_18@dae956bd: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_16@8919b1bc: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_18@2c3ade54: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_7@599be41d: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_8@5494b4cf: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_10@22816f28: SQLite reads a keyword or a table's name whatever its case
@@ -691,8 +691,8 @@ assay.eval.compare.x__holm_adjusted__mutmut_14@4e55f96f: holm returns one adjust
 assay.eval.compare.x__holm_adjusted__mutmut_16@9fdc5261: holm returns one adjusted p-value per p-value given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.compare.x__decided__mutmut_1@ea80db59: _decided runs only on pairs that carry statistics (delta, ci and mde all present), so the assert's condition holds however it is grouped
 assay.eval.compare.x__decided__mutmut_2@8128ba1b: _decided runs only on pairs that carry statistics (delta, ci and mde all present), so the assert's condition holds however it is grouped
-assay.eval.compare.x__pair__mutmut_165@464fd7ea: _decided replaces the verdict before the comparison leaves _pair, so the placeholder is never observable
-assay.eval.compare.x__pair__mutmut_181@3ce5e602: _decided sets p_adjusted from its argument, so the value the comparison is built with is never observable
+assay.eval.compare.x__pair__mutmut_177@464fd7ea: _decided replaces the verdict before the comparison leaves _pair, so the placeholder is never observable
+assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from its argument, so the value the comparison is built with is never observable
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.run.x_run_status__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
