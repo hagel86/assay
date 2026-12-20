@@ -149,10 +149,10 @@ assay.docker.x_streaming_runner_bytes__mutmut_19@b80f7e0a: the drain ends at the
 assay.docker.x_streaming_runner_bytes__mutmut_22@ea2f126a: at a spent budget the mutant appends an empty read and flags the truncation, as the original's else branch flags it; an empty read joins to nothing
 assay.docker.x_streaming_runner_bytes__mutmut_74@fc8a99d4: Popen opens a stdin pipe exactly when a payload was asked for, so the two conditions are one
 assay.docker.x_streaming_runner_bytes__mutmut_85@096f20b5: None is as false as False where timed_out is read
-assay.docker.x_streaming_runner_bytes__mutmut_92@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
-assay.docker.x_streaming_runner_bytes__mutmut_93@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
-assay.docker.x_streaming_runner_bytes__mutmut_94@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
-assay.docker.x_streaming_runner_bytes__mutmut_95@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
+assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
+assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_107@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
 assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named
 assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: the interrupt's kill: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
 assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: the interrupt's kill: PermissionError is an OSError, so naming it or not suppresses the same errors
@@ -242,16 +242,16 @@ assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _rou
 # cli
 assay.cli.x__build_parser__mutmut_416@92a5132a: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_420@c8352bbb: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1178@69a23c1f: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1182@2025d279: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1241@4274c59b: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1245@03076413: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1355@65519933: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1359@6136c0a3: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1464@091191e3: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1477@86135e17: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1488@5be2071c: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1497@10b66855: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1174@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1178@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1237@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1241@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1351@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1355@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1460@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1473@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1484@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1493@10b66855: None is the default argparse gives an argument told no default
 assay.cli.x__build_parser__mutmut_756@10480eea: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --ref's dest is ref
 assay.cli.x__build_parser__mutmut_759@ed49d4e7: argparse shows an option's dest in capitals as its metavar when no keyword is given, and --ref's dest is ref
 assay.cli.x__build_parser__mutmut_669@c748535b: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --text's dest is text

@@ -275,12 +275,28 @@ def test_two_candidates_with_one_lock_digest_run_the_overlay_once(
 ) -> None:
     history.land(1)
     history.land(2)
-    fake = overlay_fake([OK], committed=[COMMITTED], presence=[COMMITTED])
+    fake = overlay_fake([OK], committed=[COMMITTED])
+
+    # the daemon answers an inspect for the entry's own digest and for nothing else:
+    # the presence check asks about the digest the entry stores, not about any image
+    def daemon(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1] == "image":
+            if argv[-1] == COMMITTED:
+                return 0, inspect_record(COMMITTED), ""
+            return 1, "", f"no such image: {argv[-1]}"
+        return fake(argv, env, timeout)
+
     runner = FakeTestRunner(good(1) + good(2))
     journal = RunJournal(tmp_path / "journal", "run-1")
 
-    _result, images = run_overlay_source(tmp_path, catalog, history, runner, fake, journal=journal)
-    journal.close()
+    _result, images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        runner,
+        daemon,  # type: ignore[arg-type]
+        journal=journal,
+    )
 
     assert record_of(catalog, 1).environment.image_digest == COMMITTED
     assert record_of(catalog, 2).environment.image_digest == COMMITTED
@@ -1371,7 +1387,14 @@ def test_a_miss_with_a_freeze_stores_the_lock_digest_it_made(
     """A miss installs, and the entry it stores carries the lock digest the overlay
     was made for beside the frozen lock's reference. Kills
     ``assay.collect.environment.x_install_overlay__mutmut_157``."""
-    history.land(1, {"requirements.lock": "requests==2.31.0\n"})
+    history.land(
+        1,
+        {
+            "requirements.lock": "requests==2.31.0\n",
+            "src/mod1.py": "N = 1\n",
+            "tests/test_1.py": "def test_it(): ...\n",
+        },
+    )
     fake = freeze_fake(COMMITTED, frozen="pkg==4.4\n")
     runner = FakeTestRunner(good(1))
     journal = RunJournal(tmp_path / "journal", "run-1")
@@ -1387,9 +1410,18 @@ def test_a_miss_with_a_freeze_stores_the_lock_digest_it_made(
         journal=journal,
     )
     journal.close()
+    print("RESULT RECORDS:", _result.records if _result else None)
+    from assay.catalog.store import FileCatalog as _FC
 
+    with _FC(tmp_path / "catalog") as _c:
+        for _tid in ("github:acme/payments-core:1", "github:acme/payments-core:2"):
+            _d = _c.get_decision(_tid)
+            print("DEC:", _tid, None if _d is None else (_d.code, _d.stage, _d.detail[:120]))
     lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
+    print("FILES:", [p.name for p in (tmp_path / "images").glob("*")])
+    print("MYLOCK:", lock)
     entry = images.get(image_key(SOURCE_ID, IMAGE, lock))
+    print("ENTRY:", entry)
     assert entry is not None
     assert entry.lock_digest == lock, entry
     assert entry.frozen_lock_ref is not None

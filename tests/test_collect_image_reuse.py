@@ -609,7 +609,8 @@ def test_a_reuse_whose_entry_has_no_reference_freezes_in_the_reused_image(
     ``_39``."""
     from test_collect_cli import fake_providers as _fp
     from test_collect_cli import write_config as _wc
-    from test_collect_pipeline import History, good as _good
+    from test_collect_pipeline import History
+    from test_collect_pipeline import good as _good
 
     import assay.collect.registry as _registry
     from assay.testing.fake_testrunner import FakeTestRunner
@@ -659,7 +660,7 @@ def test_a_reuse_whose_entry_has_no_reference_freezes_in_the_reused_image(
     freeze_create = second.calls[1]
     assert BUILT in [str(one) for one in freeze_create.argv], freeze_create.argv
     # the rewrite lands under the entry's own key: one file, holding the reference
-    entry_files = list((tmp_path / "images").glob("*.json"))
+    entry_files = list((tmp_path / "catalog" / "images").glob("*.json"))
     assert len(entry_files) == 1 and entry_files[0].name != "None.json", entry_files
     import json
 

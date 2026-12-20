@@ -119,8 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit (the lock files of npm, cargo, Maven, Gradle, .NET, Go and the common spellings of
   the rest, named by spelling only — no package manager is run or parsed — with
   `environment.lockfiles` adding whole-path globs), so two candidates whose commits hold one
-  dependency set run the overlay once, and a pull that adds a dependency of its own gets it
-  installed. A non-zero exit, a timeout or a container that cannot start is the cheap path
+  dependency set run the overlay once — sequential candidates do; two same-lock candidates
+  in flight together each install, and the second to store wins the entry both can hit —
+  and a pull that adds a dependency of its own gets it installed. A non-zero exit, a timeout or a container that cannot start is the cheap path
   failing: a Dockerfile source's recipe image is rebuilt from its recipe and the overlay is
   tried once more; a second failure — or a first one on a source whose `environment.image` is
   prebuilt, which has no recipe to rebuild — rejects the candidate as `env_install`, with the
