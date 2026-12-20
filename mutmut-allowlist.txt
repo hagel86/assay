@@ -613,6 +613,7 @@ assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_50@a4a7061f: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_79@b3bd71f4: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
+assay.eval.run.x_run_compare__mutmut_6@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
 # eval.types: two defaults written out
 assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
@@ -670,10 +671,10 @@ assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 # eval.baseline: a new file, judged whole
 assay.eval.baseline.x_arm_fingerprint_of__mutmut_5@44f64579: an arm's fingerprint hashes the harness, model, params, prompt and limits, and none of the arm's own id, so id=None reads as the same fingerprint
-assay.eval.baseline.x_record_baseline__mutmut_136@a0576c0a: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
-assay.eval.baseline.x_record_baseline__mutmut_139@bad54b0b: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
-assay.eval.baseline.x_record_baseline__mutmut_140@39a7f5fc: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
-assay.eval.baseline.x_record_baseline__mutmut_100@d1b8b197: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.eval.baseline.x_record_baseline__mutmut_168@a0576c0a: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_171@bad54b0b: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_172@39a7f5fc: zip's strict check holds only for entries and trials of unequal length, and there is one planned trial per entry by construction
+assay.eval.baseline.x_record_baseline__mutmut_132@d1b8b197: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 # eval: a reason that is one line, a mark that says why, and the reading of both
 assay.eval.store.xǁEvalStoreǁsupersede__mutmut_61@f28fb490: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁsupersede__mutmut_62@88c51edd: SQLite reads a keyword or a table's name whatever its case
@@ -690,6 +691,8 @@ assay.eval.compare.x__holm_adjusted__mutmut_14@4e55f96f: holm returns one adjust
 assay.eval.compare.x__holm_adjusted__mutmut_16@9fdc5261: holm returns one adjusted p-value per p-value given, so the two zip arguments are always the same length and the strict flag can never fire
 assay.eval.compare.x__decided__mutmut_1@ea80db59: _decided runs only on pairs that carry statistics (delta, ci and mde all present), so the assert's condition holds however it is grouped
 assay.eval.compare.x__decided__mutmut_2@8128ba1b: _decided runs only on pairs that carry statistics (delta, ci and mde all present), so the assert's condition holds however it is grouped
+assay.eval.compare.x__pair__mutmut_177@464fd7ea: _decided replaces the verdict before the comparison leaves _pair, so the placeholder is never observable
+assay.eval.compare.x__pair__mutmut_193@3ce5e602: _decided sets p_adjusted from its argument, so the value the comparison is built with is never observable
 assay.eval.compare.x__correlation__mutmut_15@3d317181: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.compare.x__correlation__mutmut_16@bca3c482: the deviations sum to zero, so replacing a deviation by its sum with the mean adds a multiple of that zero to the covariance for every input
 assay.eval.drift.x__done__mutmut_3@1e7dd949: a trial that kept an outcome is done: the store writes the outcome as it finishes the trial and a requeue clears both together, so `or` selects the same trials as `and`
@@ -699,7 +702,7 @@ assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always s
 assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.web.eval_pages.x__trends_of__mutmut_84@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
-assay.web.eval_pages.x__trends_of__mutmut_130@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
+assay.web.eval_pages.x__trends_of__mutmut_132@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
 # eval.baseline on the page: what the record always carries, and what no quoting escapes
 assay.web.eval_extra.x_baseline_note__mutmut_4@2130c0a3: the piece is written only of a run whose baseline blob is there, so the fallback of the or is read nowhere
 assay.web.eval_extra.x_baseline_note__mutmut_24@7d025457: the record always carries the key, so the default of the get is read nowhere
@@ -716,9 +719,7 @@ assay.web.eval_extra.x_baseline_note__mutmut_59@9ed9942d: the record always carr
 assay.web.eval_extra.x_baseline_note__mutmut_62@234b082b: the record always carries the key, so the default of the get is read nowhere
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
-assay.eval.metrics.x_trends__mutmut_50@a25c4b44: a run that is a baseline holds only the human's arm and is read only where the baselines were asked for, so the second reading of the record changes nothing
 assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
-assay.eval.run.x_run_baseline_record__mutmut_34@9e8526c9: the record always writes the blob, so the fallback of the or is read nowhere
 assay.eval.run.x_run_baseline_show__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
 assay.web.eval_pages.x__run_row__mutmut_54@b2096818: quoting never escapes a letter, so a safe of letters keeps what no safe keeps
 
@@ -730,24 +731,26 @@ assay.eval.baseline.x__encodable__mutmut_3@775da3d8: a codec's name is case-inse
 assay.eval.report.x__scorecard__mutmut_10@aab00c96: get_run of nothing is nothing, so the branch is read nowhere
 assay.eval.report.x__scorecard__mutmut_25@b8ed2748: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
 assay.eval.report.x__scorecard__mutmut_26@8d28bcd9: every task the tests hold is labelled, so the name of an unlabelled tier is read nowhere
-assay.eval.report.x__scorecard__mutmut_34@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
-assay.eval.report.x__scorecard__mutmut_36@e4aad39a: no tier the tests hold is named all, so the comparison is read nowhere
-assay.eval.report.x__scorecard__mutmut_37@b37b6895: no tier the tests hold is named all, so the comparison is read nowhere
-assay.eval.report.x__scorecard__mutmut_93@7ebea640: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
-assay.eval.report.x__paired_of__mutmut_47@fcb228ca: the percentile ends of the difference vectors the tests hold sit in the same gaps of the resampled means at any resample count, so the count is read nowhere
-assay.eval.report.x__paired_of__mutmut_48@94e013e6: every run the tests hold was seeded 11, and that is the interval's own default, so the seed is read nowhere
-assay.eval.report.x__paired_of__mutmut_51@31bb793a: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
-assay.eval.report.x__paired_of__mutmut_54@31e7c1d1: the catalog is given by every call the tests make, and the stored blob says what the config at hand says, so the branch is read nowhere
-assay.eval.report.x__paired_of__mutmut_55@33ce506e: the catalog is given by every call the tests make, and the stored blob says what the config at hand says, so the branch is read nowhere
-assay.eval.report.x__paired_of__mutmut_56@1b2571ba: the catalog is given by every call the tests make, so the branch is read nowhere
-assay.eval.report.x__paired_of__mutmut_57@72878678: the stored configs the tests read hold no blocks, so what is handed to the reader is read nowhere
-assay.eval.report.x__paired_of__mutmut_60@f2cd1a43: the catalog is given by every call the tests make, and the stored blob says what the config at hand says, so the branch is read nowhere
-assay.eval.report.x__paired_of__mutmut_64@ef4dc1e2: the sign-flip test runs its exact form for differences of sixteen or fewer, which is every difference the tests hold, so the draws and their seed are read nowhere
-assay.eval.report.x__paired_of__mutmut_66@b157a71a: the sign-flip test runs its exact form for differences of sixteen or fewer, which is every difference the tests hold, so the draws and their seed are read nowhere
-assay.eval.report.x__paired_of__mutmut_67@95cd8911: the sign-flip test runs its exact form for differences of sixteen or fewer, which is every difference the tests hold, so the draws and their seed are read nowhere
+assay.eval.report.x__scorecard__mutmut_33@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
+assay.eval.report.x__scorecard__mutmut_35@e4aad39a: no tier the tests hold is named all, so the comparison is read nowhere
 assay.eval.report.x__cell_of__mutmut_2@b83d2697: a trial that is not done holds no outcome in every run the tests hold, so the second clause decides nothing
-assay.eval.report.x__cell_of__mutmut_34@bb63eb7d: the percentile ends of the score vectors the tests hold sit in the same gaps of the resampled means at any seed, so the seed is read nowhere
-assay.eval.report.x__cell_of__mutmut_36@bce8205d: the percentile ends of the score vectors the tests hold sit in the same gaps of the resampled means at any resample count, so the count is read nowhere
-assay.eval.report.x__cell_of__mutmut_37@327a5dab: every run the tests hold was seeded 11, and that is the interval's own default, so the seed is read nowhere
-assay.eval.report.x__cell_of__mutmut_42@34544a01: no trial the tests hold was crashed by the harness, so the crash scores are built of nothing
-assay.eval.report.x__cell_of__mutmut_58@c42d8ae0: a trial the tests hold reports both counts or neither, so the second clause decides nothing
+
+# the gate at e6a8b5c8 named these; read against the branch's code
+assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.eval_pages.x__trends_of__mutmut_26@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
+assay.web.eval_pages.x__trends_of__mutmut_36@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held
+
+# the helpers' equivalents, entered with the prints they measured at c7d5e735
+assay.eval.run.x_run_tasks__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+assay.eval.run.x_plan__mutmut_24@e9122595: the condition always slices, and tasks[:None] is the whole tuple as tasks is; with a limit given both slice alike, and nothing reads the tuple's identity
+assay.eval.run.x_run_replay__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+assay.eval.run.x_run_report__mutmut_4@c4ed7044: the stream condition made always true binds out to the stream given; every use is print(file=out) and file=None writes to sys.stdout, the object the original bound
+assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+# the review of the merged tree: equivalents read by nothing the tests can vary
+assay.web.eval_pages.x__trends_of__mutmut_1@f2b09bc5: the caller always passes what the query read as the flag, so the default is read nowhere
+assay.web.eval_pages.x__trends_of__mutmut_88@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
+assay.web.eval_pages.x__trends_of__mutmut_145@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
+assay.eval.baseline.x_read_results__mutmut_2@5314e8c7: the encoding named is the one the host reads by default wherever the tests run, and anything else a file is written in is refused
+assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
+assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
+assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case

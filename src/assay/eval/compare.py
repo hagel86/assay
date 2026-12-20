@@ -587,9 +587,10 @@ def _render_pair(cmp: Comparison, *, family: int | None) -> list[str]:
         if family is not None
         else ""
     )
-    lines = [
-        head,
-        *(f"  note: {cmp.note}" for _ in (0,) if cmp.note is not None),
+    lines = [head]
+    if cmp.note is not None:
+        lines.append(f"  note: {cmp.note}")
+    lines += [
         f"  tasks valid in both: {cmp.n_tasks}",
         f"  dropped from a ({len(cmp.dropped_a)}): {_names(cmp.dropped_a)}",
         f"  dropped from b ({len(cmp.dropped_b)}): {_names(cmp.dropped_b)}",

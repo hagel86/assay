@@ -99,6 +99,11 @@ def test_the_ratio_is_na_where_either_side_is_not_measured(
     assert time_ratio(arm, human) == "NA"
 
 
+def test_the_ratio_is_na_where_a_time_is_zero() -> None:
+    assert time_ratio(30.0, 0.0) == "NA"
+    assert time_ratio(0.0, 30.0) == "NA"
+
+
 # --- the reader ----------------------------------------------------------------------------------
 
 READER_DOCS = st.recursive(
@@ -140,3 +145,23 @@ def test_the_results_reader_raises_nothing_but_a_baseline_error(payload: bytes) 
             read_results(path)
         except BaselineError:
             pass
+
+
+@settings(max_examples=100, deadline=None)
+@given(READER_PAYLOADS)
+def test_the_baseline_record_reader_raises_nothing_but_a_baseline_error(payload: bytes) -> None:
+    """Whatever a host writes into ``baseline_json``, reading it ends in a record or a
+    BaselineError naming the run — never a KeyError, a TypeError or a traceback."""
+    from assay.eval.baseline import read_record
+
+    payload_text = payload.decode("utf-8", "replace") if isinstance(payload, bytes) else payload
+    try:
+        held = json.loads(payload_text)
+    except ValueError:
+        held = payload_text
+    try:
+        read_record("run-1", held if isinstance(held, str) else json.dumps(held))
+    except BaselineError:
+        return
+    assert isinstance(held, dict)
+    assert isinstance(held.get("label"), str)

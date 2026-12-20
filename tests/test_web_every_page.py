@@ -539,6 +539,7 @@ KINDS = (
     "tool-calls",
     "trends",
     "scorecard",
+    "scorecard-paired",
     "tiers",
     "alerts",
 )  # what a table's class names it by

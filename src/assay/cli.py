@@ -493,10 +493,10 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
         "--config", required=True, metavar="FILE", help="assay-eval.yaml path"
     )
     baseline_record.add_argument(
-        "--file", required=True, dest="file", metavar="RESULTS.json", help="the person's results"
+        "--file", required=True, metavar="RESULTS.json", help="the person's results"
     )
     baseline_record.add_argument("--label", required=True, metavar="TEXT", help="what it is")
-    baseline_record.add_argument("--by", default=None, metavar="NAME", help="who recorded it")
+    baseline_record.add_argument("--by", metavar="NAME", help="who recorded it")
     baseline_record.add_argument("--json", dest="as_json", action="store_true")
     baseline_show = baseline_commands.add_parser("show", help="what a baseline run holds")
     baseline_show.add_argument("run_id", metavar="RUN_ID")
@@ -507,20 +507,16 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 
     eval_report.add_argument(
         "--baseline",
-        dest="baseline",
-        default=None,
         metavar="RUN_ID",
-        help="the baseline run the scorecard reads (default: the newest of the same task set)",
+        help="the baseline run the scorecard reads (default: the newest standing one)",
     )
     eval_report.add_argument(
         "--no-baseline",
-        dest="no_baseline",
         action="store_true",
         help="print no Human column",
     )
     eval_compare.add_argument(
         "--no-baseline",
-        dest="no_baseline",
         action="store_true",
         help="leave the matching baseline's arm out",
     )

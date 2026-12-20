@@ -108,8 +108,12 @@ def _seed(tmp_path: Path, clock: FakeClock | None = None) -> Path:
     return cat_dir
 
 
-def _doc(cat_dir: Path) -> dict[str, Any]:
-    return {
+TOKEN_ENV = "ASSAY_BASELINE_TOKEN_OF_THE_TEST"
+TOKEN = "sk-" + "0123456789abcdef" * 2
+
+
+def _doc(cat_dir: Path, *, with_cred: bool = False) -> dict[str, Any]:
+    doc: dict[str, Any] = {
         "schema_version": 1,
         "catalog": f"file://{cat_dir}",
         "workdir": "/tmp/assay-baseline-work",
@@ -119,10 +123,20 @@ def _doc(cat_dir: Path) -> dict[str, Any]:
         "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
         "arms": [{"id": "arm-a", "harness": "fake", "model": "m1"}],
     }
+    if with_cred:
+        doc["budget"].update(max_tokens=1_000_000, max_tokens_per_trial=100_000)
+        doc["credentials"] = {
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.example.com"],
+                "source_env": TOKEN_ENV,
+            }
+        }
+    return doc
 
 
-def _cfg(cat_dir: Path) -> EvalConfig:
-    return parse_eval_config(_doc(cat_dir))
+def _cfg(cat_dir: Path, *, with_cred: bool = False) -> EvalConfig:
+    return parse_eval_config(_doc(cat_dir, with_cred=with_cred))
 
 
 def _open(cat_dir: Path) -> EvalStore:
@@ -344,9 +358,54 @@ def test_a_label_of_more_than_500_characters_refuses_the_record(tmp_path: Path) 
         _record(tmp_path, label="x" * 501)
 
 
-def test_a_label_that_is_blank_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(BaselineError, match=r"^say a label that survives a strip$"):
-        _record(tmp_path, label="   ")
+def test_a_recorder_of_two_lines_or_of_more_than_the_bound_is_refused(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(BaselineError, match="at most"):
+        _record(tmp_path, label=LABEL, by="a" * 501)
+    with pytest.raises(BaselineError, match="one line"):
+        _record(tmp_path, label=LABEL, by="hana\nmalory")
+    assert _open(tmp_path / "cat").list_runs() == ()
+
+
+def test_the_label_and_the_recorder_are_scrubbed_of_the_configs_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    cat_dir = _seed(tmp_path)
+    entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(cat_dir, with_cred=True)
+        run_id = record_baseline(
+            EvalStore(cat),
+            cat,
+            config,
+            _selection(cat_dir),
+            entries,
+            label=f"the person {TOKEN}",
+            by=f"hana {TOKEN}",
+        )
+        run = EvalStore(cat).get_run(run_id)
+        assert run is not None
+        baseline = json.loads(run.baseline_json or "{}")
+        assert baseline["label"] == "the person ***"
+        assert baseline["by"] == "hana ***"
+        assert TOKEN not in (run.baseline_json or "")
+
+
+def test_a_label_of_the_bound_itself_is_recorded_whole(tmp_path: Path) -> None:
+    run_id = _record(tmp_path, label="x" * 500)
+    run = _open(tmp_path / "cat").get_run(run_id)
+    assert run is not None
+    assert json.loads(run.baseline_json or "{}")["label"] == "x" * 500
+
+
+def test_a_label_that_is_blank_or_no_text_at_all_is_refused(tmp_path: Path) -> None:
+    from typing import Any, cast
+
+    for label in ("   ", cast(Any, 5)):
+        with pytest.raises(BaselineError, match=r"^say a label that survives a strip$"):
+            _record(tmp_path, label=label)
 
 
 def test_a_label_that_is_no_one_line_of_text_refuses_the_record(tmp_path: Path) -> None:
@@ -729,6 +788,51 @@ def test_the_command_records_the_id_line_as_it_is_asked(tmp_path: Path) -> None:
         assert held is not None
         baseline = json.loads(held.baseline_json or "{}")
     assert baseline["label"] == LABEL
+
+
+def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose ``baseline_json`` was written by anything other than the record
+    command is refused in one line naming the run — the blob is bytes a host can write."""
+    cat_dir = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        config = _cfg(cat_dir)
+        from assay.eval.config import config_hash_without_budget, eval_config_hash
+        from assay.eval.store import EvalArm
+        from assay.eval.types import canonical_json
+
+        store.create_run(
+            run_id="blob-run",
+            config_hash=eval_config_hash(config),
+            config_hash_no_budget=config_hash_without_budget(config),
+            config_blob=cat.put_blob(canonical_json(config).encode("utf-8")),
+            task_set_hash=task_set_hash(_selection(cat_dir).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps({"tasks": 2, "passed": 1}),
+        )
+        store.add_arm(EvalArm("blob-run", "human", HASH, "human", "", None, None, "human", "{}"))
+
+    for blob in ('{"tasks": 2, "passed": 1}', "not json", "[]"):
+        with FileCatalog(cat_dir) as cat:
+            store = EvalStore(cat)
+            with cat.transaction() as conn:
+                conn.execute(
+                    "UPDATE eval_runs SET baseline_json = ? WHERE run_id = 'blob-run'", (blob,)
+                )
+        code = cli.main(
+            ["eval", "baseline", "show", "blob-run", "--config", str(tmp_path / "assay-eval.yaml")]
+        )
+        assert code == 1
+        err = capsys.readouterr().err
+        assert len(err.splitlines()) == 1 and err.startswith("assay: "), err
+        assert "blob-run" in err
 
 
 def test_show_names_its_refusals_exactly(

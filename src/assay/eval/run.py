@@ -1141,8 +1141,11 @@ def _with_baseline_arm(store: EvalStore, refs: list[ArmRef]) -> list[ArmRef]:
             continue
         if any(ref.run_id == one.run_id for ref in refs):
             return refs
-        named = next((ref for ref in refs if store.get_run(ref.run_id)), None)
-        if named is not None and store.get_run(named.run_id).task_set_hash == one.task_set_hash:  # type: ignore[union-attr]
+        named = next(
+            (store.get_run(ref.run_id) for ref in refs if store.get_run(ref.run_id) is not None),
+            None,
+        )
+        if named is not None and named.task_set_hash == one.task_set_hash:
             return [*refs, ArmRef(one.run_id, "human")]
     return refs
 
@@ -1248,7 +1251,10 @@ def run_baseline_record(
             run_id = record_baseline(
                 store, cat, config, select_tasks(cat, config), entries, label=label, by=by
             )
-            baseline = json.loads(store.get_run(run_id).baseline_json or "{}")  # type: ignore[union-attr]
+            from assay.eval.baseline import read_record
+
+            held_run = store.get_run(run_id)
+            baseline = read_record(run_id, held_run.baseline_json if held_run else None)
         except BaselineError as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
@@ -1294,7 +1300,13 @@ def run_baseline_show(
                 file=sys.stderr,
             )
             return 1
-        baseline = json.loads(run.baseline_json)
+        from assay.eval.baseline import BaselineError, read_record
+
+        try:
+            baseline = read_record(run_id, run.baseline_json)
+        except BaselineError as exc:
+            print(f"assay: {exc}", file=sys.stderr)
+            return 1
     if as_json:
         print(json.dumps(baseline, indent=2), file=out)
     else:

@@ -13,6 +13,7 @@ import math
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from assay import __version__
 from assay.catalog.store import FileCatalog
@@ -139,6 +140,14 @@ def record_baseline(
     anything is written, and so does a label that is no one short line of text or a
     label or recorder that cannot be stored as text.
     """
+    from assay.config.redact import scrub
+    from assay.eval.run import known_secrets
+
+    # The config's resolved credential values are scrubbed from both, as a mark's
+    # reason is: free text beside a config is where a secret leaks from.
+    secrets = known_secrets(config)
+    label = scrub(label, secrets)
+    by = scrub(by, secrets) if by is not None else by
     if not isinstance(label, str) or label.strip() == "":
         raise BaselineError("say a label that survives a strip")
     stripped = label.strip()
@@ -148,8 +157,17 @@ def record_baseline(
         raise BaselineError(f"say a label that is one line of at most {_LABEL_LIMIT} characters")
     if not _encodable(stripped):
         raise BaselineError("the label cannot be stored as text")
-    if by is not None and not _encodable(by):
-        raise BaselineError("the recorder cannot be stored as text")
+    if by is not None:
+        held = by.strip()
+        if len(held) > _LABEL_LIMIT or any(
+            ord(one) < 32 or 127 <= ord(one) <= 159 or one in "\u2028\u2029" for one in held
+        ):
+            raise BaselineError(
+                f"say a recorder that is one line of at most {_LABEL_LIMIT} characters"
+            )
+        if not _encodable(held):
+            raise BaselineError("the recorder cannot be stored as text")
+        by = held
     selected = {task.task_id for task in selection.tasks}
     unknown = next((one.task_id for one in entries if one.task_id not in selected), None)
     if unknown is not None:
@@ -201,6 +219,26 @@ def record_baseline(
             agent_wall_seconds=one.active_seconds,
         )
     return run_id
+
+
+def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
+    """The baseline record a run carries, as the commands read it: a JSON object with the
+    label, the recorder, the instant and the counts. Anything else a host can write in
+    the column is refused naming the run — a list, a string that is no JSON, a record
+    that misses its label."""
+    if blob is not None:
+        try:
+            held = json.loads(blob)
+        except ValueError:
+            raise BaselineError(f"run {run_id!r} holds a baseline that is no JSON") from None
+        if (
+            isinstance(held, dict)
+            and isinstance(held.get("label"), str)
+            and isinstance(held.get("tasks"), int)
+            and isinstance(held.get("passed"), int)
+        ):
+            return held
+    raise BaselineError(f"run {run_id!r} holds no baseline record the commands can read")
 
 
 def arm_fingerprint_of(config: EvalConfig) -> str:
