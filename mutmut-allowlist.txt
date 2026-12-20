@@ -715,7 +715,6 @@ assay.eval.baseline.x__encodable__mutmut_3@775da3d8: a codec's name is case-inse
 
 # eval.report: the scorecard's wiring the tests cannot reach, and interval ends that no count or seed moves
 assay.eval.report.x__scorecard__mutmut_10@aab00c96: get_run of nothing is nothing, so the branch is read nowhere
-assay.eval.report.x__scorecard__mutmut_33@a0bf54cf: no tier of the runs the tests hold is empty and the whole set is never empty, so the second clause decides nothing
 
 # the gate at e6a8b5c8 named these; read against the branch's code
 assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
@@ -732,7 +731,6 @@ assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insens
 assay.web.eval_pages.x__trends_of__mutmut_87@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
 assay.web.eval_pages.x__trends_of__mutmut_144@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
-assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case
 assay.eval.run.x_run_baseline_record__mutmut_34@d2bf190e: the record command reads back only the blob it just wrote through record_baseline — the blob is valid at that point, so the run id in the reader's refusal text is read nowhere
 assay.eval.run.x_run_baseline_show__mutmut_33@f480cd38: a superseded run always carries both the instant and the reason, so the or holds whenever and does
