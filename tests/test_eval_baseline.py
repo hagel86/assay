@@ -842,6 +842,18 @@ def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
     ]
 
 
+def test_show_of_a_run_the_store_does_not_hold_is_one_line_naming_the_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cat_dir = _seed(tmp_path)
+    code = cli.main(
+        ["eval", "baseline", "show", "no-such-run", "--config", str(tmp_path / "assay-eval.yaml")]
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "no-such-run" in err
+
+
 def test_a_baseline_blob_that_is_no_record_is_refused_naming_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -738,3 +738,5 @@ assay.eval.baseline.x_read_results__mutmut_2@5314e8c7: the encoding named is the
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
 assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case
+assay.eval.run.x_run_baseline_record__mutmut_33@7f1d1caf: the run the command just recorded is the only run it reads back, so the id the refusal names is never read where the tests hold a blob to refuse
+assay.eval.run.x_run_baseline_record__mutmut_38@886a81ad: the run the command just recorded is always held by the store, so the fallback to None is read nowhere
