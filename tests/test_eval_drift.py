@@ -812,3 +812,29 @@ def test_the_section_carries_the_notes_of_a_run_with_no_alert(tmp_path: Path) ->
         "run-2:arm-a moved -22.9 points against run-1, wider than its spread could have"
         " detected: no alert"
     )
+
+
+def test_the_section_carries_two_notes_of_a_run_with_no_alert(tmp_path: Path) -> None:
+    """A run that holds two notes and no alert — a movement its spread could not have
+    detected, and a rise in broken trials whose exact p is over the level — has both
+    said under the word that no drift alert was found."""
+    from assay.eval.drift import drift_section
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["infra"] + ["failed"] * 6 + ["passed"] * 3)
+    said = drift_section(
+        EvalStore(FileCatalog(cat_dir)), config, "run-2", catalog=FileCatalog(cat_dir)
+    )
+    assert said == (
+        "Alerts\nno drift alert against run run-2\n"
+        "run-2:arm-a moved -66.7 points against run-1, wider than its spread could have"
+        " detected: no alert\n"
+        "run-2:arm-a drifted against run-1, and the family-adjusted p of 1.0000 is over"
+        " the level"
+    )
