@@ -1072,6 +1072,43 @@ def test_trends_asked_gives_the_human_a_series_of_its_own(tmp_path: Path) -> Non
     assert sorted(one.name for one in found.series) == ["human", "m1"]
 
 
+def test_trends_asked_reads_a_record_with_the_arm_it_stands_on(tmp_path: Path) -> None:
+    """A record alone does not make a run the human: the store holds, as a row written
+    other than by the recorder, a run that carries a baseline record on an agent's arm —
+    and asked for baselines it stands in that arm's series by its model, not in the
+    human's. The record and the arm are read together, or the run is nobody's."""
+    from assay.eval.metrics import trends
+
+    cat_dir = _seed(tmp_path, "run-2")
+    with FileCatalog(cat_dir) as cat:
+        store = EvalStore(cat)
+        store.create_run(
+            run_id="half-marked",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+            baseline_json='{"at": "2026-12-18T12:00:00+00:00", "by": null, "label": "a person",'
+            ' "passed": 1, "tasks": 1}',
+        )
+        store.add_arm(EvalArm("half-marked", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        (trial,) = store.plan_trials("half-marked", [("arm-a", "t0", 0)])
+        store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("half-marked", "finished")
+
+        found = trends(store, cat, _cfg(cat_dir), (HASH, HASH), "model", "fake", baselines=True)
+
+    assert [one.name for one in found.series] == ["m1"]
+    assert sorted(moment.run.run_id for moment in found.series[0].moments) == [
+        "half-marked",
+        "run-2",
+    ]
+
+
 def test_trends_counts_what_the_cap_cut_of_each_arm(tmp_path: Path) -> None:
     """Each arm's moment says how many of its own trials the per-trial token cap stopped:
     the capped arm's one, the other arm's none."""
