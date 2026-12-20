@@ -490,7 +490,7 @@ def test_a_config_of_one_permutation_flips_the_call(tmp_path: Path) -> None:
     import statistics
 
     from assay.eval.compare import BETTER, BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
-    from assay.eval.paired import paired_bootstrap_ci, sign_flip_test
+    from assay.eval.paired import sign_flip_test
     from assay.eval.report import _valid_scores
 
     cat_dir, baseline = _seed_many(tmp_path, count=24, human_passed=False)
@@ -505,7 +505,7 @@ def test_a_config_of_one_permutation_flips_the_call(tmp_path: Path) -> None:
         )
         assert config.stats.permutations == 1
         store = EvalStore(cat)
-        from assay.eval.tasks import select_tasks, task_set_hash
+        from assay.eval.tasks import select_tasks
 
         all_tasks = select_tasks(cat, config).tasks
         names = [one.task_id for one in all_tasks]
