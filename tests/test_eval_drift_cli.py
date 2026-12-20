@@ -57,8 +57,8 @@ def _write_config(tmp_path: Path, cat_dir: Path) -> Path:
 def test_the_command_says_one_line_per_alert_then_the_notes(
     tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_config(tmp_path, dropper)
-    code = cli.main(["eval", "drift", "--config", str(config)])
+    config_path = _write_config(tmp_path, dropper)
+    code = cli.main(["eval", "drift", "--config", str(config_path)])
     out = capsys.readouterr()
     assert code == 0
     lines = out.out.splitlines()
@@ -74,8 +74,8 @@ def test_the_command_json_carries_the_same_numbers(
 ) -> None:
     import json
 
-    config = _write_config(tmp_path, dropper)
-    code = cli.main(["eval", "drift", "--config", str(config), "--json"])
+    config_path = _write_config(tmp_path, dropper)
+    code = cli.main(["eval", "drift", "--config", str(config_path), "--json"])
     out = capsys.readouterr()
     assert code == 0
     carried = json.loads(out.out)
@@ -91,8 +91,8 @@ def test_the_command_json_carries_the_same_numbers(
 def test_fail_on_alert_exits_one_while_there_is_one(
     tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_config(tmp_path, dropper)
-    assert cli.main(["eval", "drift", "--config", str(config), "--fail-on-alert"]) == 1
+    config_path = _write_config(tmp_path, dropper)
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--fail-on-alert"]) == 1
 
 
 def test_a_quiet_catalog_exits_zero_and_says_nothing(
@@ -104,8 +104,8 @@ def test_a_quiet_catalog_exits_zero_and_says_nothing(
         store = EvalStore(cat)
         config = load_eval_config(tmp_path / "assay-eval.yaml")
         _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 5 + ["failed"] * 5)
-    config = _write_config(tmp_path, cat_dir)
-    assert cli.main(["eval", "drift", "--config", str(config), "--json"]) == 0
+    config_path = _write_config(tmp_path, cat_dir)
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--json"]) == 0
     import json
 
     carried = json.loads(capsys.readouterr().out)
@@ -125,10 +125,12 @@ def test_the_command_reads_only_the_runs_named(
         _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 9 + ["failed"])
         clock.advance(timedelta(minutes=1))
         _arm_run(store, cat, config, "run-3", "arm-a", ["passed"] * 2 + ["failed"] * 8)
-    config = _write_config(tmp_path, cat_dir)
+    config_path = _write_config(tmp_path, cat_dir)
     import json
 
-    assert cli.main(["eval", "drift", "--config", str(config), "--json", "--run", "run-3"]) == 0
+    assert (
+        cli.main(["eval", "drift", "--config", str(config_path), "--json", "--run", "run-3"]) == 0
+    )
     carried = json.loads(capsys.readouterr().out)
     assert [one["run_id"] for one in carried["alerts"]] == ["run-3"]
     # run-2 was not named, but it stands in the chain: run-3 reads against it.
@@ -138,13 +140,11 @@ def test_the_command_reads_only_the_runs_named(
 def test_the_report_prints_the_alerts_of_the_runs_own_group(
     tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_config(tmp_path, dropper)
-    assert cli.main(["eval", "report", "run-2", "--config", str(config)]) == 0
+    config_path = _write_config(tmp_path, dropper)
+    assert cli.main(["eval", "report", "run-2", "--config", str(config_path)]) == 0
     said = capsys.readouterr().out
     assert "Alerts" in said
-    assert (
-        "pass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points" in said
-    )
+    assert "pass_rate_drift: run-2:arm-a drifted worse against run-1 by -70.0 points" in said
 
 
 def test_the_report_of_a_run_with_no_baseline_says_nothing_of_drift(
@@ -158,13 +158,13 @@ def test_the_report_of_a_run_with_no_baseline_says_nothing_of_drift(
         store = EvalStore(cat)
         config = load_eval_config(tmp_path / "assay-eval.yaml")
         _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 9 + ["failed"])
-    config = _write_config(tmp_path, cat_dir)
+    config_path = _write_config(tmp_path, cat_dir)
     import io
 
     from assay.eval.run import run_report
 
     held = io.StringIO()
-    code = run_report(load_eval_config(config), "run-1", stream=held)
+    code = run_report(load_eval_config(config_path), "run-1", stream=held)
     said = held.getvalue()
     assert code == 0
     assert "Alerts" not in said
@@ -179,13 +179,13 @@ def test_the_report_of_a_tied_run_says_no_drift_alert(tmp_path: Path) -> None:
         _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 9 + ["failed"])
         clock.advance(timedelta(minutes=1))
         _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 9 + ["failed"])
-    config = _write_config(tmp_path, cat_dir)
+    config_path = _write_config(tmp_path, cat_dir)
     import io
 
     from assay.eval.run import run_report
 
     held = io.StringIO()
-    code = run_report(load_eval_config(config), "run-2", stream=held)
+    code = run_report(load_eval_config(config_path), "run-2", stream=held)
     said = held.getvalue()
     assert code == 0
     assert "no drift alert against run run-2" in said
@@ -198,13 +198,13 @@ def test_the_report_of_a_run_with_no_baseline_says_nothing_of_alerts(tmp_path: P
         store = EvalStore(cat)
         config = load_eval_config(tmp_path / "assay-eval.yaml")
         _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
-    config = _write_config(tmp_path, cat_dir)
+    config_path = _write_config(tmp_path, cat_dir)
     import io
 
     from assay.eval.run import run_report
 
     held = io.StringIO()
-    code = run_report(load_eval_config(config), "run-1", stream=held)
+    code = run_report(load_eval_config(config_path), "run-1", stream=held)
     said = held.getvalue()
     assert code == 0
     assert "Alerts" not in said

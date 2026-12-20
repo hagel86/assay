@@ -20,7 +20,7 @@ from assay.eval.store import EvalStore
 from assay.types import Outcome
 
 
-def _broken(paired_site, tmp_path: Path) -> None:
+def _broken(paired_site: Site, tmp_path: Path) -> None:
     """One more finished run of the arm the site's run holds — of the same fingerprint,
     task set and setup — holding two broken trials of its ten: a fifth, over the tenth
     the config allows, which the drift reader alerts with or without a baseline."""
