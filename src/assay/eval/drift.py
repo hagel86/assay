@@ -214,16 +214,13 @@ def _read(
     notes: list[DriftNote] = []
     candidates: list[tuple[str, str, str, str | None, float, dict[str, Any]]] = []
     alerts: list[DriftAlert] = []
-    trials_of: dict[str, tuple[Any, ...]] = {}
 
     # the bound says so of every run the reading measures, with or without a baseline
     bound = stats_settings({}, config).max_excluded_share
     for one in entities:
         if watched is not None and one.run.run_id not in watched:
             continue
-        trials = store.trials(one.run.run_id)
-        trials_of[one.run.run_id] = trials
-        share = _broken_share(trials)
+        share = _broken_share(store.trials(one.run.run_id))
         if share is not None and share > bound:
             alerts.append(
                 DriftAlert(
@@ -251,12 +248,10 @@ def _read(
         stored = stats_settings(blob, config)
         seed = after.run.seed
 
-        if before.run.run_id in trials_of:
-            base_trials = trials_of[before.run.run_id]
-        else:
-            base_trials = store.trials(before.run.run_id)
-            trials_of[before.run.run_id] = base_trials
-        run_trials = trials_of[after.run.run_id]
+        # the pair reads the two arms' own trials: a run's other arms held what they
+        # held, and no word of it is this pair's
+        base_trials = store.trials(before.run.run_id, arm_id=before.arm.arm_id)
+        run_trials = store.trials(after.run.run_id, arm_id=after.arm.arm_id)
         base_share = _broken_share(base_trials)
         run_share = _broken_share(run_trials)
 
