@@ -67,3 +67,33 @@ def test_the_panel_is_read_by_the_walker(paired: Site, tmp_path: Path) -> None:
         ' aria-labelledby="alerts-caption">' in page
     )
     assert '<caption id="alerts-caption">Alerts</caption>' in page
+
+
+def test_the_panel_escapes_a_hostile_baseline_and_encodes_its_link(
+    site: Site, tmp_path: Path
+) -> None:
+    """A run read against a baseline whose id is markup: the id reaches the panel as
+    text and its link's href as the percent-encoded id, and nothing of it is read as
+    the page's own."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    other = "sha256:" + "b" * 64  # a task set of the pair's own, so no other run joins it
+    names = [f"github:acme/quiet:{number}" for number in range(10)]
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, '<x>"y', (ARM_A,), status="finished", task_set=other, prompt=other
+        )
+        for name in names:
+            planned = store.plan_trials('<x>"y', [(ARM_A, name, 0)])
+            store.finish_trial(planned[0].trial_id, Outcome.PASSED)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(hours=1))) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "after", (ARM_A,), status="finished", task_set=other, prompt=other
+        )
+        for name in names:
+            planned = store.plan_trials("after", [(ARM_A, name, 0)])
+            store.finish_trial(planned[0].trial_id, Outcome.FAILED_TESTS)
+    page = site.get("/eval/run/after").text
+    assert '<a href="/eval/run/%3Cx%3E%22y">&lt;x&gt;&quot;y</a>' in page
+    assert '<x>"y' not in page

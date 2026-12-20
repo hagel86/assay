@@ -52,6 +52,7 @@ from test_web_eval_pages import (
     RUN,
     eval_runs,
     hostile_runs,
+    make_run,
     review_app,
     trial_path,
     write_eval_config,
@@ -212,6 +213,7 @@ def pages(site: Site, catalog: Path) -> list[tuple[str, Reply]]:
         "/eval/",
         f"/eval/run/{RUN}",
         f"/eval/run/{DAY}",
+        "/eval/run/alerts-1",
         "/eval/run/no-such-run",
         trial_path(),
         trial_path(RUN, ARM_B, OTHER),
@@ -315,6 +317,12 @@ def evals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Sit
         )
         (trial,) = store.plan_trials("person-2026-12-19", [("human", TASK_ID, 0)])
         store.finish_trial(trial.trial_id, Outcome.PASSED, agent_wall_seconds=60.0)
+        # a finished run whose trials broke twice of three: over the share the config
+        # allows, so the drift reader alerts it and its page carries the Alerts panel
+        make_run(store, cat, config, "alerts-1", (ARM_A,), status="finished")
+        for epoch, outcome in enumerate((Outcome.INFRA_ERROR, Outcome.INFRA_ERROR, Outcome.PASSED)):
+            (held,) = store.plan_trials("alerts-1", [(ARM_A, TASK_ID, epoch)])
+            store.finish_trial(held.trial_id, outcome)
     with served(review_app(root, config)) as running:
         yield running, root / CATALOG
 
@@ -532,6 +540,7 @@ KINDS = (
     "trends",
     "scorecard",
     "tiers",
+    "alerts",
 )  # what a table's class names it by
 
 
