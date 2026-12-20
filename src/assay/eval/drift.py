@@ -24,6 +24,7 @@ a baseline too small to compare, are notes and never alerts."""
 from __future__ import annotations
 
 import math
+import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -31,6 +32,7 @@ from typing import Any
 from assay.catalog.store import FileCatalog
 from assay.eval.paired import holm, mcnemar_exact, mde, paired_bootstrap_ci, sign_flip_test
 from assay.eval.setup import as_compared, setup_known
+from assay.eval.stats import task_scores
 from assay.eval.store import EvalArm, EvalRun, EvalStore, EvalStoreError
 from assay.eval.types import EvalConfig
 from assay.types import Outcome
@@ -147,18 +149,6 @@ def _entities(store: EvalStore) -> list[_Entity]:
             found.append(_Entity(read, arm, read.setup_hash))
     found.sort(key=lambda one: (one.run.created_at, one.run.run_id))
     return found
-
-
-def _valid_scores(trials: tuple[Any, ...]) -> dict[str, float]:
-    """Per-task pass fraction over the trials that finished saying what the patch did."""
-    by_task: dict[str, list[float]] = {}
-    for one in trials:
-        if one.status != "done" or one.outcome is None or one.outcome in _BROKEN:
-            continue
-        by_task.setdefault(one.task_id, []).append(
-            1.0 if one.outcome == Outcome.PASSED.value else 0.0
-        )
-    return {name: sum(ones) / len(ones) for name, ones in by_task.items()}
 
 
 def _broken_share(trials: tuple[Any, ...]) -> float | None:
@@ -284,8 +274,8 @@ def _read(
         base_share = _broken_share(base_trials)
         run_share = _broken_share(run_trials)
 
-        base_scores = _valid_scores(base_trials)
-        run_scores = _valid_scores(run_trials)
+        base_scores = task_scores(base_trials)
+        run_scores = task_scores(run_trials)
         common = sorted(set(base_scores) & set(run_scores))
         if not common or not base_scores:
             notes.append(
@@ -322,7 +312,7 @@ def _read(
                 p_raw = sign_flip_test(d, draws=stored.permutations, seed=seed)
             except StatsError:
                 p_raw = 1.0
-            mde_value = (_Z_975 + _Z_80) * _pstdev(d) / (n**0.5)
+            mde_value = (_Z_975 + _Z_80) * statistics.pstdev(d) / (n**0.5)
         from assay.eval.compare import BETTER_BUT_UNDERPOWERED, TIE, decide_verdict
 
         verdict, side = decide_verdict(delta, ci, p_raw, mde_value)
@@ -478,15 +468,6 @@ def drift_section(
             said += "\n" + "\n".join(one.said for one in told)
         return said
     return None
-
-
-def _pstdev(d: Sequence[float]) -> float:
-    """The population standard deviation of the differences, 0.0 where they all stand."""
-    if not d:
-        return 0.0
-    mean = sum(d) / len(d)
-    said: float = (sum((one - mean) ** 2 for one in d) / len(d)) ** 0.5
-    return said
 
 
 def _done(trials: tuple[Any, ...]) -> int:
