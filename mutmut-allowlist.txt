@@ -149,10 +149,10 @@ assay.docker.x_streaming_runner_bytes__mutmut_19@b80f7e0a: the drain ends at the
 assay.docker.x_streaming_runner_bytes__mutmut_22@ea2f126a: at a spent budget the mutant appends an empty read and flags the truncation, as the original's else branch flags it; an empty read joins to nothing
 assay.docker.x_streaming_runner_bytes__mutmut_74@fc8a99d4: Popen opens a stdin pipe exactly when a payload was asked for, so the two conditions are one
 assay.docker.x_streaming_runner_bytes__mutmut_85@096f20b5: None is as false as False where timed_out is read
-assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
-assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
-assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
-assay.docker.x_streaming_runner_bytes__mutmut_107@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
+assay.docker.x_streaming_runner_bytes__mutmut_92@a4880f46: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named, so the third never meets the error that passes
+assay.docker.x_streaming_runner_bytes__mutmut_93@e217bcc0: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_94@4c0ea1ec: PermissionError is an OSError, so naming it or not suppresses the same errors
+assay.docker.x_streaming_runner_bytes__mutmut_95@06881147: killpg(pid, SIGKILL) raises only ESRCH (ProcessLookupError) or EPERM (PermissionError), and both stay named
 assay.docker.x_streaming_runner_bytes__mutmut_104@a4880f46: the interrupt's kill: killpg(pid, SIGKILL) raises only ESRCH or EPERM, the first two exceptions named
 assay.docker.x_streaming_runner_bytes__mutmut_105@e217bcc0: the interrupt's kill: ProcessLookupError is an OSError, so naming it or not suppresses the same errors
 assay.docker.x_streaming_runner_bytes__mutmut_106@4c0ea1ec: the interrupt's kill: PermissionError is an OSError, so naming it or not suppresses the same errors
