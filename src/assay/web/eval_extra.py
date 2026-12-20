@@ -77,7 +77,7 @@ def baseline_note(t: Pen, run: EvalRun, tiers: Sequence[tuple[str, float]]) -> s
     said = '<p class="warning">This run is a human baseline.</p>\n' + _BASELINE_NOTE.format(
         label=t(baseline.get("label", "")),
         by=t(baseline.get("by") or "nobody recorded"),
-        at=t(baseline.get("at", "")),
+        at=t(baseline["at"]),
         tasks=t(str(baseline.get("tasks", 0))),
         passed=t(str(baseline.get("passed", 0))),
         tiers=tiers_block(t, tiers),

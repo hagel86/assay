@@ -76,7 +76,12 @@ def test_a_record_taken_renders_its_facts_and_their_fallbacks() -> None:
     """A record the reader takes renders the warning and the facts: label, recorder,
     instant, the two counts, each as the record holds it. Where the record names no
     recorder — the none the recorder writes when nobody is named — the note says
-    nobody recorded it, and the instant stands as the record holds it."""
+    nobody recorded it, and the instant stands as the record holds it.
+
+    Kills assay.web.eval_extra.x_baseline_note__mutmut_42 (the fallback wrapped in
+    XX) and _43 (the fallback recased) — the fallbacks only a record that names no
+    recorder reaches — and, with the record above, _44 (the instant read as None),
+    _45 (the instant's key as XXatXX) and _46 (the key recased)."""
     whole = _run(
         json.dumps({"label": "a person", "by": "hana", "at": _NOW, "tasks": 2, "passed": 1})
     )
@@ -90,9 +95,7 @@ def test_a_record_taken_renders_its_facts_and_their_fallbacks() -> None:
         "<dt>Passed</dt><dd>1</dd>\n"
         "</dl>\n"
     )
-    bare = _run(
-        json.dumps({"label": "a person", "by": None, "at": _NOW, "tasks": 2, "passed": 1})
-    )
+    bare = _run(json.dumps({"label": "a person", "by": None, "at": _NOW, "tasks": 2, "passed": 1}))
     assert baseline_note(_T, bare, ()) == (
         '<p class="warning">This run is a human baseline.</p>\n'
         "<dl>\n"
