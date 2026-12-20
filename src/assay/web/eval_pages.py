@@ -1952,7 +1952,7 @@ def _trends_of(
     held: str,
     unreliable: bool,
     superseded: bool,
-    baselines: bool = False,
+    baselines: bool,
 ) -> str:
     """What the page shows of a cohort read by a facet, in a section of its own: the note on
     the token-cap rule where the cohort's capped runs do not all hold one recorded rule; a note

@@ -183,7 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cohort. A human arm pairs with an agent arm on the task-set hash alone — a person is given
   neither the prompt nor the setup, and the comparison says so in its note; two human arms, or
   a human arm against a run of another task set, are unmatched. `assay eval compare` stands the
-  newest baseline of the same task set in the comparison with the arms named, unless
+  newest standing baseline of the same task set in the comparison with the arms named, unless
   `--no-baseline`. `assay eval report` prints a scorecard by suite — the whole task set and
   each tier — one cell per arm and one `Human` column where a baseline is named: the pass rate
   with its interval and n, the crash-adjusted pass rate, the regressions, the working time's
@@ -191,7 +191,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cell, its paired difference against the human on the tasks both hold with its interval and
   call — better, worse, tie, insufficient, unmatched — and the ratio of the arm's working time
   to the human's active time, NA where either is not measured; `--baseline RUN_ID` names the
-  baseline, the default is the newest of the same task set, `--no-baseline` prints no Human
+  baseline, the default is the newest standing of the same task set, `--no-baseline` prints no Human
   column, and the JSON carries the same numbers. The review app badges a baseline in the list
   of runs, holds the scorecard on the run's page, offers the newest matching baseline's arm in
   the picker, says on the baseline's own page its label, who recorded it, when and the counts
