@@ -828,20 +828,6 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
     assert len(err.splitlines()) == 1 and "deep-run" in err
 
 
-def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The reader names utf-8: a results file whose task id holds a non-ASCII letter
-    is read back whole even when the host's preferred encoding is ascii."""
-    import locale
-
-    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale: "ascii")
-    entries = read_results(_write(tmp_path, [{"task_id": "github:acme/répo:101", "passed": True}]))
-    assert [(one.task_id, one.passed) for one in entries] == [
-        ("github:acme/répo:101", True),
-    ]
-
-
 def test_the_reader_names_utf_8_on_a_host_whose_own_encoding_is_ascii(
     tmp_path: Path,
 ) -> None:
