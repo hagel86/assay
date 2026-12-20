@@ -182,11 +182,16 @@ def test_a_run_is_measured_against_the_run_made_before_it_in_its_group(
         held = _drift(cat_dir, tmp_path)
     said = {one.run_id: one for one in held.alerts}
     # run-2 passes the seven run-1 failed: an alert whose baseline is run-1 — not the
-    # newer run of the other task set, which stands in no group of run-2's.
+    # newer run of the other task set, which stands in no group of run-2's. The numbers
+    # are the run's own movement against the run before it: seventy points up, inside
+    # the interval the pair carries.
     assert ("run-2") in said
     assert said["run-2"].baseline_id == "run-1"
     assert said["run-2"].direction == "better"
     assert said["run-2"].p == pytest.approx(2 / 128)
+    assert said["run-2"].delta == pytest.approx(0.7)
+    assert said["run-2"].ci[0] <= said["run-2"].delta <= said["run-2"].ci[1]
+    assert "+70.0 points" in said["run-2"].said
 
 
 def _baseline_run(
@@ -274,6 +279,56 @@ def test_superseded_runs_and_baselines_are_nobody_in_a_group(tmp_path: Path) -> 
         assert "going" not in (one.run_id, one.baseline_id)
 
 
+def _setup_run(
+    store: EvalStore, catalog: FileCatalog, config: Any, run_id: str, outcomes: list[str]
+) -> None:
+    """A finished run that recorded no setup hash, whose trials each kept a setup
+    command: what a comparison reads of its setup is its own, and no other run's."""
+    from assay.eval.store import SetupRecord
+    from assay.eval.types import prompt_hash
+
+    word = {
+        "passed": Outcome.PASSED,
+        "failed": Outcome.FAILED_TESTS,
+        "infra": Outcome.INFRA_ERROR,
+        "grader": Outcome.GRADER_ERROR,
+    }
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=catalog.put_blob(b"{}"),
+        task_set_hash=HASH,
+        prompt_hash=prompt_hash(config.prompt),
+        seed=11,
+        sandbox_backend="docker",
+        budget_json="{}",
+        assay_version="0.1.0",
+    )
+    store.add_arm(EvalArm(run_id, "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
+    planned = store.plan_trials(run_id, [("arm-a", name, 0) for name in TASKS[: len(outcomes)]])
+    for trial, one in zip(planned, outcomes, strict=True):
+        store.finish_trial(trial.trial_id, word[one])
+        store.note_setup(SetupRecord(trial.trial_id, 1.0, ("deps",)))
+    store.set_run_status(run_id, "finished")
+
+
+def test_runs_of_another_recorded_setup_are_never_paired(tmp_path: Path) -> None:
+    """Two runs that differ in nothing but a setup command a trial kept — neither
+    recorded a hash — stand in groups of their own, as a comparison reads them: each is
+    first in its own, and nothing measures the one against the other."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _setup_run(store, cat, config, "set-1", ["passed"] * 9 + ["failed"])
+        clock.advance(timedelta(minutes=1))
+        _setup_run(store, cat, config, "set-2", ["passed"] * 2 + ["failed"] * 8)
+        held = _drift(cat_dir, tmp_path)
+    assert held.alerts == ()
+    assert held.notes == ()
+
+
 def test_a_pass_rate_that_drifts_is_an_alert_under_holm(tmp_path: Path) -> None:
     """Two groups — two fingerprints of the same arm — each dropping the same way: each
     raw exact p is 2/128, and Holm across the alerts of the report doubles it, so each
@@ -314,6 +369,11 @@ def test_a_pass_rate_that_drifts_is_an_alert_under_holm(tmp_path: Path) -> None:
     assert said["run-2"].direction == "worse"
     assert said["run-2"].p == pytest.approx(2 * 2 / 128)
     assert said["run-4"].p == pytest.approx(2 * 2 / 128)
+    # the numbers are the run's movement: seventy points down, inside the interval.
+    for one in said.values():
+        assert one.delta == pytest.approx(-0.7)
+        assert one.ci[0] <= one.delta <= one.ci[1]
+        assert "-70.0 points" in one.said
 
 
 def test_a_tie_is_no_alert(tmp_path: Path) -> None:
@@ -371,6 +431,77 @@ def test_an_underpowered_difference_is_a_note_and_no_alert(tmp_path: Path) -> No
     assert held.alerts == ()
     (note,) = [one for one in held.notes if one.run_id == "run-2"]
     assert note.baseline_id == "run-1"
+
+
+def test_a_binary_pair_the_power_cannot_call_is_a_note_as_compare_says(
+    tmp_path: Path,
+) -> None:
+    """Seven tasks, six discordant the one way: the exact test of the discordant tasks
+    reads under the level, and the gap is one no count of seven could have detected at
+    four-fifths power — the comparison calls that better_but_underpowered, and the drift
+    reader says no more of it than comparison does: a note, never an alert."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] + ["failed"] * 6)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 7)
+        from assay.eval.compare import BETTER_BUT_UNDERPOWERED, compare
+
+        held_pair = compare(store, "run-1:arm-a", "run-2:arm-a")
+        (verdict,) = {one.verdict for one in held_pair.comparisons}
+    held = _drift(cat_dir, tmp_path)
+    assert verdict == BETTER_BUT_UNDERPOWERED
+    assert held.alerts == ()
+    (note,) = [one for one in held.notes if one.run_id == "run-2"]
+    assert note.baseline_id == "run-1"
+
+
+def test_two_arms_of_one_run_are_never_each_others_baseline(tmp_path: Path) -> None:
+    """One finished run of two arms that share a fingerprint: no arm of a run stands
+    against the run made before it, and the run made before an arm is never itself —
+    nothing pairs the arms, whatever drifts between them."""
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+        store.create_run(
+            run_id="solo",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=prompt_hash(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        for arm_id, outcomes in (
+            ("arm-a", ["passed"] * 9 + ["failed"]),
+            ("arm-b", ["passed"] * 2 + ["failed"] * 8),
+        ):
+            store.add_arm(
+                EvalArm("solo", arm_id, FINGERPRINT, "fake", "1.0", None, None, "m1", "{}")
+            )
+            planned = store.plan_trials("solo", [(arm_id, name, 0) for name in TASKS])
+            for trial, one in zip(planned, outcomes, strict=True):
+                store.finish_trial(trial.trial_id, word[one])
+        store.set_run_status("solo", "finished")
+        held = _drift(cat_dir, tmp_path)
+    assert held.alerts == ()
+    assert held.notes == ()
+    # and the run's own report keeps silent: nothing stands before the run itself, so
+    # there is no baseline to say "no drift alert" against
+    from assay.eval.drift import drift_section
+
+    said = drift_section(EvalStore(FileCatalog(cat_dir)), _cfg(tmp_path), "solo")
+    assert said is None
 
 
 def test_a_rise_in_broken_trials_is_an_alert_under_fisher(tmp_path: Path) -> None:

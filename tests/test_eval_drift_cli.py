@@ -125,6 +125,10 @@ def test_the_command_reads_only_the_runs_named(
         _arm_run(store, cat, config, "run-2", "arm-a", ["passed"] * 9 + ["failed"])
         clock.advance(timedelta(minutes=1))
         _arm_run(store, cat, config, "run-3", "arm-a", ["passed"] * 2 + ["failed"] * 8)
+        clock.advance(timedelta(minutes=1))
+        # a run nobody named, holding two broken trials of its ten: over the bound, so
+        # were it read it would alert with or without a baseline
+        _arm_run(store, cat, config, "broken", "arm-a", ["infra"] * 2 + ["passed"] * 8)
     config_path = _write_config(tmp_path, cat_dir)
     import json
 
@@ -135,6 +139,44 @@ def test_the_command_reads_only_the_runs_named(
     assert [one["run_id"] for one in carried["alerts"]] == ["run-3"]
     # run-2 was not named, but it stands in the chain: run-3 reads against it.
     assert carried["alerts"][0]["baseline_id"] == "run-2"
+
+
+def test_a_run_nobody_stores_is_refused_at_exit_one(
+    tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A scheduled job gating on alerts must not pass a name the store does not hold:
+    one line says the name and what is stored, and the command exits 1."""
+    config_path = _write_config(tmp_path, dropper)
+    code = cli.main(
+        ["eval", "drift", "--config", str(config_path), "--run", "no-such-run", "--fail-on-alert"]
+    )
+    lines = capsys.readouterr().err.splitlines()
+    assert code == 1
+    assert len(lines) == 1
+    assert "no-such-run" in lines[0]
+    assert "run-1" in lines[0] and "run-2" in lines[0]
+
+
+def test_a_set_aside_run_and_a_baseline_named_are_refused_at_exit_one(
+    tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_eval_drift import _baseline_run
+
+    config_path = _write_config(tmp_path, dropper)
+    with FileCatalog(dropper) as cat:
+        EvalStore(cat).supersede("run-1", reason="recorded twice", by="run-2")
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "run-1"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "run-1" in line and "superseded" in line and "run-2" in line
+
+    with FileCatalog(dropper, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        _baseline_run(
+            store, cat, load_eval_config(tmp_path / "assay-eval.yaml"), "person", ["passed"] * 10
+        )
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "person"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "person" in line and "baseline" in line
 
 
 def test_the_report_prints_the_alerts_of_the_runs_own_group(
