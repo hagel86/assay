@@ -139,6 +139,14 @@ def record_baseline(
     anything is written, and so does a label that is no one short line of text or a
     label or recorder that cannot be stored as text.
     """
+    from assay.config.redact import scrub
+    from assay.eval.run import known_secrets
+
+    # The config's resolved credential values are scrubbed from both, as a mark's
+    # reason is: free text beside a config is where a secret leaks from.
+    secrets = known_secrets(config)
+    label = scrub(label, secrets)
+    by = scrub(by, secrets) if by is not None else by
     if not isinstance(label, str) or label.strip() == "":
         raise BaselineError("say a label that survives a strip")
     stripped = label.strip()
@@ -148,8 +156,17 @@ def record_baseline(
         raise BaselineError(f"say a label that is one line of at most {_LABEL_LIMIT} characters")
     if not _encodable(stripped):
         raise BaselineError("the label cannot be stored as text")
-    if by is not None and not _encodable(by):
-        raise BaselineError("the recorder cannot be stored as text")
+    if by is not None:
+        held = by.strip()
+        if len(held) > _LABEL_LIMIT or any(
+            ord(one) < 32 or 127 <= ord(one) <= 159 or one in "\u2028\u2029" for one in held
+        ):
+            raise BaselineError(
+                f"say a recorder that is one line of at most {_LABEL_LIMIT} characters"
+            )
+        if not _encodable(held):
+            raise BaselineError("the recorder cannot be stored as text")
+        by = held
     selected = {task.task_id for task in selection.tasks}
     unknown = next((one.task_id for one in entries if one.task_id not in selected), None)
     if unknown is not None:

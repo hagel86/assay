@@ -108,8 +108,12 @@ def _seed(tmp_path: Path, clock: FakeClock | None = None) -> Path:
     return cat_dir
 
 
-def _doc(cat_dir: Path) -> dict[str, Any]:
-    return {
+TOKEN_ENV = "ASSAY_BASELINE_TOKEN_OF_THE_TEST"
+TOKEN = "sk-" + "0123456789abcdef" * 2
+
+
+def _doc(cat_dir: Path, *, with_cred: bool = False) -> dict[str, Any]:
+    doc = {
         "schema_version": 1,
         "catalog": f"file://{cat_dir}",
         "workdir": "/tmp/assay-baseline-work",
@@ -119,10 +123,20 @@ def _doc(cat_dir: Path) -> dict[str, Any]:
         "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
         "arms": [{"id": "arm-a", "harness": "fake", "model": "m1"}],
     }
+    if with_cred:
+        doc["budget"].update(max_tokens=1_000_000, max_tokens_per_trial=100_000)
+        doc["credentials"] = {
+            "sub": {
+                "env_var": "CLAUDE_CODE_OAUTH_TOKEN",
+                "hosts": ["api.example.com"],
+                "source_env": TOKEN_ENV,
+            }
+        }
+    return doc
 
 
-def _cfg(cat_dir: Path) -> EvalConfig:
-    return parse_eval_config(_doc(cat_dir))
+def _cfg(cat_dir: Path, *, with_cred: bool = False) -> EvalConfig:
+    return parse_eval_config(_doc(cat_dir, with_cred=with_cred))
 
 
 def _open(cat_dir: Path) -> EvalStore:
@@ -342,6 +356,41 @@ def _record(tmp_path: Path, *, label: str, by: str | None = BY) -> str:
 def test_a_label_of_more_than_500_characters_refuses_the_record(tmp_path: Path) -> None:
     with pytest.raises(BaselineError, match="500"):
         _record(tmp_path, label="x" * 501)
+
+
+def test_a_recorder_of_two_lines_or_of_more_than_the_bound_is_refused(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(BaselineError, match="at most"):
+        _record(tmp_path, label=LABEL, by="a" * 501)
+    with pytest.raises(BaselineError, match="one line"):
+        _record(tmp_path, label=LABEL, by="hana\nmalory")
+    assert _open(tmp_path / "cat").list_runs() == ()
+
+
+def test_the_label_and_the_recorder_are_scrubbed_of_the_configs_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    cat_dir = _seed(tmp_path)
+    entries = read_results(_write(tmp_path, [{"task_id": T_A, "passed": True}]))
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(cat_dir, with_cred=True)
+        run_id = record_baseline(
+            EvalStore(cat),
+            cat,
+            config,
+            _selection(cat_dir),
+            entries,
+            label=f"the person {TOKEN}",
+            by=f"hana {TOKEN}",
+        )
+        run = EvalStore(cat).get_run(run_id)
+        assert run is not None
+        baseline = json.loads(run.baseline_json or "{}")
+        assert baseline["label"] == "the person ***"
+        assert baseline["by"] == "hana ***"
+        assert TOKEN not in (run.baseline_json or "")
 
 
 def test_a_label_of_the_bound_itself_is_recorded_whole(tmp_path: Path) -> None:
