@@ -1085,7 +1085,6 @@ def test_an_excluded_trial_is_left_out_of_the_valid_scores(tmp_path: Path) -> No
         store.finish_trial(planned[2].trial_id, Outcome.PASSED)
         scores = _valid_scores(store.trials("vs-run"))
         assert scores[names[0]] == pytest.approx(1.0)
-        assert len(scores[names[0]]) if isinstance(scores[names[0]], list) else True
         # the task holds one score, not two (the excluded trial is no zero)
         assert scores[names[1]] == pytest.approx(1.0)
 
