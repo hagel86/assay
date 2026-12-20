@@ -753,3 +753,8 @@ assay.eval.report.x__cell_of__mutmut_36@bce8205d: the percentile ends of the sco
 assay.eval.report.x__cell_of__mutmut_37@327a5dab: every run the tests hold was seeded 11, and that is the interval's own default, so the seed is read nowhere
 assay.eval.report.x__cell_of__mutmut_42@34544a01: no trial the tests hold was crashed by the harness, so the crash scores are built of nothing
 assay.eval.report.x__cell_of__mutmut_58@c42d8ae0: a trial the tests hold reports both counts or neither, so the second clause decides nothing
+
+# the gate at e6a8b5c8 named these; read against the branch's code
+assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
+assay.web.eval_pages.x__trends_of__mutmut_23@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
+assay.web.eval_pages.x__trends_of__mutmut_33@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held

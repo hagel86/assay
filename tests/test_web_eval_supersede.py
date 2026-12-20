@@ -173,6 +173,10 @@ def test_a_cohort_of_only_superseded_runs_says_so_and_offers_the_link(
     page = site.get(f"/eval/trends?cohort={HASH}:{HASH}&facet=model&fixed=fake").text
     assert "No points to plot" in page
     assert "2 superseded runs of this cohort are left out" in page
+    # The link asks for what the page was asked for: the same facet and the same fixed
+    # arm, so the drawn page reads the runs this one left out.
+    assert "facet=model" in page
+    assert "fixed=fake" in page
     assert "superseded=1" in page
 
 

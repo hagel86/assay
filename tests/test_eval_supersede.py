@@ -284,6 +284,27 @@ def test_a_reason_holding_a_c1_control_is_refused(tmp_path: Path) -> None:
     assert after is not None and after.superseded is False
 
 
+def test_a_reason_holding_the_top_of_the_c1_range_is_refused(tmp_path: Path) -> None:
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    with pytest.raises(EvalStoreError, match="one line"):
+        store.supersede("run-1", reason=f"a{chr(0x9F)}b")
+
+    after = _open(cat_dir).get_run("run-1")
+    assert after is not None and after.superseded is False
+
+
+def test_a_no_break_space_is_text_and_a_capital_x_is_a_letter(tmp_path: Path) -> None:
+    """The rule refuses the controls and the separators, not letters of words: a
+    no-break space and a capital X are read back as they were given."""
+    cat_dir = _seed(tmp_path, "run-1")
+    store = _open(cat_dir)
+
+    marked = store.supersede("run-1", reason="arm X hit the cap\u00a0twice")
+    assert marked.supersede_reason == "arm X hit the cap\u00a0twice"
+
+
 def test_a_reason_holding_a_unicode_line_separator_is_refused(tmp_path: Path) -> None:
     cat_dir = _seed(tmp_path, "run-1")
     store = _open(cat_dir)
