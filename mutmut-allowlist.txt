@@ -686,3 +686,4 @@ assay.config.schema.x__mirror_problem__mutmut_25@a4f81f3a: the first character p
 assay.docker.x_image_present__mutmut_19@cd2e2ca5: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
 assay.testing.fake_docker.xǁFakeDockerǁ__call____mutmut_7@876a51db: a command of no words routes to no verb either way, and the refusal names the call it had
 assay.catalog.cli.x_run_show__mutmut_50@c95731cf: a codec's name in another case: the frozen lock's text decodes to the same str as utf-8 does with UTF-8
+assay.docker.x_freeze_output__mutmut_17@d92976cb: the create step's label names itself only in the message the freeze drops, so no name is the same answer
