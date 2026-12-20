@@ -75,12 +75,8 @@ def test_a_record_that_misses_its_recorder_or_its_instant_renders_the_refusal_ca
 def test_a_record_taken_renders_its_facts_and_their_fallbacks() -> None:
     """A record the reader takes renders the warning and the facts: label, recorder,
     instant, the two counts, each as the record holds it. Where the record names no
-    recorder and no instant, the note says nobody recorded it and holds the instant
-    empty — the fallbacks stand in, no value invented.
-
-    Kills assay.web.eval_extra.x_baseline_note__mutmut_46 (the missing instant read as
-    None), _48 (the instant's default dropped) and _51 (the instant's default XXXX).
-    """
+    recorder — the none the recorder writes when nobody is named — the note says
+    nobody recorded it, and the instant stands as the record holds it."""
     whole = _run(
         json.dumps({"label": "a person", "by": "hana", "at": _NOW, "tasks": 2, "passed": 1})
     )
@@ -94,13 +90,15 @@ def test_a_record_taken_renders_its_facts_and_their_fallbacks() -> None:
         "<dt>Passed</dt><dd>1</dd>\n"
         "</dl>\n"
     )
-    bare = _run(json.dumps({"label": "a person", "tasks": 2, "passed": 1}))
+    bare = _run(
+        json.dumps({"label": "a person", "by": None, "at": _NOW, "tasks": 2, "passed": 1})
+    )
     assert baseline_note(_T, bare, ()) == (
         '<p class="warning">This run is a human baseline.</p>\n'
         "<dl>\n"
         "<dt>Label</dt><dd>a person</dd>\n"
         "<dt>Recorded by</dt><dd>nobody recorded</dd>\n"
-        "<dt>Recorded at</dt><dd></dd>\n"
+        f"<dt>Recorded at</dt><dd>{_NOW}</dd>\n"
         "<dt>Tasks</dt><dd>2</dd>\n"
         "<dt>Passed</dt><dd>1</dd>\n"
         "</dl>\n"
