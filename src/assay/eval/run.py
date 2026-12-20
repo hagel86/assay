@@ -1136,8 +1136,11 @@ def _with_baseline_arm(store: EvalStore, refs: list[ArmRef]) -> list[ArmRef]:
             continue
         if any(ref.run_id == one.run_id for ref in refs):
             return refs
-        named = next((ref for ref in refs if store.get_run(ref.run_id)), None)
-        if named is not None and store.get_run(named.run_id).task_set_hash == one.task_set_hash:  # type: ignore[union-attr]
+        named = next(
+            (store.get_run(ref.run_id) for ref in refs if store.get_run(ref.run_id) is not None),
+            None,
+        )
+        if named is not None and named.task_set_hash == one.task_set_hash:
             return [*refs, ArmRef(one.run_id, "human")]
     return refs
 
