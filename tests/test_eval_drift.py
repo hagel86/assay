@@ -948,7 +948,8 @@ def test_a_rise_over_a_baseline_that_broke_one_trial_is_measured_by_its_own_coun
     assert kinds == ["infra_share_high"]
     said = [one.said for one in held.notes]
     assert said == [
-        "run-2:arm-a drifted against run-1, and the family-adjusted p of 0.1409 is not under the level"
+        "run-2:arm-a drifted against run-1, and the family-adjusted p of 0.1409"
+        " is not under the level"
     ]
 
 
