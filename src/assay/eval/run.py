@@ -300,6 +300,31 @@ def run_eval(
                 message=message,
             )
 
+        def the_dry_run_refusal() -> str | None:
+            """What would refuse the run before any trial, asked of nothing that is made:
+            the adapters a run of the planned arms would build, the config's own backend asked
+            whether it can run a setup command, and the note of a setup command no selected
+            task is from. None where the run would plan."""
+            from assay.eval import setup as trial_setup
+            from assay.eval import tools as arm_tools
+
+            adapters = {
+                h.name: adapter_factory(h)
+                for h in config.harnesses
+                if any(a.harness == h.name for a in planned.arms)
+            }
+            backend = (
+                sandbox if sandbox is not None else backend_for(config.sandbox.backend, config)
+            )
+            trial_setup.note_unused(config, selection.tasks)
+            for refusal in (
+                arm_tools.unsupported(adapters, config.arms),
+                trial_setup.unsupported(backend) if config.setup else None,
+            ):
+                if refusal is not None:
+                    return refusal
+            return None
+
         existing_trials: tuple[EvalTrial, ...] = ()
         if resume is None:
             if len(planned.items) > config.budget.max_trials:
@@ -317,6 +342,9 @@ def run_eval(
                     ),
                 )
             if dry_run:
+                refusal = the_dry_run_refusal()
+                if refusal is not None:
+                    return not_started(refusal)
                 return RunOutcome(
                     exit_code=0,
                     run_id=None,
@@ -403,6 +431,9 @@ def run_eval(
                     message=f"run trials ({total_trials}) exceed budget.max_trials",
                 )
             if dry_run:
+                refusal = the_dry_run_refusal()
+                if refusal is not None:
+                    return not_started(refusal)
                 return RunOutcome(
                     exit_code=0,
                     run_id=resume,

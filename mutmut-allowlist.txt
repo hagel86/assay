@@ -613,12 +613,12 @@ assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insen
 assay.eval.types.x_arm_fingerprint__mutmut_54@852f9d86: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 assay.eval.types.x_arm_fingerprint__mutmut_55@3b4612f9: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 # eval.run: what a run answers on each way out
-assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
-assay.eval.run.x_run_eval__mutmut_475@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
-assay.eval.run.x_run_eval__mutmut_616@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_617@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_618@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_717@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
+assay.eval.run.x_run_eval__mutmut_100@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
+assay.eval.run.x_run_eval__mutmut_505@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.run.x_run_eval__mutmut_646@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_647@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_648@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_747@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
@@ -657,7 +657,18 @@ assay.eval.config.x__parse_harnesses__mutmut_185@00558698: a usage of no form is
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
-assay.eval.setup.x__open_again__mutmut_12@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
+
+assay.eval.trees.x_open_again__mutmut_14@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
+assay.eval.trial.x_execute_trial__mutmut_68@1efcba12: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_69@56c77aa1: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_70@0c9a1488: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_154@2fbe9604: where the sandbox names no placeholder, the word that stands in for one is false, as its absence is, so no scrubbing reads it
+assay.eval.trial.x_execute_trial__mutmut_156@c4bf4c27: where the sandbox names no placeholder, the word that stands in for one is false, as its absence is, so no scrubbing reads it
+
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_13@26eb32cb: the staging directory always exists when the call runs (unpack made it) and its parent is the attempt's own, so the parents argument is read by nobody
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_15@6541e0e0: the staging directory always exists when the call runs (unpack made it), so mkdir only confirms it and the parents argument is read by nobody
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_17@31a9fb03: the staging directory always exists when the call runs (unpack made it), so mkdir only confirms it and the parents argument is read by nobody
+
 
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone

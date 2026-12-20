@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import os
-import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -122,21 +120,11 @@ def _open_again(tree: Path) -> None:
     it and to enter it — where the setup command left it closed. Nothing can list a directory
     that is closed to take away what is in it: the trial's directory would stay after the trial,
     and the trial's next run would find it there. A link is not followed, for what it names is
-    not the copy's. What cannot be opened is left as it is."""
-    waiting = [tree]
-    while waiting:
-        here = waiting.pop()
-        # A directory that is another user's keeps its mode: it is read all the same, for
-        # what is under it may be the trial's own.
-        try:
-            os.chmod(here, here.stat().st_mode | stat.S_IRWXU)
-        except OSError:
-            pass
-        try:
-            with os.scandir(here) as under:
-                waiting += [Path(one.path) for one in under if one.is_dir(follow_symlinks=False)]
-        except OSError:
-            pass
+    not the copy's. What cannot be opened is left as it is. The opening is the one
+    :func:`assay.eval.trees.open_again` does, wherever an attempt's directories are opened."""
+    from assay.eval.trees import open_again as open_the_tree
+
+    open_the_tree(tree)
 
 
 @dataclass

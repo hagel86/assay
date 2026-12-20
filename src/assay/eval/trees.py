@@ -78,6 +78,37 @@ def _secrets_for(cred_env: str | None) -> tuple[str, ...]:
     return (val,) if val else ()
 
 
+def open_again(tree: Path) -> None:
+    """``tree``, and each directory under it, open to its owner again — to read it, to change
+    it and to enter it — where an agent or a command left it closed, so that what an attempt
+    left standing can be taken away or copied over. A link is not followed, for what it names
+    is not the copy's, and neither is a link handed as the tree itself. What cannot be
+    opened — a directory of another user's — is left as it is."""
+    import stat
+
+    # A link handed as the tree itself names what is not the copy's: it is left exactly as
+    # it is, and so is everything it names.
+    if tree.is_symlink():
+        return
+    waiting = [tree]
+    while waiting:
+        here = waiting.pop()
+        # A directory that is another user's keeps its mode: it is read all the same, for
+        # what is under it may be the trial's own. What is no directory — a file handed
+        # over by mistake — is left exactly as it is, execute bit and all.
+        if not here.is_dir():
+            continue
+        try:
+            os.chmod(here, here.stat().st_mode | stat.S_IRWXU)
+        except OSError:
+            pass
+        try:
+            with os.scandir(here) as under:
+                waiting += [Path(one.path) for one in under if one.is_dir(follow_symlinks=False)]
+        except OSError:
+            pass
+
+
 class TreeCache:
     """Builds and caches history-free or shallow base trees keyed by task content_hash."""
 
@@ -170,10 +201,13 @@ class TreeCache:
         return cached
 
     def copy_for_trial(self, task: EvalTask, dest: Path) -> Path:
-        """Copy the cached base tree into a fresh trial work directory ``dest``."""
+        """Copy the cached base tree into a fresh trial work directory ``dest``. What a run
+        before left standing there is opened again before it is taken away: a directory the
+        agent left closed must not hold the copy, and the trial with it, hostage."""
         src = self.base_tree(task)
         dest = Path(dest)
         if dest.exists():
+            open_again(dest)
             shutil.rmtree(dest)
         shutil.copytree(src, dest, symlinks=True)
         return dest
