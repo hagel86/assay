@@ -6,6 +6,8 @@ alert at any seed; and alerts of one report arrive at the rate the level allows.
 from __future__ import annotations
 
 import math
+from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from hypothesis import given, settings
@@ -66,3 +68,60 @@ def test_a_paired_table_of_agreeing_rows_is_one(b: int, c: int) -> None:
 
     assert mcnemar_exact(b, b) == 1.0
     assert mcnemar_exact(c, c) == 1.0
+
+
+def test_two_hundred_seeds_of_one_coin_alert_at_no_more_than_the_level(
+    tmp_path: Path,
+) -> None:
+    """The level is 0.05, and Holm across a report's family holds the false-alert rate
+    at no more than it: 200 seeds of two runs drawn from one pass probability of one
+    half — no drift there is — may alert no more than a twentieth of the pairs, and the
+    exact test's p is far coarser than that at ten tasks of one coin."""
+    import random
+
+    from test_catalog_store import FakeClock
+    from test_eval_drift import HASH, NOW, TASKS, _seed_catalog
+
+    from assay.catalog.store import FileCatalog
+    from assay.eval.config import load_eval_config
+    from assay.eval.drift import drift_alerts
+    from assay.eval.store import EvalArm, EvalStore
+    from assay.types import Outcome
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(tmp_path / "assay-eval.yaml")
+        for seed in range(200):
+            rng = random.Random(seed)
+            for run_id in (f"a-{seed}", f"b-{seed}"):
+                store.create_run(
+                    run_id=run_id,
+                    config_hash=HASH,
+                    config_blob=cat.put_blob(b"{}"),
+                    task_set_hash=HASH,
+                    prompt_hash=HASH,
+                    seed=seed,
+                    sandbox_backend="docker",
+                    budget_json="{}",
+                    assay_version="0.1.0",
+                )
+                store.add_arm(
+                    EvalArm(run_id, "arm-a", "fp-sweep", "fake", "1.0", None, None, "m1", "{}")
+                )
+                planned = store.plan_trials(run_id, [("arm-a", name, 0) for name in TASKS])
+                for trial in planned:
+                    store.finish_trial(
+                        trial.trial_id,
+                        Outcome.PASSED if rng.random() < 0.5 else Outcome.FAILED_TESTS,
+                    )
+                store.set_run_status(run_id, "finished")
+                clock.advance(timedelta(seconds=1))
+        from assay.eval.drift import _pairs
+
+        held = drift_alerts(store, config, catalog=cat)
+        pairs = len(_pairs(store))
+    assert pairs == 200 * 2 - 1
+    # The level is 0.05 per family, and this is one family of every pair the sweep made.
+    assert len(held.alerts) <= 0.05 * pairs

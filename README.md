@@ -367,6 +367,15 @@ baseline of the same task set is read; `--no-baseline` prints no Human column. A
 label, who recorded it, when, and how many tasks it holds; the trends leave the baselines
 out — a baseline is not a point in time of a harness — and say so.
 
+`assay eval drift --config FILE [--run RUN_ID ...] [--json] [--fail-on-alert]` reads the
+groups of runs that finished, were not set aside and are no baseline — one arm's
+fingerprint, the task set and the setup — and measures each run against the run made
+before it in its group: the pass rate by the paired statistics a comparison runs, with
+Holm across the report's alerts; the share of broken trials by Fisher's exact test where
+it rose; and the share itself against the config's exclusion bound with or without a
+baseline. One line per alert, then the notes, at exit 0; `--fail-on-alert` exits 1 while
+there is any, so a scheduled job can gate on it. A run's report says its own alerts.
+
 A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
 --config FILE --reason TEXT [--by RUN_ID]` marks it — when it was marked, which run replaces
 it where one is named, and why — and prints one line saying so (`--json` prints the mark's

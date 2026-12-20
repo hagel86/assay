@@ -638,6 +638,19 @@ Scores are comparable only within a pinned configuration, and nothing stays pinn
 
 New merged PRs flow through the validation gates on a schedule [BM-22].
 
+The drift alerts of the canary are built so: runs stand in groups of one arm's
+fingerprint, the task-set hash and the setup hash a comparison reads, among the runs that
+finished, were not set aside and are no baseline, each run measured against the run made
+before it in its group. A pass rate that drifted carries the paired statistics a
+comparison runs — the sign-flip exact test and its interval — with Holm across every
+alert of one report at the 0.05 level; a share of broken trials that rose carries
+Fisher's exact test of the two-by-two table; and a share over the config's exclusion
+bound is an alert with or without a baseline. A difference the run was not powerful
+enough to call, and a baseline too small to compare, are notes and never alerts; a tie
+and a fall in the broken share are nothing at all. The model pin, the price table and
+the corpus gates stay as the row has them: they are checked where they are checked, not
+by the drift reader.
+
 ## 11. Phased plan
 
 | Phase | Scope | Deliverables | What its results can say |
