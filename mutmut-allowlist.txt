@@ -700,22 +700,9 @@ assay.eval.run.x_run_supersede__mutmut_4@c4ed7044: out is None where no stream i
 assay.eval.run.x_run_status__mutmut_19@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.run.x_run_supersede__mutmut_28@af2912f2: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
 assay.eval.report.x_build_report__mutmut_8@5e61c1dc: a successful supersede always sets the instant and the reason together, so the assert holds as `or` too
-assay.web.eval_pages.x__trends_of__mutmut_84@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
-assay.web.eval_pages.x__trends_of__mutmut_132@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
+assay.web.eval_pages.x__trends_of__mutmut_83@e0d26394: set_aside is read only as the note's count, and the note is empty where the page asked for the runs, so a count that is never 0 is never said
+assay.web.eval_pages.x__trends_of__mutmut_131@90d6fed2: the query's truth is read only by its being true or not, and where it is true no run is set aside, so None draws the same nothing as False
 # eval.baseline on the page: what the record always carries, and what no quoting escapes
-assay.web.eval_extra.x_baseline_note__mutmut_4@2130c0a3: the piece is written only of a run whose baseline blob is there, so the fallback of the or is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_24@7d025457: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_26@e9870210: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_29@90604f0b: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_39@3e2afb50: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_41@77a926a2: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_44@d8fd27bb: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_48@c63b0ce8: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_50@f52561a1: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_53@911b1e53: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_57@5aae8851: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_59@9ed9942d: the record always carries the key, so the default of the get is read nowhere
-assay.web.eval_extra.x_baseline_note__mutmut_62@234b082b: the record always carries the key, so the default of the get is read nowhere
 assay.web.eval_extra.x_scorecard_section__mutmut_2@423cc280: the report the page reads always carries a scorecard, so the piece's nothing-branch is read nowhere
 assay.web.eval_extra.x_tiers_block__mutmut_2@423cc280: a scored run holds at least one labelled task, so the piece is read only with rows to join
 assay.eval.run.x_run_baseline_record__mutmut_4@c4ed7044: out is None where no stream is given and print(file=None) writes to sys.stdout, which is what the original fell back to
@@ -735,8 +722,8 @@ assay.eval.report.x__cell_of__mutmut_2@b83d2697: a trial that is not done holds 
 
 # the gate at e6a8b5c8 named these; read against the branch's code
 assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
-assay.web.eval_pages.x__trends_of__mutmut_26@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
-assay.web.eval_pages.x__trends_of__mutmut_36@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held
+assay.web.eval_pages.x__trends_of__mutmut_25@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
+assay.web.eval_pages.x__trends_of__mutmut_35@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held
 
 # the helpers' equivalents, entered with the prints they measured at c7d5e735
 assay.eval.run.x_run_tasks__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
@@ -745,8 +732,8 @@ assay.eval.run.x_run_replay__mutmut_5@c4ed7044: out is the stream given, and wit
 assay.eval.run.x_run_report__mutmut_4@c4ed7044: the stream condition made always true binds out to the stream given; every use is print(file=out) and file=None writes to sys.stdout, the object the original bound
 assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 # the review of the merged tree: equivalents read by nothing the tests can vary
-assay.web.eval_pages.x__trends_of__mutmut_88@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
-assay.web.eval_pages.x__trends_of__mutmut_145@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
+assay.web.eval_pages.x__trends_of__mutmut_87@52ac2a27: the left-out baselines are computed whatever the flag says, and the note's maker answers nothing where the page asked for them, so the flag is read nowhere
+assay.web.eval_pages.x__trends_of__mutmut_144@9c640e56: the note's maker answers nothing where the page asked for the baselines, so the flag is read by its truth alone
 assay.eval.baseline.x_read_results__mutmut_2@5314e8c7: the encoding named is the one the host reads by default wherever the tests run, and anything else a file is written in is refused
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
 assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
