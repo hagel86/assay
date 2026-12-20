@@ -133,6 +133,109 @@ def test_the_json_carries_the_notes_under_their_own_keys(tmp_path: Path) -> None
     ]
 
 
+def test_every_alert_kind_and_note_is_said_in_json(tmp_path: Path) -> None:
+    """The rise store renders both of its kinds whole — the bound's share with no
+    interval under it (an infra alert carries none, so the JSON must not reach for
+    one), the Fisher rise with its p and its two shares — and the underpowered store
+    renders its note; the no-common note's shape is the same four keys, pinned beside.
+    Kills the defect the interval of an infra alert carried in JSON: the list of its
+    interval took a number the alert does not hold, and the whole JSON raised."""
+    from test_catalog_store import FakeClock as D_Clock
+    from test_eval_drift import NOW as D_NOW
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = D_Clock(D_NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = tmp_path / "assay-eval.yaml"
+        config = load_eval_config(config_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        _arm_run(store, cat, config, "run-2", "arm-a", ["infra"] * 5 + ["passed"] * 5)
+    code, text, _ = _run(cat_dir, config_path, as_json=True)
+    assert code == 0
+    carried = json.loads(text)
+    assert carried["alerts"] == [
+        {
+            "kind": "infra_share_high",
+            "run_id": "run-2",
+            "arm_id": "arm-a",
+            "baseline_id": None,
+            "direction": "over",
+            "delta": None,
+            "ci": None,
+            "p": None,
+            "share": 0.5,
+            "baseline_share": None,
+        },
+        {
+            "kind": "infra_failure_drift",
+            "run_id": "run-2",
+            "arm_id": "arm-a",
+            "baseline_id": "run-1",
+            "direction": "rise",
+            "delta": None,
+            "ci": None,
+            "p": 504 / 15504,
+            "share": 0.5,
+            "baseline_share": 0.0,
+        },
+    ]
+    underpowered = tmp_path / "under"
+    underpowered.mkdir()
+    from test_eval_drift import FINGERPRINT, TASKS
+
+    from assay.eval.store import EvalArm
+    from assay.eval.types import prompt_hash
+    from assay.types import Outcome
+
+    cat_dir = _seed_catalog(underpowered)
+    clock = D_Clock(D_NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = load_eval_config(config_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+        clock.advance(timedelta(minutes=1))
+        store.create_run(
+            run_id="run-2",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=HASH,
+            prompt_hash=prompt_hash(config.prompt),
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("run-2", "arm-a", FINGERPRINT, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            "run-2",
+            [("arm-a", TASKS[0], 0)]
+            + [("arm-a", name, e) for name in TASKS[1:7] for e in range(10)],
+        )
+        store.finish_trial(planned[0].trial_id, Outcome.FAILED_TESTS)
+        for number, trial in enumerate(planned[1:]):
+            store.finish_trial(
+                trial.trial_id, Outcome.PASSED if number % 10 != 9 else Outcome.FAILED_TESTS
+            )
+        store.set_run_status("run-2", "finished")
+    code, text, _ = _run(cat_dir, config_path, as_json=True)
+    assert code == 0
+    carried = json.loads(text)
+    assert carried["alerts"] == []
+    assert carried["notes"] == [
+        {
+            "run_id": "run-2",
+            "arm_id": "arm-a",
+            "baseline_id": "run-1",
+            "said": (
+                "run-2:arm-a moved -22.9 points against run-1, wider than its spread"
+                " could have detected: no alert"
+            ),
+        }
+    ]
+
+
 def test_the_notes_are_printed_after_the_alerts(tmp_path: Path) -> None:
     """A store whose reading holds a note and no alert: the note's line is printed."""
     cat_dir = _seed_catalog(tmp_path)
