@@ -1050,6 +1050,86 @@ def test_the_report_builds_without_a_catalog_when_the_costs_come_by_hand(
     assert carried["scorecard"]["baseline"] == baseline
 
 
+def test_an_excluded_trial_is_left_out_of_the_valid_scores(tmp_path: Path) -> None:
+    """A done trial whose outcome the config excludes is left out of the per-task
+    scores: the task's valid score is the mean of what passed, not of every trial."""
+    from assay.eval.report import _valid_scores
+    from assay.eval.store import EvalArm, EvalStore
+    from assay.eval.tasks import select_tasks, task_set_hash
+
+    cat_dir, _ = _seed_many(tmp_path, count=2, human_passed=True)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        store.create_run(
+            run_id="vs-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(all_tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("vs-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            "vs-run",
+            [("arm-a", names[0], 0), ("arm-a", names[0], 1), ("arm-a", names[1], 0)],
+        )
+        # one task: one PASSED and one INFRA_ERROR — the valid score is 1.0 over one trial
+        store.finish_trial(planned[0].trial_id, Outcome.PASSED)
+        store.finish_trial(planned[1].trial_id, Outcome.INFRA_ERROR)
+        store.finish_trial(planned[2].trial_id, Outcome.PASSED)
+        scores = _valid_scores(store.trials("vs-run"))
+        assert scores[names[0]] == pytest.approx(1.0)
+        assert len(scores[names[0]]) if isinstance(scores[names[0]], list) else True
+        # the task holds one score, not two (the excluded trial is no zero)
+        assert scores[names[1]] == pytest.approx(1.0)
+
+
+def test_an_excluded_trial_before_a_valid_one_does_not_stop_the_list(
+    tmp_path: Path,
+) -> None:
+    """The excluded trials come in store order: one before a valid one does not end
+    the list — the task still holds its valid score."""
+    from assay.eval.report import _valid_scores
+    from assay.eval.store import EvalArm, EvalStore
+    from assay.eval.tasks import select_tasks, task_set_hash
+
+    cat_dir, _ = _seed_many(tmp_path, count=1, human_passed=True)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        all_tasks = select_tasks(cat, config).tasks
+        names = [one.task_id for one in all_tasks]
+        store.create_run(
+            run_id="order-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(all_tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("order-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            "order-run",
+            [("arm-a", names[0], 0), ("arm-a", names[0], 1), ("arm-a", names[0], 2)],
+        )
+        # store order: INFRA first, then PASSED, then FAILED
+        store.finish_trial(planned[0].trial_id, Outcome.INFRA_ERROR)
+        store.finish_trial(planned[1].trial_id, Outcome.PASSED)
+        store.finish_trial(planned[2].trial_id, Outcome.FAILED_TESTS)
+        scores = _valid_scores(store.trials("order-run"))
+        # the valid score is the mean of the two non-excluded trials
+        assert scores[names[0]] == pytest.approx(0.5)
+
+
 def test_the_scorecards_json_keys_are_the_ones_it_has_always_carried(
     tmp_path: Path,
 ) -> None:

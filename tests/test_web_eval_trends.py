@@ -1648,6 +1648,8 @@ def test_two_points_on_one_recorded_version_are_joined_across_nothing_and_alike_
     ]
 
 
+
+
 def test_the_trends_table_says_a_version_nobody_recorded_is_unknown(
     site: Site, tmp_path: Path
 ) -> None:

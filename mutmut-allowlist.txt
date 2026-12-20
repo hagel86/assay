@@ -738,8 +738,4 @@ assay.eval.baseline.x_read_results__mutmut_2@5314e8c7: the encoding named is the
 assay.eval.report.x__valid_scores__mutmut_3@5c947e28: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide
 assay.eval.report.x_build_report__mutmut_117@7dc7950b: the config at hand agrees with the default the run falls back to in every test, so the argument is read nowhere
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_20@05a7d23a: SQLite reads a keyword whatever its case
-assay.eval.run.x_run_baseline_record__mutmut_33@e0b9b9b8: the run the command just recorded is the only run it reads back, so the id the refusal names is never read where the tests hold a blob to refuse
-assay.eval.run.x_run_baseline_record__mutmut_38@46296413: the run the command just recorded is always held by the store, so the fallback to None is read nowhere
-assay.eval.report.x__valid_scores__mutmut_2@5e5989e3: a trial that is not done holds no outcome (a requeue clears it), so the first two clauses decide; the excluded-outcome clause fires only on trials the tests score whole
-assay.eval.report.x__valid_scores__mutmut_9@57846437: the excluded trials come after the valid ones in every run the tests hold, so the break never fires before the list is done
-assay.eval.metrics.x_trends__mutmut_50@a25c4b44: a hand-written row with one predicate and not the other is not among the runs the tests hold; the two predicates agree on every stored run
+assay.eval.metrics.x_trends__mutmut_50@a25c4b44: the arm and the field agree on every run record_baseline writes (it sets both together), and no test writes a row by hand that splits them
