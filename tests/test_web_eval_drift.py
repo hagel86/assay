@@ -11,7 +11,7 @@ import pytest
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import Site
-from test_web_eval_pages import ARM_A, CATALOG, make_run, make_trial, review_app
+from test_web_eval_pages import ARM_A, CATALOG, HASH, make_run, make_trial, review_app
 from test_web_eval_pages import paired as paired
 from test_web_eval_pages import site as site
 
@@ -475,3 +475,80 @@ def test_the_list_survives_a_run_whose_stored_share_is_hostile(
         reply = running.get("/eval/")
     assert reply.status == 200
     assert "badge-drift" in reply.text
+
+
+def test_the_badge_reads_the_store_once_whatever_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list of runs of twenty, and one of forty: the listings of the store it takes to
+    badge them do not grow with the store — one listing a reading takes, not one a run.
+    Kills the per-run readings the badge and the mark carried, which listed the store
+    once more for every run it held, and walked it whole each time."""
+    import yaml
+    from test_web_app import TOKEN, TOKEN_ENV, build, served
+    from test_web_eval_pages import review_app
+
+    from assay.eval.store import EvalStore
+
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    calls = 0
+    original = EvalStore.list_runs
+
+    def counted(store: EvalStore) -> tuple:
+        nonlocal calls
+        calls += 1
+        return original(store)
+
+    monkeypatch.setattr(EvalStore, "list_runs", counted)
+
+    def store_of(root: Path, runs: int) -> Path:
+        root.mkdir()
+        build(root / CATALOG)
+        document: dict[str, object] = {
+            "schema_version": 1,
+            "catalog": f"file://{root / CATALOG}",
+            "workdir": str(root / "work"),
+            "epochs": 1,
+            "stats": {"bootstrap": 50, "permutations": 1},
+            "budget": {"max_trials": 200, "max_wall_hours": 1},
+            "harnesses": {"fake": {"adapter": "cli", "command": ["/bin/agent"]}},
+            "arms": [{"id": ARM_A, "harness": "fake", "model": "m1"}],
+        }
+        (root / "assay-eval.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+        config = load_eval_config(root / "assay-eval.yaml")
+        names = [f"github:acme/rush:{number}" for number in range(2)]
+        clock = FakeClock(NOW)
+        with FileCatalog(root / CATALOG, clock=clock) as cat:
+            store = EvalStore(cat)
+            for number in range(runs):
+                make_run(
+                    store,
+                    cat,
+                    config,
+                    f"rush-{number}",
+                    (ARM_A,),
+                    status="finished",
+                    task_set=HASH,
+                    prompt=HASH,
+                )
+                for name in names:
+                    make_trial(
+                        store,
+                        f"rush-{number}",
+                        ARM_A,
+                        name,
+                        Outcome.PASSED if number == 0 else Outcome.FAILED_TESTS,
+                    )
+                clock.advance(timedelta(minutes=1))
+        return root / "assay-eval.yaml"
+
+    counts = []
+    for runs in (20, 40):
+        root = tmp_path / f"store-{runs}"
+        config_path = store_of(root, runs)
+        config = load_eval_config(config_path)
+        calls = 0
+        with served(review_app(root, config)) as running:
+            running.get("/eval/")
+        counts.append(calls)
+    assert counts[0] == counts[1]
