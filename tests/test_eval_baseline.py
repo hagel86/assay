@@ -911,7 +911,18 @@ def test_show_of_a_set_aside_baseline_says_the_mark_before_the_record(
             EvalStore(cat), cat, _cfg(cat_dir), _selection(cat_dir), entries, label=LABEL
         )
         store = EvalStore(cat)
-        store.supersede(run_id, reason="recorded twice", by="run-2")
+        store.create_run(
+            run_id="replacement",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash="sha256:" + "b" * 64,
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.supersede(run_id, reason="recorded twice", by="replacement")
 
     from assay.eval.run import run_baseline_show
     from assay.eval.store import superseded_line
