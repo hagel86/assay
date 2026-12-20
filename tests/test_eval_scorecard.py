@@ -1017,6 +1017,49 @@ def _retiered(record: TaskRecord, tier: str | None) -> TaskRecord:
     )
 
 
+def test_a_task_the_tier_lookup_lacks_is_said_under_the_tier_unlabelled(
+    tmp_path: Path,
+) -> None:
+    """A trial of a task the tier lookup does not hold — the store plans a trial of a
+    task id the catalog never held — stands in the scorecard under the tier named
+    exactly ``unlabelled``, as JSON and as text.
+
+    Kills ``assay.eval.report.x__scorecard__mutmut_25`` and
+    ``assay.eval.report.x__scorecard__mutmut_26``, which change the default the
+    scorecard's tier gathering takes for a task the lookup lacks: every task a catalog
+    holds is labelled by the lookup, so the default is read for no task it holds.
+    """
+    cat_dir, _ = _seed_many(tmp_path, count=2, human_passed=True)
+    ghost = "github:acme/ghost:1"
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        config = _cfg(tmp_path)
+        store = EvalStore(cat)
+        from assay.eval.tasks import select_tasks, task_set_hash
+
+        assert cat.get_record(ghost) is None
+        store.create_run(
+            run_id="ghost-run",
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set_hash(select_tasks(cat, config).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+        )
+        store.add_arm(EvalArm("ghost-run", "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials("ghost-run", [("arm-a", ghost, 0)])
+        for trial in planned:
+            store.finish_trial(trial.trial_id, Outcome.PASSED)
+        store.set_run_status("ghost-run", "finished")
+        report = build_report(store, "ghost-run", catalog=cat, config=config, baseline=False)
+    carried = json.loads(render_json(report))
+    assert [one["suite"] for one in carried["scorecard"]["suites"]] == ["all", "unlabelled"]
+    said = render_text(report)
+    assert "\n  unlabelled (1 tasks)\n" in said
+
+
 def test_the_report_builds_without_a_catalog_when_the_costs_come_by_hand(
     tmp_path: Path,
 ) -> None:
