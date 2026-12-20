@@ -183,13 +183,13 @@ assay.collect.record.x_assemble__mutmut_151@2a8642ee: a codec's name is case-ins
 assay.collect.record.x_assemble__mutmut_184@fa8aca6d: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_189@da924ace: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_224@d2a61801: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_382@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_386@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_387@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_388@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_389@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_390@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_391@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_388@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_392@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_393@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_394@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_395@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_396@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_397@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
 
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
@@ -243,16 +243,16 @@ assay.catalog.cli.x_run_retire__mutmut_10@1dac206b: the fallback feeds only _rou
 # cli
 assay.cli.x__build_parser__mutmut_416@92a5132a: argparse derives the same dest from the option string when dest is None
 assay.cli.x__build_parser__mutmut_420@c8352bbb: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1162@69a23c1f: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1166@2025d279: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1225@4274c59b: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1229@03076413: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1339@65519933: argparse derives the same dest from the option string when dest is None
-assay.cli.x__build_parser__mutmut_1343@6136c0a3: argparse derives the same dest from the option string when no dest is given
-assay.cli.x__build_parser__mutmut_1448@091191e3: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1461@86135e17: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1472@5be2071c: None is the default argparse gives an argument told no default
-assay.cli.x__build_parser__mutmut_1481@10b66855: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1178@69a23c1f: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1182@2025d279: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1241@4274c59b: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1245@03076413: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1355@65519933: argparse derives the same dest from the option string when dest is None
+assay.cli.x__build_parser__mutmut_1359@6136c0a3: argparse derives the same dest from the option string when no dest is given
+assay.cli.x__build_parser__mutmut_1464@091191e3: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1477@86135e17: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1488@5be2071c: None is the default argparse gives an argument told no default
+assay.cli.x__build_parser__mutmut_1497@10b66855: None is the default argparse gives an argument told no default
 assay.cli.x__build_parser__mutmut_756@10480eea: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --ref's dest is ref
 assay.cli.x__build_parser__mutmut_759@ed49d4e7: argparse shows an option's dest in capitals as its metavar when no keyword is given, and --ref's dest is ref
 assay.cli.x__build_parser__mutmut_669@c748535b: argparse shows an option's dest in capitals as its metavar when the keyword is None, and --text's dest is text
@@ -689,7 +689,6 @@ assay.collect.environment.x__freeze_said__mutmut_37@cd8ec247: a codec's name in 
 assay.collect.run.x__frozen_at_build__mutmut_21@5a7baac5: the freeze's own answers carry no tail for the secrets to scrub, so a freeze that fails says its exit and nothing of what it printed
 assay.config.schema.x__mirror_problem__mutmut_24@92013462: the boundary character 32 is the space, which the check's own whitespace clause refuses already, so either bound refuses the same set
 assay.config.schema.x__mirror_problem__mutmut_25@a4f81f3a: the first character past the boundary is the space, which the check's own whitespace clause refuses already, so either bound refuses the same set
-assay.collect.environment.x_install_overlay__mutmut_18@61a80fef: the digest names itself only in a message the presence check swallows to answer False, and a readable record is the same answer either way
+assay.collect.environment.x_install_overlay__mutmut_33@61a80fef: the digest names itself only in a message the presence check swallows to answer False, and a readable record is the same answer either way
 assay.docker.x_image_present__mutmut_19@cd2e2ca5: the digest names itself only in the messages a readable record never raises, and a readable record is the same answer either way
 assay.testing.fake_docker.xǁFakeDockerǁ__call____mutmut_7@876a51db: a command of no words routes to no verb either way, and the refusal names the call it had
-assay.collect.environment.x_install_overlay__mutmut_93@06633552: the entry's lock digest is written for a reader that compares the command alone, so the lock it stores is asked of the run and not of the cache
