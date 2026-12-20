@@ -122,27 +122,24 @@ def test_two_baselines_are_said_in_the_plural(baseline_site: Site, tmp_path: Pat
     )
 
 
-def test_a_baseline_set_aside_is_counted_left_out_and_named_as_set_aside(
+def test_a_baseline_set_aside_is_counted_in_the_superseded_note_only(
     baseline_site: Site, tmp_path: Path
 ) -> None:
-    """A baseline that was set aside is still counted among the baselines left out of the
-    timeline, and the note on what was set aside names it besides: both notes stand, one
-    under the other, exactly as written."""
+    """A baseline that was set aside is one run left out, said once: the superseded note
+    names it, and the baselines note does not count it again."""
     baseline = _baseline_id(tmp_path)
     with FileCatalog(tmp_path / CATALOG) as catalog:
         EvalStore(catalog).supersede(baseline, reason=WHY)
     cohort = _cohort(tmp_path)
     quoted = quote_plus(cohort)
     page = baseline_site.get(f"/eval/trends?cohort={cohort}&facet=model&fixed=fake").text
-    start = page.rindex("<p ", 0, page.index('">Draw superseded runs</a>.</p>\n'))
-    assert page[start : page.index(DRAWN, start) + len(DRAWN)] == (
+    (line,) = [one for one in page.splitlines() if "1 superseded run" in one]
+    assert line == (
         '<p class="note">1 superseded run of this cohort is left out of the timeline. '
         f'<a href="/eval/trends?cohort={quoted}'
-        '&amp;facet=model&amp;fixed=fake&amp;superseded=1">Draw superseded runs</a>.</p>\n'
-        '<p class="note">1 baseline of this cohort is left out of the timeline. '
-        f'<a href="/eval/trends?cohort={quoted}'
-        '&amp;facet=model&amp;fixed=fake&amp;baselines=1">Draw the baselines</a>.</p>\n'
+        '&amp;facet=model&amp;fixed=fake&amp;superseded=1">Draw superseded runs</a>.</p>'
     )
+    assert "1 baseline of this cohort is left out" not in page
 
 
 def test_the_baseline_run_s_page_says_it_first_under_its_title(
