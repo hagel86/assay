@@ -51,11 +51,14 @@ def test_a_run_with_an_alert_carries_the_badge_and_its_page_the_panel(
     assert '<h2 id="alerts">Alerts</h2>' in run_page
     assert "infra_share_high" in run_page
     assert "20%" in run_page
-    # the site's own runs hold no broken trial: no badge, no panel
+    # the site's own runs hold no broken trial: no badge, no panel, and nothing
+    # standing between the run's title and the facts of the run
     from test_web_eval_pages import PAIR
 
-    assert "badge-drift" not in paired.get(f"/eval/run/{PAIR}").text
-    assert "Alerts" not in paired.get(f"/eval/run/{PAIR}").text
+    quiet = paired.get(f"/eval/run/{PAIR}").text
+    assert "badge-drift" not in quiet
+    assert "Alerts" not in quiet
+    assert "</h1>\n<dl>" in quiet
 
 
 def test_the_panel_is_read_by_the_walker(paired: Site, tmp_path: Path) -> None:
