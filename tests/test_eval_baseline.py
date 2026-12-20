@@ -33,7 +33,7 @@ from assay.catalog.records import (
 )
 from assay.catalog.store import FileCatalog
 from assay.eval import run as eval_run
-from assay.eval.baseline import BaselineError, read_results, record_baseline
+from assay.eval.baseline import BaselineError, read_record, read_results, record_baseline
 from assay.eval.config import parse_eval_config
 from assay.eval.store import EvalStore
 from assay.eval.tasks import Selection, select_tasks, task_set_hash
@@ -828,15 +828,65 @@ def test_a_deeply_nested_blob_is_refused_naming_the_run(
     assert len(err.splitlines()) == 1 and "deep-run" in err
 
 
-def test_a_utf8_file_is_read_as_utf8_even_when_the_host_reads_ascii(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_reader_names_utf_8_on_a_host_whose_own_encoding_is_ascii(
+    tmp_path: Path,
 ) -> None:
-    """The reader names utf-8: a results file whose task id holds a non-ASCII letter
-    is read back whole even when the host's preferred encoding is ascii."""
-    import locale
+    """The reader names the encoding itself, so a results file is the UTF-8 it is
+    written in whatever the host reads: on a child whose locale is C, whose locale
+    coercion is off and whose UTF-8 mode is off, a file whose task id holds a
+    non-ASCII letter reads back as one entry.
 
-    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale: "ascii")
-    entries = read_results(_write(tmp_path, [{"task_id": "github:acme/répo:101", "passed": True}]))
+    Kills ``assay.eval.baseline.x_read_results__mutmut_2@5314e8c7``, which drops the
+    encoding from ``read_text`` and leaves the host's default. The child is needed
+    because a process's own encoding is fixed at its start: on this host the suite
+    runs UTF-8, and no change inside the running process makes the default the
+    mutant would take into ascii. The child imports assay from this tree's ``src``,
+    prints the entries escaped so its ascii stdout carries them, and exits saying so
+    where the reader refuses. The same file is read in this process too: a proof
+    that runs in a child counts only when the function it pins is called here as
+    well.
+    """
+    import os
+
+    import assay
+
+    # Written by hand and not by _write: that one's json.dumps escapes the non-ASCII
+    # letter, and a file of escapes is ascii bytes, which the host's default decodes
+    # too. The file holds the raw UTF-8 the reader is held to.
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(
+            {"results": [{"task_id": "github:acme/répo:101", "passed": True}]}, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
+    program = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from assay.eval.baseline import read_results\n"
+        "try:\n"
+        "    entries = read_results(Path(sys.argv[1]))\n"
+        "except Exception as exc:\n"
+        "    print(type(exc).__name__)\n"
+        "    raise SystemExit(3)\n"
+        "print(len(entries), ascii(entries[0].task_id))\n"
+    )
+    env = dict(os.environ)  # the child's environment, built at the call
+    env.pop("PYTHONUTF8", None)
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    env["PYTHONCOERCECLOCALE"] = "0"
+    env["PYTHONPATH"] = str(Path(assay.__file__).resolve().parent.parent)
+    said = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-B", "-c", program, str(path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert said.returncode == 0, said.stdout + said.stderr
+    assert said.stdout.strip() == "1 'github:acme/r\\xe9po:101'"
+    entries = read_results(path)
     assert [(one.task_id, one.passed) for one in entries] == [
         ("github:acme/répo:101", True),
     ]
@@ -1025,3 +1075,64 @@ def test_show_says_nobody_where_no_recorder_was_named(
 
     assert code == 0
     assert "by: nobody recorded\n" in out.getvalue()
+
+
+def test_a_record_that_misses_its_recorder_or_its_instant_is_refused_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run whose ``baseline_json`` carries a record with no recorder and no instant
+    is refused in one line naming the run, and nothing is printed: the reader takes
+    only records that carry all five keys, so `show` cannot crash reading a record it
+    took."""
+    cat_dir = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        config = _cfg(cat_dir)
+        from assay.eval.config import config_hash_without_budget, eval_config_hash
+        from assay.eval.store import EvalArm
+        from assay.eval.types import canonical_json
+
+        store.create_run(
+            run_id="bare-run",
+            config_hash=eval_config_hash(config),
+            config_hash_no_budget=config_hash_without_budget(config),
+            config_blob=cat.put_blob(canonical_json(config).encode("utf-8")),
+            task_set_hash=task_set_hash(_selection(cat_dir).tasks),
+            prompt_hash=HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps({"label": "x", "tasks": 2, "passed": 1}),
+        )
+        store.add_arm(EvalArm("bare-run", "human", HASH, "human", "", None, None, "human", "{}"))
+
+    code = cli.main(
+        ["eval", "baseline", "show", "bare-run", "--config", str(tmp_path / "assay-eval.yaml")]
+    )
+    assert code == 1
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert len(said.err.splitlines()) == 1 and "bare-run" in said.err
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"label": "x", "tasks": 2, "passed": 1},
+        {"label": "x", "by": 3, "tasks": 2, "passed": 1},
+        {"label": "x", "by": None, "tasks": 2, "passed": 1},
+        {"label": "x", "by": None, "at": 3, "tasks": 2, "passed": 1},
+    ],
+    ids=["no-recorder", "recorder-no-str", "no-instant", "instant-no-str"],
+)
+def test_a_record_that_misses_its_recorder_or_its_instant_is_refused_naming_the_run(
+    record: dict[str, Any],
+) -> None:
+    """The reader requires the recorder (a string or none) and the instant (a string)
+    beside the label and the two counts: a record that misses one, or carries one of
+    another type, is refused naming the run — `baseline show` prints both out of the
+    record it takes, and a record without them crashed it."""
+    with pytest.raises(BaselineError, match="run 'run-1'"):
+        read_record("run-1", json.dumps(record))

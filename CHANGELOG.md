@@ -169,7 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chosen is still said after that.
 - A human baseline is a run of the store with one arm — the person's — so every report,
   comparison and page reads it with the code that exists: `assay eval baseline record --config
-  FILE --file RESULTS.json --label TEXT [--by NAME]` and `assay eval baseline show RUN_ID`.
+  FILE --file RESULTS.json --label TEXT [--by NAME]` and `assay eval baseline show --config
+  FILE RUN_ID`.
   The results file is JSON of one shape — `{"results": [{"task_id": "...", "passed": true,
   "active_seconds": 3120}, ...]}` — one entry per task a person attempted: `passed` (the same
   grader passed the person's patch) is required and boolean, and `active_seconds`, the

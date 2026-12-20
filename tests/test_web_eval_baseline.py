@@ -616,3 +616,47 @@ def test_a_baseline_recorded_by_nobody_says_so(
         baseline = _baseline_id(tmp_path)
         page = site_result.get(f"/eval/run/{baseline}").text
         assert "<dt>Recorded by</dt><dd>nobody recorded</dd>" in page
+
+
+def test_a_baseline_run_the_store_hold_no_arm_of_is_said_not_a_500(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that carries a baseline record and a done trial but no arm row is said by
+    its page at 200: the note's per-tier rates are the arm's, and a run of no arm has
+    none. A host can write such a row by hand — the store writes the arm before the
+    first trial is planned."""
+    config_path = _write_eval_config(tmp_path, tmp_path / CATALOG)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        _seed_task(catalog, TASK_ID, "under_15_min")
+        config = load_eval_config(config_path)
+        store = EvalStore(catalog)
+        from assay.eval.tasks import task_set_hash
+        from assay.eval.types import prompt_hash
+
+        store.create_run(
+            run_id="armless",
+            config_hash=HASH,
+            config_blob=catalog.put_blob(b"{}"),
+            task_set_hash=task_set_hash(_selection(config_path).tasks),
+            prompt_hash=prompt_hash(config.prompt),
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            status="finished",
+            baseline_json=json.dumps(
+                {"label": LABEL, "by": None, "at": NOW.isoformat(), "tasks": 1, "passed": 1}
+            ),
+        )
+        with catalog.transaction() as conn:
+            conn.execute(
+                "INSERT INTO eval_trials (trial_id, run_id, arm_id, task_id, epoch, status, "
+                "outcome) VALUES ('t1', 'armless', 'human', ?, 0, 'done', 'passed')",
+                (TASK_ID,),
+            )
+    from test_web_eval_pages import review_app
+
+    with served(review_app(tmp_path, load_eval_config(config_path))) as running:
+        said = running.get("/eval/run/armless")
+        assert said.status == 200, said.text
+        assert "This run is a human baseline." in said.text

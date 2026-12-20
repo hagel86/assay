@@ -680,8 +680,13 @@ def _run_page(
         # mutate the whole of this file, and what it holds beside these functions is as it was.
         from assay.web import eval_extra
 
+        # The note's per-tier rates are the run's arm's; a run of no arm — a row a host
+        # wrote by hand, the store writes the arm first — has none.
+        first = report.arms[0] if report.arms else None
         head += eval_extra.baseline_note(
-            t, run, [(one.tier, one.pass_at_1) for one in report.arms[0].tiers]
+            t,
+            run,
+            [(one.tier, one.pass_at_1) for one in first.tiers] if first else [],
         )
     cut = {
         one.arm_id: cut_off(trial for trial in stored if trial.arm_id == one.arm_id)
