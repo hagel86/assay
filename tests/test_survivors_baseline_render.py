@@ -115,8 +115,10 @@ def test_the_scorecard_says_so_where_no_baseline_is_asked_or_found() -> None:
     """A scorecard is headed `Scorecard`; asked for and not found, it says no baseline of
     the same task set is recorded; not asked for, that no baseline was asked for.
 
-    Kills assay.eval.report.x_render_text__mutmut_99 (the heading wrapped in XX), _104
-    (the not-asked line wrapped in XX) and _108 (the not-found line wrapped in XX).
+    The run the helper builds is a docker run, so the not-found line here is the one a
+    docker run says. Kills assay.eval.report.x_render_text__mutmut_99 (the heading
+    wrapped in XX) and _104 (the not-asked line wrapped in XX); the human run's own
+    line is the note tests' to say.
     """
     assert report_text(_report(Scorecard(None, False, ()))) == _lines(
         *_HEAD,

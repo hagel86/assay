@@ -1254,7 +1254,8 @@ def run_baseline_record(
             from assay.eval.baseline import read_record
 
             held_run = store.get_run(run_id)
-            baseline = read_record(run_id, held_run.baseline_json if held_run else None)
+            assert held_run is not None
+            baseline = read_record(run_id, held_run.baseline_json)
         except BaselineError as exc:
             print(f"assay: {exc}", file=sys.stderr)
             return 1
@@ -1308,13 +1309,9 @@ def run_baseline_show(
             print(f"assay: {exc}", file=sys.stderr)
             return 1
     if run.superseded:
-        from datetime import datetime as _dt
-
         from assay.eval.store import superseded_line
 
         at = run.superseded_at
-        if isinstance(at, str):
-            at = _dt.fromisoformat(at)
         if at is not None and run.supersede_reason is not None:
             mark = superseded_line(run.superseded_by, at, run.supersede_reason)
             print(f"SUPERSEDED ({mark})", file=out)

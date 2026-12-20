@@ -869,7 +869,6 @@ def _scorecard(
             list[tuple[str, tuple[float, tuple[float, float], float, float, str]]],
         ]
     ] = []
-    family: list[float] = []
     for name, tasks in named:
         cells: list[ScorecardCell] = []
         paired: list[ScorecardPaired] = []
