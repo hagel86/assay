@@ -611,3 +611,44 @@ def test_a_refusal_names_the_bound_of_what_the_store_holds(
         " kept-0, kept-1, kept-2, kept-3, kept-4, ..."
     )
     assert len(line) < 200
+
+
+def test_a_refusal_names_five_exactly_and_stops_the_ellipsis_there(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A store of five runs: the count is said and every name fits, with no ellipsis;
+    a store of six: five names and the ellipsis. Kills
+    assay.eval.drift.x__runs_stored__mutmut_11, which cuts the names at the fifth
+    every time, and x__runs_stored__mutmut_12, which names a sixth."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = _write_config(tmp_path, cat_dir)
+        config = load_eval_config(config_path)
+        for number in range(5):
+            _arm_run(store, cat, config, f"kept-{number}", "arm-a", ["passed"] * 2)
+            clock.advance(timedelta(minutes=1))
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "no-such-run"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == (
+        "assay: unknown run: 'no-such-run'. The store holds 5 runs:"
+        " kept-0, kept-1, kept-2, kept-3, kept-4"
+    )
+    six = tmp_path / "six"
+    six.mkdir()
+    cat_dir = _seed_catalog(six)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = _write_config(six, cat_dir)
+        config = load_eval_config(config_path)
+        for number in range(6):
+            _arm_run(store, cat, config, f"kept-{number}", "arm-a", ["passed"] * 2)
+            clock.advance(timedelta(minutes=1))
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "no-such-run"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == (
+        "assay: unknown run: 'no-such-run'. The store holds 6 runs:"
+        " kept-0, kept-1, kept-2, kept-3, kept-4, ..."
+    )
