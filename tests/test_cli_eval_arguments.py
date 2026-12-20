@@ -13,9 +13,9 @@ from assay.eval import run as eval_run
 from assay.eval.types import EvalConfig
 
 # Every row is one entry of the help the real CLI prints at exit 0: the entry's header
-# token, then exactly the tokens that follow it on that entry's own line. The assertion
-# stays inside the option's own entry and never reads the whole block, since options are
-# still being added to some commands.
+# token, then exactly the words of that entry's own help, however the interpreter's
+# argparse breaks the line. The assertion stays inside the option's own entry and never
+# reads the whole block, since options are still being added to some commands.
 _COMMAND_HELP_ROWS: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...] = (
     (("--help",), "eval", ("run", "and", "inspect", "coding-agent", "evaluations")),
     (("eval", "--help"), "<command>", ()),
@@ -65,6 +65,39 @@ _COMMAND_HELP_ROWS: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...] = (
     (("eval", "replay", "--help"), "--epoch", ("N",)),
     (("eval", "replay", "--help"), "--config", ("FILE", "assay-eval.yaml", "path")),
     (("eval", "replay", "--help"), "--json", ()),
+    (
+        ("eval", "--help"),
+        "supersede",
+        ("set", "a", "run", "aside", "as", "replaced", "or", "broken,", "saying", "why"),
+    ),
+    (("eval", "supersede", "--help"), "RUN_ID", ()),
+    (("eval", "supersede", "--help"), "--config", ("FILE", "assay-eval.yaml", "path")),
+    (
+        ("eval", "supersede", "--help"),
+        "--reason",
+        ("TEXT", "why", "the", "run", "is", "set", "aside"),
+    ),
+    (("eval", "supersede", "--help"), "--by", ("RUN_ID", "the", "run", "that", "replaces", "it")),
+    (("eval", "supersede", "--help"), "--json", ()),
+    (
+        ("eval", "compare", "--help"),
+        "--include-superseded",
+        (
+            "also",
+            "take",
+            "arms",
+            "of",
+            "runs",
+            "marked",
+            "superseded,",
+            "which",
+            "are",
+            "left",
+            "out",
+            "by",
+            "default",
+        ),
+    ),
 )
 
 # Each command's argv up to the config file it must not go without.
@@ -79,24 +112,46 @@ _WITHOUT_CONFIG: tuple[tuple[str, ...], ...] = (
 
 
 def _entries(text: str) -> dict[str, list[str]]:
-    """Map each header token of an argparse help text to the tokens after it.
+    """Map each header token of an argparse help text to the tokens of its entry.
 
     Entries live under the section headers, and every option of these commands states
-    its metavar and its help on one line, so a line under a header is one entry. Before
-    the first header stand the usage (which wraps, and can name a positional again) and
-    the description: none of that names an entry.
+    its metavar and its help: one entry, laid out at the section's entry indent, with
+    the help wrapped onto deeper-indented lines when it does not fit. An entry's tokens
+    are all the words of its help, wherever the interpreter's argparse breaks them; an
+    entry that carries no help ends at the next entry's line. Before the first header
+    stand the usage (which wraps, and can name a positional again) and the description:
+    none of that names an entry.
     """
+    lines = text.splitlines()
+    starts = [
+        index
+        for index, raw in enumerate(lines)
+        if raw.strip() in ("positional arguments:", "options:")
+    ]
     entries: dict[str, list[str]] = {}
-    under_a_header = False
-    for raw in text.splitlines():
-        stripped = raw.strip()
-        if stripped in ("positional arguments:", "options:"):
-            under_a_header = True
+    for start, stop in zip(starts, [*starts[1:], len(lines)], strict=True):
+        body = lines[start + 1 : stop]
+        carrying = [len(raw) - len(raw.lstrip()) for raw in body if len(raw.strip().split()) >= 2]
+        standing = [len(raw) - len(raw.lstrip()) for raw in body if raw.strip()]
+        if not standing:
             continue
-        if not under_a_header or not stripped:
-            continue
-        tokens = stripped.split()
-        entries.setdefault(tokens[0], []).extend(tokens[1:])
+        entry_indent = min(carrying) if carrying else min(standing)
+        index = 0
+        while index < len(body):
+            raw = body[index]
+            stripped = raw.strip()
+            index += 1
+            if not stripped:
+                continue
+            tokens = stripped.split()
+            while index < len(body) and body[index].strip():
+                following = body[index].strip()
+                if len(body[index]) - len(body[index].lstrip()) > entry_indent:
+                    tokens.extend(following.split())
+                    index += 1
+                else:
+                    break
+            entries.setdefault(tokens[0], []).extend(tokens[1:])
     return entries
 
 
@@ -336,14 +391,22 @@ def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`eval compare` gives run_compare the `--a` arms then the `--b` ones, in order,
-    and an empty list when neither was given."""
+    and an empty list when neither was given; `--include-superseded` arrives as the
+    boolean it names."""
     cfg = _eval_config(tmp_path)
     seen: dict[str, object] = {}
 
-    def fake_run_compare(config: EvalConfig, arms: Sequence[str], *, as_json: bool = False) -> int:
+    def fake_run_compare(
+        config: EvalConfig,
+        arms: Sequence[str],
+        *,
+        as_json: bool = False,
+        include_superseded: bool = False,
+    ) -> int:
         _ = config
         seen["arms"] = list(arms)
         seen["as_json"] = as_json
+        seen["include_superseded"] = include_superseded
         return 0
 
     monkeypatch.setattr(eval_run, "run_compare", fake_run_compare)
@@ -358,12 +421,17 @@ def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
         "run-2:arm-b",
         "--b",
         "run-3:arm-c",
+        "--include-superseded",
     ]
     assert cli.main(argv) == 0
-    assert seen == {"arms": ["run-1:arm-a", "run-2:arm-b", "run-3:arm-c"], "as_json": False}, seen
+    assert seen == {
+        "arms": ["run-1:arm-a", "run-2:arm-b", "run-3:arm-c"],
+        "as_json": False,
+        "include_superseded": True,
+    }, seen
     seen.clear()
     assert cli.main(["eval", "compare", "--config", str(cfg)]) == 0
-    assert seen == {"arms": [], "as_json": False}, seen
+    assert seen == {"arms": [], "as_json": False, "include_superseded": False}, seen
 
 
 def test_eval_replay_hands_run_replay_the_trial_and_its_epoch(

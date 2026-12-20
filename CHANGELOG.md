@@ -143,6 +143,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not left out. A point whose run is not finished is not left out for that alone: it is drawn
   hollow and joined as it was, unless the trials the run has finished make its arm unreliable,
   and then it is left out as any unreliable point is.
+- A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
+  --config FILE --reason TEXT [--by RUN_ID]` writes the mark — when it was made, which run
+  replaces it where one is named, and why, one column each (`eval_runs.superseded_at`,
+  `superseded_by`, `supersede_reason`, migration 0019) — and prints one line saying so;
+  `--json` prints the mark's four keys. The reason is scrubbed of the config's resolved
+  credential values, as a reviewer's free text is, and is refused unless it is one line of at
+  most 500 characters that can be stored. An unknown run, a run that is still running, a run
+  named as its own replacement and an unknown replacement are each refused at exit 1 with
+  nothing written, and a catalog that cannot be opened is exit 4. Marking a run again replaces
+  the mark, and moves neither the run's status nor its `finished_at`: a finished run stays
+  finished, and the mark says its results are not to be read. `assay eval compare` refuses an
+  arm of a marked run, naming the run that replaces it, unless `--include-superseded` is given,
+  and each comparison says per arm whether the run was marked; `/eval/trends` leaves marked
+  runs out unless the query `superseded=1` asks for them and says how many are left out, and
+  the compare picker offers their arms only then. `assay eval report` and `assay eval status`
+  say the mark — the report in a banner at the top, and both under `"superseded"` in their JSON
+  — and the review app greys a marked run in its list of runs under a `superseded` badge and
+  the line "superseded by <run> on <date, UTC>: <reason>", its own page saying that line first.
+  `assay eval run --resume RUN` refuses a marked run before any trial.
 - Each option of the compare page's picker says when its run was made, in UTC to the minute,
   how the run stands — running, finished, interrupted or failed — and how many of the arm's
   own trials ended in an infra error and in a grader error, where any did: "night-2026-12-09:
