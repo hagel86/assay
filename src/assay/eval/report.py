@@ -209,7 +209,7 @@ class ScorecardCell:
         would contradict the rate beside it — 7 of 8 is not 92.5% — so the mean is
         said with its decimals instead."""
         if self.pass_rate is None:
-            return "NA of NA = NA"
+            return "0 of 0 = NA"
         whole = round(self.pass_rate * self.n)
         if abs(whole / self.n - self.pass_rate) < 1e-9:
             return f"{whole} of {self.n} = {self.pass_rate * 100:.1f}%"
