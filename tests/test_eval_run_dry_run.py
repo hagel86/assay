@@ -559,3 +559,20 @@ def test_a_refused_dry_run_builds_nothing_of_the_run(
     assert code == 1
     assert built == []
     _holds_no_run(cfg)
+
+
+def test_a_dry_run_asks_the_sandbox_the_run_was_given(tmp_path: Path) -> None:
+    plain, trees = _seed_env(tmp_path, n_tasks=1)
+    cfg = replace(plain, setup=(SourceSetup("src1", ("make", "deps")),))
+    sandbox = FakeBackend()
+
+    said = run_eval(
+        cfg,
+        dry_run=True,
+        sandbox=sandbox,
+        trees=trees,
+        grader=_graded(0),
+    )
+
+    assert said.status == "failed"
+    assert "the fake backend cannot run a setup command" in said.message
