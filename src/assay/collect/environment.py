@@ -215,12 +215,10 @@ def _instructions(text: str) -> list[_Instruction]:
     text, whatever wrote it.
     """
     instructions: list[_Instruction] = []
-    raw = text.split("\n")
-    index = 0
-    while index < len(raw):
-        stripped = raw[index].strip()
+    lines = iter(enumerate(text.split("\n"), start=1))
+    for number, line in lines:
+        stripped = line.strip()
         if not stripped or stripped.startswith("#"):
-            index += 1
             continue
         match = _WORD.match(stripped)
         assert match is not None  # ``stripped`` is not empty
@@ -229,18 +227,18 @@ def _instructions(text: str) -> list[_Instruction]:
         piece_lines: list[int] = []
         segment = match.group(2)
         while True:
-            body = segment.rstrip()
+            body = segment  # both of segment's sources are already stripped
             if body.endswith("\\") and not body.endswith("\\\\"):
                 pieces.append(body[:-1])
-                piece_lines.append(index + 1)
-                index += 1
-                if index >= len(raw):
+                piece_lines.append(number)
+                following = next(lines, None)
+                if following is None:
                     break
-                segment = raw[index].strip()
+                number, segment_line = following
+                segment = segment_line.strip()
                 continue
             pieces.append(segment)
-            piece_lines.append(index + 1)
-            index += 1
+            piece_lines.append(number)
             break
         instructions.append(
             _Instruction(
