@@ -652,7 +652,8 @@ def _frozen_at_build(
 ) -> str | None:
     """The frozen lock reference of a source that names ``environment.freeze`` and no
     ``environment.setup``: the freeze runs once per image, in a container of the recipe's
-    image over an empty mount, and its output is stored once as a catalog blob. None
+    image over an empty directory assay makes (there is no candidate tree at build
+    time), and its output is stored once as a catalog blob. None
     where the entry holds a reference already (a reuse never freezes again) or where the
     source names no freeze, and None — said on stderr — where the freeze fails."""
     if not entry.source.environment.freeze or entry.source.environment.setup:
@@ -668,7 +669,6 @@ def _frozen_at_build(
             Path(empty),
             freeze,
             process,
-            entry.secret_values,
             catalog.put_blob,
         )
     if frozen is not None:

@@ -754,7 +754,7 @@ def install_overlay(
     ):
         frozen = cached.frozen_lock_ref
         if freeze and frozen is None:
-            frozen = _freeze_said(source, cached.image, tree, freeze, process, secrets, put_blob)
+            frozen = _freeze_said(source, cached.image, tree, freeze, process, put_blob)
             cache.put(
                 key,
                 image=cached.image,
@@ -800,7 +800,7 @@ def install_overlay(
             raise OverlayRejected(str(second)) from None
     frozen = None
     if freeze:
-        frozen = _freeze_said(source, overlaid, tree, freeze, process, secrets, put_blob)
+        frozen = _freeze_said(source, overlaid, tree, freeze, process, put_blob)
     cache.put(
         key,
         image=overlaid,
@@ -829,7 +829,6 @@ def _freeze_said(
     tree: Path,
     freeze: Sequence[str],
     process: ProcessRunner,
-    secrets: Sequence[str],
     put_blob: Callable[[bytes], str],
 ) -> str | None:
     """Run the freeze in a container of ``image`` over ``tree`` and answer the blob
@@ -841,7 +840,6 @@ def _freeze_said(
         freeze,
         timeout=source.environment.setup_timeout,
         process=process,
-        secrets=secrets,
     )
     if code != 0:
         print(
@@ -852,7 +850,7 @@ def _freeze_said(
         return None
     if not printed.strip():
         print(
-            f"assay: source {source.id}: the freeze printed nothing;"
+            f"assay: source {source.id}: the freeze printed nothing usable;"
             " the environment is recorded without a frozen lock",
             file=sys.stderr,
         )

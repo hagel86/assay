@@ -879,7 +879,6 @@ def freeze_output(
     *,
     timeout: timedelta,
     process: ProcessRunner = subprocess_runner,
-    secrets: Sequence[str] = (),
 ) -> tuple[int, str]:
     """Run the freeze command (COLLECTOR 5.4, freeze and mirror) in one container of
     ``image_digest`` over the tree at ``tree`` — created and started attached exactly as
@@ -896,7 +895,7 @@ def freeze_output(
         _overlay_step(
             process,
             env,
-            secrets,
+            (),
             [
                 "docker",
                 "create",

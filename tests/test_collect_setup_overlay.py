@@ -811,7 +811,7 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
     assert (
         said_line
         == {
-            "empty": f"assay: source {SOURCE_ID}: the freeze printed nothing;"
+            "empty": f"assay: source {SOURCE_ID}: the freeze printed nothing usable;"
             " the environment is recorded without a frozen lock",
             "failing": f"assay: source {SOURCE_ID}: the freeze ended with exit 1;"
             " the environment is recorded without a frozen lock",
@@ -1410,18 +1410,8 @@ def test_a_miss_with_a_freeze_stores_the_lock_digest_it_made(
         journal=journal,
     )
     journal.close()
-    print("RESULT RECORDS:", _result.records if _result else None)
-    from assay.catalog.store import FileCatalog as _FC
-
-    with _FC(tmp_path / "catalog") as _c:
-        for _tid in ("github:acme/payments-core:1", "github:acme/payments-core:2"):
-            _d = _c.get_decision(_tid)
-            print("DEC:", _tid, None if _d is None else (_d.code, _d.stage, _d.detail[:120]))
     lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
-    print("FILES:", [p.name for p in (tmp_path / "images").glob("*")])
-    print("MYLOCK:", lock)
     entry = images.get(image_key(SOURCE_ID, IMAGE, lock))
-    print("ENTRY:", entry)
     assert entry is not None
     assert entry.lock_digest == lock, entry
     assert entry.frozen_lock_ref is not None
