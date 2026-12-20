@@ -268,6 +268,12 @@ def test_the_badge_reads_the_runs_own_group_as_the_panel_does(site: Site, tmp_pa
     run_page = site.get("/eval/run/hush-2").text
     assert '<h2 id="alerts">Alerts</h2>' in run_page
     assert "adjusted p 0.0274" in run_page
+    # the mark on the trends point reads the run's own group the same way
+    from test_web_eval_trends import _points
+
+    trends = site.get(f"/eval/trends?cohort={torn}:{torn}&facet=model&fixed=fake").text
+    rows = {row[4]: row[-1] for row in _points(trends)}
+    assert rows["hush-2: arm-a"] == "drift alert"
 
 
 def test_the_trends_mark_reads_the_stored_draw_of_the_run(site: Site, tmp_path: Path) -> None:

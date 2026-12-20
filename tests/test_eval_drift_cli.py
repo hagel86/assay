@@ -182,6 +182,25 @@ def test_a_run_of_a_store_that_holds_none_is_refused_with_what_there_is(
     assert line == "assay: unknown run: 'no-such-run'. The store holds no run"
 
 
+def test_a_refusal_counts_the_one_run_the_store_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A store of a single run: the count is said in the singular. Kills
+    assay.eval.drift.x__runs_stored__mutmut_8, which makes every count a plural, and
+    assay.eval.drift.x__runs_stored__mutmut_13, which makes the singular a word of
+    x's."""
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config_path = _write_config(tmp_path, cat_dir)
+        config = load_eval_config(config_path)
+        _arm_run(store, cat, config, "run-1", "arm-a", ["passed"] * 10)
+    assert cli.main(["eval", "drift", "--config", str(config_path), "--run", "no-such-run"]) == 1
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == "assay: unknown run: 'no-such-run'. The store holds 1 run: run-1"
+
+
 def test_a_set_aside_run_and_a_baseline_named_are_refused_at_exit_one(
     tmp_path: Path, dropper: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
