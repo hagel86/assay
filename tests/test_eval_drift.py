@@ -1231,3 +1231,51 @@ def test_the_bound_reads_every_run_the_reading_measures(tmp_path: Path) -> None:
     (alert,) = [one for one in held.alerts if one.kind == "infra_share_high"]
     assert alert.run_id == "loud"
     assert alert.share == pytest.approx(0.5)
+
+
+def test_a_run_of_two_arms_is_measured_arm_by_arm(tmp_path: Path) -> None:
+    """Two runs each of two arms of different fingerprints, both arms dropping seventy
+    points: each arm of the later run is measured against the same arm of the run
+    before it — two alerts, one per arm, not the one arm a pairs' last write kept.
+
+    Kills the defect the pairs' run-id key carried: two groups made pairs whose after
+    was one run, and the later group's pair overwrote the earlier one."""
+    from assay.eval.types import prompt_hash
+
+    cat_dir = _seed_catalog(tmp_path)
+    clock = FakeClock(NOW)
+    arms = (("arm-a", "fp-one"), ("arm-b", "fp-two"))
+    with FileCatalog(cat_dir, clock=clock) as cat:
+        store = EvalStore(cat)
+        config = _cfg(tmp_path)
+        word = {"passed": Outcome.PASSED, "failed": Outcome.FAILED_TESTS}
+        for run_id in ("first", "second"):
+            store.create_run(
+                run_id=run_id,
+                config_hash=HASH,
+                config_blob=cat.put_blob(b"{}"),
+                task_set_hash=HASH,
+                prompt_hash=prompt_hash(config.prompt),
+                seed=11,
+                sandbox_backend="docker",
+                budget_json="{}",
+                assay_version="0.1.0",
+            )
+            for arm_id, fingerprint in arms:
+                store.add_arm(
+                    EvalArm(run_id, arm_id, fingerprint, "fake", "1.0", None, None, "m1", "{}")
+                )
+            dropped = run_id == "second"
+            for arm_id, _fingerprint in arms:
+                planned = store.plan_trials("labeled" if False else run_id, [(arm_id, name, 0) for name in TASKS])
+                for trial in planned:
+                    store.finish_trial(
+                        trial.trial_id,
+                        word["passed"] if (not dropped and trial.task_id in TASKS[:9]) or (dropped and trial.task_id in TASKS[:2]) else word["failed"],
+                    )
+            store.set_run_status(run_id, "finished")
+            clock.advance(timedelta(minutes=1))
+        report = _drift(cat_dir, tmp_path)
+    said = {(one.run_id, one.arm_id): one for one in report.alerts}
+    assert ("second", "arm-a") in said and said[("second", "arm-a")].baseline_id == "first"
+    assert ("second", "arm-b") in said and said[("second", "arm-b")].baseline_id == "first"
