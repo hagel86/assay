@@ -431,7 +431,7 @@ assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_7@369d68ff: SQLite reads a k
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_8@0f95cad6: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_10@c7062425: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_12@8a007daf: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_14@ea706b38: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_14@178a1915: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_16@38024092: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁ_require_run__mutmut_17@497c7e56: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁcreate_run__mutmut_11@b6e51fd1: SQLite reads a keyword or a table's name whatever its case
@@ -443,7 +443,7 @@ assay.eval.store.xǁEvalStoreǁget_run__mutmut_7@599be41d: SQLite reads a keywor
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_8@5494b4cf: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_10@22816f28: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_12@8dea6f12: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁget_run__mutmut_14@2c300662: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁget_run__mutmut_14@79ae8fdd: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_16@1dcec269: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁget_run__mutmut_17@b8911bb7: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁset_run_status__mutmut_22@cf947058: SQLite reads a keyword or a table's name whatever its case
@@ -518,7 +518,7 @@ assay.eval.store.xǁEvalStoreǁartifacts__mutmut_8@ee029118: SQLite reads a keyw
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_10@34ceb080: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁartifacts__mutmut_11@128953dd: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_14@599be41d: SQLite reads a keyword or a table's name whatever its case
-assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_21@2c300662: SQLite reads a keyword or a table's name whatever its case
+assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_21@79ae8fdd: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_15@5494b4cf: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_17@22816f28: SQLite reads a keyword or a table's name whatever its case
 assay.eval.store.xǁEvalStoreǁlist_runs__mutmut_7@5c677e2f: SQLite reads a keyword or a table's name whatever its case
@@ -613,7 +613,7 @@ assay.eval.adapters.claude_code.x__objects__mutmut_8@146385e2: held is read only
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_50@a4a7061f: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.adapters.claude_code.xǁClaudeCodeAdapterǁgiven_tools__mutmut_79@b3bd71f4: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 # eval.run: a stream left out reaches print as file=None, which writes to sys.stdout as the default does
-assay.eval.run.x_run_compare__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+assay.eval.run.x_run_compare__mutmut_6@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
 # eval.types: two defaults written out
 assay.eval.types.x_canonical_json__mutmut_8@5af07b97: ensure_ascii left out is json.dumps's own default, which is True, as it is set to here
 assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insensitive
