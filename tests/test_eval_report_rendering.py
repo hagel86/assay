@@ -800,3 +800,19 @@ def test_an_arm_report_can_be_read_off_the_json_of_a_run_as_it_is_stored(tmp_pat
         "dropped_tasks": [],
         "tiers": [{"tier": "unlabelled", "n_tasks": 8, "pass_at_1": 0.375}],
     }
+
+
+def test_a_stored_count_at_its_cap_is_read_as_stored(tmp_path: Path) -> None:
+    """A stored block whose counts sit exactly on the parser's caps — bootstrap 10000,
+    permutations 20000 — is read as stored, and no setting is named as refused: the
+    cap is a bound the count may stand on. Kills
+    assay.eval.report.x__stored_resamples__mutmut_7, which makes the bound strict and
+    hands a count that stands on it to the config at hand."""
+    from assay.eval.report import stats_settings_said
+
+    at_hand = _cfg(tmp_path / "cat")
+    held, said = stats_settings_said(
+        {"stats": {"bootstrap": 10000, "permutations": 20000}}, at_hand
+    )
+    assert (held.bootstrap, held.permutations) == (10000, 20000)
+    assert said is None
