@@ -204,6 +204,72 @@ def test_the_panel_of_a_run_with_two_alerts_is_said_whole(site: Site, tmp_path: 
     assert said_whole in page
 
 
+def test_the_badge_reads_the_runs_own_group_as_the_panel_does(site: Site, tmp_path: Path) -> None:
+    """A store of two candidates of the same shape: each run's rise of six broken
+    tasks of its ten is an alert in the family its own group holds — a family of one,
+    its adjusted p 0.0274, the one its panel reads — and so the run carries the badge,
+    where the whole store's family Holm reads both at 0.0548 and would have the list of
+    runs say of neither. The broken trials are one epoch of each broken task, a tenth
+    of the sixty: at the bound's edge, so the badge says nothing of the bound and the
+    disagreement is the families' alone. Kills the defect the badge carried: it read
+    the whole store's family, and disagreed with the panel beside it."""
+    config = load_eval_config(tmp_path / "assay-eval.yaml")
+    torn = "sha256:" + "f" * 64  # the group whose rise is an alert of its own family
+    step = "sha256:" + "9" * 64  # the group whose rise joins the whole store's family
+    names = [f"github:acme/family:{number}" for number in range(10)]
+    clock = FakeClock(NOW)
+    with FileCatalog(tmp_path / CATALOG, clock=clock) as cat:
+        store = EvalStore(cat)
+        make_run(
+            store, cat, config, "hush-1", (ARM_A,), status="finished", task_set=torn, prompt=torn
+        )
+        for name in names:
+            for epoch in range(6):
+                make_trial(store, "hush-1", ARM_A, name, Outcome.PASSED, epoch=epoch)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store, cat, config, "hush-2", (ARM_A,), status="finished", task_set=torn, prompt=torn
+        )
+        for number, name in enumerate(names):
+            for epoch in range(6):
+                make_trial(
+                    store,
+                    "hush-2",
+                    ARM_A,
+                    name,
+                    Outcome.INFRA_ERROR if (number < 6 and epoch == 0) else Outcome.PASSED,
+                    epoch=epoch,
+                )
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store, cat, config, "step-1", (ARM_A,), status="finished", task_set=step, prompt=step
+        )
+        for name in names:
+            for epoch in range(6):
+                make_trial(store, "step-1", ARM_A, name, Outcome.PASSED, epoch=epoch)
+        clock.advance(timedelta(hours=1))
+        make_run(
+            store, cat, config, "step-2", (ARM_A,), status="finished", task_set=step, prompt=step
+        )
+        for number, name in enumerate(names):
+            for epoch in range(6):
+                make_trial(
+                    store,
+                    "step-2",
+                    ARM_A,
+                    name,
+                    Outcome.INFRA_ERROR if (number < 6 and epoch == 0) else Outcome.PASSED,
+                    epoch=epoch,
+                )
+    page = site.get("/eval/").text
+    hush_at = page.index('href="/eval/run/hush-2">hush-2</a>')
+    hush_row = page[page.rindex("<tr", 0, hush_at) : page.index("</tr>", hush_at)]
+    assert "badge-drift" in hush_row
+    run_page = site.get("/eval/run/hush-2").text
+    assert '<h2 id="alerts">Alerts</h2>' in run_page
+    assert "adjusted p 0.0274" in run_page
+
+
 def test_the_trends_mark_reads_the_stored_draw_of_the_run(site: Site, tmp_path: Path) -> None:
     """A cohort whose runs drew the exact test once: the movement is no drift by the
     draw the run stored, and the trends table says nothing of one."""
