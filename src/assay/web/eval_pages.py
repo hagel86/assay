@@ -676,11 +676,11 @@ def _run_page(
 
         # The note's per-tier rates are the run's arm's; a run of no arm — a row a host
         # wrote by hand, the store writes the arm first — has none.
-        arm = report.arms[0] if report.arms else None
+        first = report.arms[0] if report.arms else None
         head += eval_extra.baseline_note(
             t,
             run,
-            [(one.tier, one.pass_at_1) for one in arm.tiers] if arm else [],
+            [(one.tier, one.pass_at_1) for one in first.tiers] if first else [],
         )
     cut = {
         one.arm_id: cut_off(trial for trial in stored if trial.arm_id == one.arm_id)
