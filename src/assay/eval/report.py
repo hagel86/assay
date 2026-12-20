@@ -730,6 +730,10 @@ def _resolve_baseline(
         named = store.get_run(baseline)
         if named is None or named.baseline_json is None:
             raise EvalStoreError(f"run {baseline!r} is no baseline run")
+        if named.superseded:
+            raise EvalStoreError(
+                f"run {baseline!r} was set aside, so it is not read as a baseline"
+            )
         return named.run_id, True
     for one in store.list_runs():
         if one.run_id != run_id and one.baseline_json is not None and not one.superseded:

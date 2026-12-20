@@ -526,6 +526,17 @@ def test_a_time_of_zero_is_not_measured(tmp_path: Path) -> None:
     assert time_ratio(0.0, 30.0) == "NA"
 
 
+def test_a_baseline_named_that_was_set_aside_is_refused(tmp_path: Path) -> None:
+    from assay.eval.store import EvalStoreError
+
+    cat_dir, baseline = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        store.supersede(baseline, reason="recorded twice", by="agent-run")
+        with pytest.raises(EvalStoreError, match="set aside"):
+            build_report(store, "agent-run", catalog=cat, config=_cfg(tmp_path), baseline=baseline)
+
+
 def test_a_baseline_named_that_is_not_there_is_refused_saying_so(tmp_path: Path) -> None:
     from assay.eval.store import EvalStoreError
 
