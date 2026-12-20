@@ -758,3 +758,10 @@ assay.eval.report.x__cell_of__mutmut_58@c42d8ae0: a trial the tests hold reports
 assay.eval.store.x__encodable__mutmut_3@775da3d8: a codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
 assay.web.eval_pages.x__trends_of__mutmut_23@8c626d0d: the count is read only by the note's maker, which says nothing wherever the page asked for the runs, so where it did the count is never read
 assay.web.eval_pages.x__trends_of__mutmut_33@f43856f0: asked is read only by its being true or not, and where it is true set_aside is empty, so the note is the same whatever it held
+
+# the helpers' equivalents, entered with the prints they measured at c7d5e735
+assay.eval.run.x_run_tasks__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+assay.eval.run.x_plan__mutmut_24@e9122595: the condition always slices, and tasks[:None] is the whole tuple as tasks is; with a limit given both slice alike, and nothing reads the tuple's identity
+assay.eval.run.x_run_replay__mutmut_5@c4ed7044: out is the stream given, and with none given print writes to sys.stdout by its own default, as out = sys.stdout made it
+assay.eval.run.x_run_report__mutmut_4@c4ed7044: the stream condition made always true binds out to the stream given; every use is print(file=out) and file=None writes to sys.stdout, the object the original bound
+assay.eval.run.x_run_replay__mutmut_96@6513513d: the codec's name is case-insensitive, so "UTF-8" and "utf-8" are one codec
