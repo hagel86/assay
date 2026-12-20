@@ -999,7 +999,6 @@ def test_a_baseline_of_another_cohort_is_paired_unmatched(tmp_path: Path) -> Non
     """A baseline whose task set differs from the run's (it shares one task id) is not
     paired: the paired row says unmatched, as `assay eval compare` refuses the same
     pair."""
-    from assay.eval.compare import compare
     from assay.eval.store import EvalArm, EvalStore
     from assay.eval.tasks import select_tasks, task_set_hash
 
