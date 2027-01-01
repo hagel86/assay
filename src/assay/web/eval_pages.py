@@ -1005,8 +1005,12 @@ def _errors_mark(trials: Iterable[EvalTrial]) -> str:
 
 def _charted(groups: Sequence[Cohort], pair: tuple[str, str]) -> Cohort:
     """The cohort of the ``pair``'s first arm: the one charted, whose arms the chart plots and
-    the table of arms reads each report of; an arm chosen of another cohort is not charted."""
-    return next(one for one in groups if any(str(member.ref) == pair[0] for member in one.members))
+    the table of arms reads each report of; an arm chosen of another cohort is not charted.
+    A human arm is of each cohort of the arms it pairs with, so where the first arm is the
+    human's, the cohort charted is the one of them that holds the other arm of the pair."""
+    of_first = [one for one in groups if any(str(member.ref) == pair[0] for member in one.members)]
+    joined = [one for one in of_first if any(str(member.ref) == pair[1] for member in one.members)]
+    return (joined or of_first)[0]
 
 
 def _pairs(a: EvalRun, b: EvalRun) -> bool:
