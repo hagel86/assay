@@ -182,6 +182,7 @@ def record_view(catalog: FileCatalog, record: TaskRecord) -> dict[str, object]:
             "lock_digest": record.environment.lock_digest,
         },
         "gates": {
+            "inline_tests": list(record.inline_tests),
             "g1_oracle": record.gates.g1_oracle,
             "g2_pre_fix_failure": record.gates.g2_pre_fix_failure,
             "g3_flake_runs": record.gates.g3_flake_runs,
@@ -311,6 +312,7 @@ def run_show(config: CollectorConfig, task_id: str, *, as_json: bool = False) ->
                 f" g3 {gates.g3_flake_runs}, g4 {gates.g4_exploit},"
                 f" leak flags {', '.join(gates.leak_flags) or '-'}"
             ),
+            f"tests inside the gold patch: {', '.join(record.inline_tests) or '-'}",
             (
                 f"fail_to_pass: {len(record.fail_to_pass)} test(s),"
                 f" pass_to_pass: {len(record.pass_to_pass)} test(s)"
