@@ -278,7 +278,7 @@ assay.trackers.jira.x__stamp__mutmut_6@11f10dbb: a trailing Z is spelled the way
 assay.trackers.jira.xǁJiraCloudǁlink_keys__mutmut_4@32142fe3: link() reads the flag by its truth alone, and None is as false as False: the closing-reference step is left out by either
 assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_5@32142fe3: link() reads the flag by its truth alone, and None is as false as False: the closing-reference step is left out by either
 assay.trackers.jira.xǁJiraCloudǁ_headers__mutmut_22@fa8357da: a codec's name is case-insensitive; the bytes base64 writes decode as ASCII either way
-assay.trackers.jira.xǁJiraCloudǁ_comments__mutmut_73@75b7c8f0: the bound is a page count one over what the total admits, and a division's fraction lands the refusal on the same page the whole division does
+assay.trackers.jira.xǁJiraCloudǁ_comments__mutmut_73@557aa73c: the bound is a page count one over what the total admits, and a division's fraction lands the refusal on the same page the whole division does
 assay.trackers.jira.xǁJiraCloudǁ_issue_url__mutmut_5@9598c8b4: quote's safe is a set of characters, and X is one quote never escapes: the key is spelled the same either way
 assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_7@45a60e6a: quote's safe is a set of characters, and X is one quote never escapes: the id is spelled the same either way
 assay.trackers.jira.xǁJiraCloudǁ_dev_links__mutmut_8@c7be7042: the path feeds only the typed error a body of another shape raises, and that error is caught and read as no panel: no message of it survives

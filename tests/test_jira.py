@@ -46,7 +46,7 @@ from assay.trackers.linking import (
     dev_panel_link,
 )
 from assay.transport import HttpClient, RateLimiters, Response
-from assay.transport.http import AuthError, HttpStatusError
+from assay.transport.http import AuthError, Backend, HttpStatusError
 
 HOST = "example.atlassian.net"
 ROOT = f"https://{HOST}/rest/api/3"
@@ -92,9 +92,9 @@ def basic_header() -> str:
     return "Basic " + base64.b64encode(joined).decode("ascii")
 
 
-def tracker(backend: ScriptedBackend, **overrides: Any) -> JiraCloud:
-    """The adapter over the scripted backend; the client holds no token — Basic rides
-    the adapter's own header."""
+def tracker(backend: Backend, **overrides: Any) -> JiraCloud:
+    """The adapter over a backend that answers from a script; the client holds no token
+    — Basic rides the adapter's own header."""
     client = HttpClient(
         backend,
         limiters=RateLimiters(),

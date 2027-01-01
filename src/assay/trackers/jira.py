@@ -125,6 +125,16 @@ def _pull_number(pull: Any) -> int | None:
     return None
 
 
+def _served_size(page: dict[str, Any], held: int) -> int:
+    """The page size a comment page says the site serves: its ``maxResults`` when that is
+    a whole number above zero, and otherwise the count of the page — a host that reports
+    none, or none to count by, is taken at what it served."""
+    size = page.get("maxResults")
+    if type(size) is not int or size < 1:
+        return held
+    return size
+
+
 class JiraCloud:
     """Jira Cloud as an :class:`~assay.trackers.base.IssueTracker`.
 
@@ -285,8 +295,11 @@ class JiraCloud:
         it ends at a page that says last (``isLast`` true), at a page with no comment,
         at a page that holds nothing the earlier pages did not, at the window passing
         the ``total`` a page reported — and at the forty pages this reader walks at
-        all, whatever a lying total raises or hides. Each overrun of a bound a host
-        controls is the typed error, naming the endpoint.
+        all, whatever a lying total raises or hides. The page count the total admits
+        is counted at the page size the site serves, the one its page reports, never
+        at the size this reader asked for: a site serving shorter pages is read to its
+        end. Each overrun of a bound a host controls is the typed error, naming the
+        endpoint.
         The next window advances from the start this reader asked
         for, never from the page's own: a page that answers with another window is read
         for the comments it holds and the walk moves on all the same.
@@ -324,7 +337,7 @@ class JiraCloud:
             if type(total) is int:
                 if start >= total:
                     return comments
-                pages_cap = -(-total // self._page_size) + 1
+                pages_cap = -(-total // _served_size(body, len(entries))) + 1
             pages += 1
             if pages_cap is not None and pages >= pages_cap:
                 raise JiraDataError(
