@@ -457,7 +457,7 @@ assay.collect.run.x__dry_run__mutmut_5@a9815325: the path is a label the dry run
 assay.collect.run.x__prepare__mutmut_68@ac967b5b: a tracker serves as its own linker, so in the linker slot it refuses under the same condition
 
 # collect.run._prepare: a source with an image keeps no recipe
-assay.collect.run.x__prepare__mutmut_73@eb2ba259: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
+assay.collect.run.x__prepare__mutmut_73@44b72b81: a source with an image has a digest, so neither read of its recipe is reached, and an empty string is as falsy as None
 
 # collect.run: the host's and the tracker's credentials
 assay.collect.run.x__host_token__mutmut_11@94524cdf: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
