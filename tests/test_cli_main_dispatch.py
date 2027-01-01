@@ -904,7 +904,10 @@ def test_eval_compare_hands_the_a_arms_then_the_b_arms_to_run_compare(
 
     assert rc == 0
     assert handled == [
-        ((_CONFIG, ["run-a:arm-1", "run-b:arm-1", "run-a:arm-2"]), {"as_json": True})
+        (
+            (_CONFIG, ["run-a:arm-1", "run-b:arm-1", "run-a:arm-2"]),
+            {"as_json": True, "include_superseded": False},
+        )
     ], handled
 
 

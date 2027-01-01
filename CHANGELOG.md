@@ -97,6 +97,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again where the copy is made over it. The `setup` block stands in a config's canonical form only
   where it names a command, so a config that names none keeps its hash, and a run made without a
   setup command is resumed under the config it was made with.
+- A pull whose gold patch holds a test or a doctest is flagged `split_ambiguous` and sent to the
+  review queue instead of being admitted unseen. The split of a pull's diff is unchanged — no
+  file moves between the patches and the patches' bytes are what they were — but the collector
+  now reads the added lines of each gold-side file for the ways a test is written in any
+  language, nothing keyed on the file's extension or on one ecosystem's parser: a doctest
+  prompt (a line that stripped starts with `>>> `), a test declared by name (`test_…`, `testX…`,
+  `TestX…` followed by `(`, or a bare `test(`/`describe(` opening a statement), and a test
+  attribute, annotation or macro alone on its line, the token read exactly as written (`@Test`,
+  `@test`, `#[test]`, `#[cfg(test)]`, `[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`) with
+  `@pytest.` matching whatever follows the dot, and the C and C++ `TEST(`, `TEST_F(`, `TEST_P(`
+  at the start of a line). Lines a `#` comment opens or a triple-quoted string holds are not
+  read for the names — a doctest prompt and a test attribute are, the first because a doctest
+  lives in a docstring — and only added lines count: a removed or context line never flags. The record stores the flagged paths (`inline_tests`, sorted); such a record
+  is never auto-admitted whatever `review.mode` says, the journal counts it in the `review`
+  bucket, the queue rates it severity 1, `assay review show` and `assay catalog show` name the
+  paths, and the review app's item page lists them beside the gates with what to check. The
+  read is on for every source and no config key switches it off; a flagged pull is never
+  rejected and nothing is moved between the patches.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
@@ -153,6 +171,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers and how many hooks and arguments it named, says `none` where the arm named none, and says
   of an arm recorded before that none is recorded. An arm that names no tools, and a config whose
   arms name none, run and hash as they did.
+- A generic `cli` harness says how its command takes an MCP config file, and so takes an arm's
+  servers: `mcp_args` under the harness is the list of words, with `{mcp_config}` where the file's
+  path goes — `mcp_args: ["--mcp-config", "{mcp_config}", "--strict-mcp-config"]` — said once and
+  as a word of its own, and read as the command's own words are read: a placeholder nothing fills
+  is refused with its word's place in the list, and so are `{credential}` and `{base_url}`, which
+  a sandbox gives after the trial's inputs are written. An arm that names servers on such a
+  harness is given one file among the trial's inputs, `assay-mcp.json`, in the shape most
+  harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
+  "env": {...}}` or `{"url": ..., "headers": {...}}`, its texts rendered as the command's are —
+  and the words are added to the command with the file's path in the place of `{mcp_config}`,
+  after the arm's arguments. The words are read by the `cli` adapter and those built on it; a
+  harness that names them for an adapter that writes no servers' file of its own is refused
+  before the run starts, naming the harness. An arm that names no server is given no file and
+  no word, whatever
+  the words say. Hooks have no generic shape and are refused on a `cli` harness whatever it
+  names, as are servers on a harness that names no words: the refusal says that `mcp_args` under
+  the harness is how a harness declares it. The words take part in the arm's fingerprint the way
+  the command does, and a config that names none loads, plans and hashes as it did.
+  `HarnessAdapter.refused_tools` is asked of an arm's tools now, and says why *these* cannot be
+  given; the default refuses either, as it did.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
@@ -165,6 +203,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not left out. A point whose run is not finished is not left out for that alone: it is drawn
   hollow and joined as it was, unless the trials the run has finished make its arm unreliable,
   and then it is left out as any unreliable point is.
+- A run that is broken or replaced is set aside, not deleted: `assay eval supersede RUN_ID
+  --config FILE --reason TEXT [--by RUN_ID]` writes the mark — when it was made, which run
+  replaces it where one is named, and why, one column each (`eval_runs.superseded_at`,
+  `superseded_by`, `supersede_reason`, migration 0019) — and prints one line saying so;
+  `--json` prints the mark's four keys. The reason is scrubbed of the config's resolved
+  credential values, as a reviewer's free text is, and is refused unless it is one line of at
+  most 500 characters that can be stored. An unknown run, a run that is still running, a run
+  named as its own replacement and an unknown replacement are each refused at exit 1 with
+  nothing written, and a catalog that cannot be opened is exit 4. Marking a run again replaces
+  the mark, and moves neither the run's status nor its `finished_at`: a finished run stays
+  finished, and the mark says its results are not to be read. `assay eval compare` refuses an
+  arm of a marked run, naming the run that replaces it, unless `--include-superseded` is given,
+  and each comparison says per arm whether the run was marked; `/eval/trends` leaves marked
+  runs out unless the query `superseded=1` asks for them and says how many are left out, and
+  the compare picker offers their arms only then. `assay eval report` and `assay eval status`
+  say the mark — the report in a banner at the top, and both under `"superseded"` in their JSON
+  — and the review app greys a marked run in its list of runs under a `superseded` badge and
+  the line "superseded by <run> on <date, UTC>: <reason>", its own page saying that line first.
+  `assay eval run --resume RUN` refuses a marked run before any trial.
 - Each option of the compare page's picker says when its run was made, in UTC to the minute,
   how the run stands — running, finished, interrupted or failed — and how many of the arm's
   own trials ended in an infra error and in a grader error, where any did: "night-2026-12-09:

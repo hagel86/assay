@@ -111,6 +111,10 @@ class Comparison:
     unfinished_a: int
     unfinished_b: int
     incomplete: bool
+    # Whether an arm's run was set aside as superseded: said per arm, in the JSON, wherever
+    # the arm was taken although its run was marked.
+    superseded_a: bool = False
+    superseded_b: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,7 @@ def compare(
     *arms: ArmRef | str,
     catalog: FileCatalog | None = None,
     config: EvalConfig | None = None,
+    include_superseded: bool = False,
 ) -> ComparisonSet:
     """Compare every pair of ``arms`` (two or more) on the tasks valid in both.
 
@@ -154,6 +159,10 @@ def compare(
     pair whose runs differ in task-set, prompt or setup hash — a run that recorded no setup
     being as one that recorded ``none`` where no trial of it ran a command — is
     ``unmatched`` and gets none.
+
+    An arm of a run that was set aside as superseded is refused, the refusal naming the run
+    that replaces it where one does, unless ``include_superseded`` asks for it; each
+    comparison then says which of its arms' runs were marked.
 
     The resample counts come from the config the first arm's run stored, and after that
     from ``config``, as the report reads them. The random seed is that run's.
@@ -175,6 +184,16 @@ def compare(
             if run is None:
                 raise EvalStoreError(f"unknown run: {ref.run_id!r}. {_runs_stored(store)}")
             runs[ref.run_id] = run
+    if not include_superseded:
+        for ref in refs:
+            run = runs[ref.run_id]
+            if run.superseded:
+                said = (
+                    f"superseded by run {run.superseded_by!r}"
+                    if run.superseded_by is not None
+                    else "superseded"
+                )
+                raise EvalStoreError(f"cannot compare an arm of run {ref.run_id!r}: it is {said}")
     loaded = {ref: _load_arm(store, ref, runs[ref.run_id]) for ref in refs}
 
     comparisons = []
@@ -289,6 +308,8 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
             p_raw=None,
             p_adjusted=None,
             mde=None,
+            superseded_a=a.run.superseded,
+            superseded_b=b.run.superseded,
             **_coverage(a, b),
         )
 
@@ -351,6 +372,8 @@ def _pair(a: _Arm, b: _Arm, *, settings: StatsSettings, seed: int) -> Comparison
             p_raw=p_raw,
             p_adjusted=p_raw,
             mde=mde_value,
+            superseded_a=a.run.superseded,
+            superseded_b=b.run.superseded,
             **_coverage(a, b),
         ),
         p_raw,
@@ -599,4 +622,6 @@ def _json_pair(cmp: Comparison) -> dict[str, Any]:
         "p_raw": cmp.p_raw,
         "p_adjusted": cmp.p_adjusted,
         "mde": cmp.mde,
+        "superseded_a": cmp.superseded_a,
+        "superseded_b": cmp.superseded_b,
     }

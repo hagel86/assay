@@ -325,6 +325,7 @@ class TaskRecord:
     review_pruned_tests: tuple[str, ...] = ()  # F2P ids a reviewer removed; E8, sorted
     retire_reason: str | None = None  # why it was retired (G16); None until it is; E9
     retired_at: datetime | None = None  # the aware instant of the retire; E9
+    inline_tests: tuple[str, ...] = ()  # gold paths whose added lines hold a test; sorted; 5.3
 
     def __post_init__(self) -> None:
         hints = get_type_hints(self.__class__)
@@ -431,22 +432,24 @@ class TaskRecord:
             "be kept only on a record whose statement was checked for the fix",
             self.statement_leaks,
         )
-        # What an edited statement is read against (section 7) is kept sorted and named once;
-        # a path is one that is not blank, and a name is an identifier.
-        for listed in ("gold_paths", "fix_identifiers"):
+        # What the collector lists — what an edited statement is read against (section 7)
+        # and the gold files that hold a test (section 5.3) — is kept sorted and named
+        # once; a path is one that is not blank, and a name is an identifier.
+        for listed in ("gold_paths", "fix_identifiers", "inline_tests"):
             require(
                 list(getattr(self, listed)) == sorted(set(getattr(self, listed))),
                 f"{where}.{listed}",
                 "be sorted, without repeats",
                 getattr(self, listed),
             )
-        for path in self.gold_paths:
-            require(
-                isinstance(path, str) and path.strip() != "",
-                f"{where}.gold_paths",
-                "hold no path that is blank",
-                path,
-            )
+        for listed in ("gold_paths", "inline_tests"):
+            for path in getattr(self, listed):
+                require(
+                    isinstance(path, str) and path.strip() != "",
+                    f"{where}.{listed}",
+                    "hold no path that is blank",
+                    path,
+                )
         for name in self.fix_identifiers:
             require(
                 isinstance(name, str) and IDENTIFIER.fullmatch(name) is not None,
