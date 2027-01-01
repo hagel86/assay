@@ -7,6 +7,7 @@ never by their content.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -99,6 +100,13 @@ class EnvironmentConfig:
     test_timeout: timedelta = timedelta(minutes=15)
     report_path: str | None = None
     cache_volumes: tuple[str, ...] = ()
+    # The install overlay and its reading (COLLECTOR 5.4, reuse before rebuild). Each is
+    # left out of a config's digest (compare=False), so a config that names none of them
+    # hashes as it did before they existed: what a record was built under is pinned on
+    # the record's own environment, not on the config's digest.
+    setup: tuple[str, ...] = dataclasses.field(default=(), compare=False)
+    setup_timeout: timedelta = dataclasses.field(default=timedelta(minutes=10), compare=False)
+    lockfiles: tuple[str, ...] = dataclasses.field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -482,6 +490,16 @@ def _cache_paths(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None
     return tuple(value)
 
 
+def _setup_command(value: Any, path: str, r: _Collector) -> tuple[str, ...] | None:
+    """The words of the install overlay (``environment.setup``), at least one of them:
+    a setup of no word installs nothing, so it is refused."""
+    words = _string_list(value, path, r)
+    if words is not None and words == ():
+        r.add(path, "must contain at least one argument")
+        return None
+    return words
+
+
 def _names_a_cache_path(text: str) -> bool:
     """Whether ``text`` names a directory a volume can be mounted at in a container: absolute,
     spelled as one path (no doubled or trailing slash), with no control character in it,
@@ -678,6 +696,9 @@ _ENVIRONMENT_SPEC = (
     _Field("test_timeout", _duration, timedelta(minutes=15)),
     _Field("report_path", _report_path),
     _Field("cache_volumes", _cache_paths, ()),
+    _Field("setup", _setup_command, ()),
+    _Field("setup_timeout", _duration, timedelta(minutes=10)),
+    _Field("lockfiles", _string_list, ()),
 )
 _SNAPSHOT_SPEC = (_Field("history", _one_of(SNAPSHOT_HISTORIES), "none"),)
 _TRACKER_SPEC = (
@@ -798,6 +819,12 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
             "the host source names no credential to reuse",
         )
 
+    # A jira tracker (E11) names its Cloud site by its bare host and authenticates
+    # basically, on its own: the rules live in one place of their own. A sibling whose
+    # own block was rejected is None here and is not judged again.
+    if values["issue_tracker"] is not None and values["issue_tracker"].type == "jira":
+        _jira_tracker_rules(data, values["issue_tracker"], _at(path, "issue_tracker"), r)
+
     # A tracker that reuses the source's credential must sit on the source's own host
     # (E1): ``use_source_auth`` hands the host's bearer token to the tracker's client,
     # and a tracker on another host would carry it to a machine the source's host rule
@@ -847,6 +874,51 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
         r.add(
             _at(path, "api_base_url"),
             f"expected an https:// URL on {expected} (the source's host)",
+        )
+
+
+def _names_a_site(text: str) -> bool:
+    """Whether ``text`` is a bare site name: no scheme, path, userinfo, query, fragment
+    or port, no bracket or backslash — a bracket is where the URL reader looks for an
+    IPv6 literal, and it fails on a lone one — and no whitespace or control character.
+    The API root is built by joining endpoint paths onto it, so its shape is pinned
+    here."""
+    return not any(character in text for character in "/:?@#[]\\") and all(
+        not character.isspace() and " " <= character <= "~" for character in text
+    )
+
+
+def _jira_tracker_rules(
+    data: dict[str, Any], tracker: IssueTrackerConfig, path: str, r: _Collector
+) -> None:
+    """The rules of a ``type: jira`` tracker (E11): the host names the Cloud site as a
+    bare name, and the tracker authenticates with its own basic credential or not at
+    all — the host's bearer token must not leave its host. Anonymous is allowed: a
+    public project's tickets need no credential."""
+    block = data.get("issue_tracker")
+    host = block.get("host") if isinstance(block, dict) else None
+    if isinstance(host, str) and host:
+        if not _names_a_site(host):
+            r.add(
+                _at(path, "host"),
+                "expected the site's bare host name,"
+                " and no scheme, path, userinfo, query, fragment, port, bracket or backslash",
+            )
+    else:
+        r.add(_at(path, "host"), "required for the jira tracker")
+    auth = tracker.auth
+    if auth is None:
+        return
+    if auth.method == "token":
+        r.add(
+            _at(path, "auth.method"),
+            "the jira tracker authenticates with method 'basic': username_env and token_env",
+        )
+    if auth.use_source_auth:
+        r.add(
+            _at(path, "auth.use_source_auth"),
+            "the jira tracker cannot reuse the host credential:"
+            " the host's bearer token must not leave its host",
         )
 
 

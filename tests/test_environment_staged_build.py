@@ -13,6 +13,7 @@ from test_environment import RECIPE_TEXT, TAG, a_recipe, listing, recipe
 
 from assay.collect import environment
 from assay.collect.environment import build_recipe, staged_context
+from assay.collect.validation import RunnerInstallError
 from assay.testing.fake_docker import DIGEST, FakeDocker
 
 
@@ -63,6 +64,51 @@ def test_build_recipe_forwards_exclude_entries_to_the_staged_context(tmp_path: P
 
     assert built == DIGEST
     assert seen == ["a.Dockerfile", "keep.txt"], seen
+
+
+def test_build_recipe_forwards_test_paths_to_the_staged_context(tmp_path: Path) -> None:
+    """A file only a configured test path names is absent from the staged context the
+    build copies — the default matcher alone never names it."""
+    recipe_path = recipe(tmp_path)
+    (recipe_path.parent / "specs").mkdir()
+    (recipe_path.parent / "specs" / "api.yaml").write_text("paths: {}\n", encoding="utf-8")
+    (recipe_path.parent / "keep.txt").write_text("ok\n", encoding="utf-8")
+    fake = FakeDocker()
+    seen: list[str] = []
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        if argv[1:2] == ["build"]:
+            staged = Path(argv[-1])
+            seen.extend(listing(staged))
+        return fake(argv, env, timeout)
+
+    built = build_recipe(
+        a_recipe(recipe_path, RECIPE_TEXT),
+        TAG,
+        test_paths=("specs/**",),
+        process=spy,
+    )
+
+    assert built == DIGEST
+    # the emptied directory itself stays (the staging keeps it), its file does not
+    assert seen == ["a.Dockerfile", "keep.txt", "specs"], seen
+
+
+def test_build_recipe_scrubs_a_secret_from_a_failed_builds_tail(tmp_path: Path) -> None:
+    """A build that fails leaves a tail scrubbed of the secrets the source resolved."""
+    fake = FakeDocker(build_results=[(1, "pushing with ghp_buildsecret to the registry", "")])
+
+    with pytest.raises(RunnerInstallError) as raised:
+        build_recipe(
+            a_recipe(recipe(tmp_path), RECIPE_TEXT),
+            TAG,
+            process=fake,
+            secrets=("ghp_buildsecret",),
+        )
+
+    said = str(raised.value)
+    assert "ghp_buildsecret" not in said, said
+    assert "***" in said, said
 
 
 def test_build_recipe_writes_staged_dockerfile_as_utf8_under_c_locale(tmp_path: Path) -> None:

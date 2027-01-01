@@ -134,6 +134,8 @@ class EnvironmentRef:
     test_cmd: tuple[str, ...]
     log_parser: str
     report_path: str | None = None
+    setup: tuple[str, ...] = ()  # the install overlay as configured; () with none
+    lock_digest: str = ""  # the lock digest an overlaid image was made for; "" with none
 
     def __post_init__(self) -> None:
         require_sha256(self.image_digest, "EnvironmentRef.image_digest")
