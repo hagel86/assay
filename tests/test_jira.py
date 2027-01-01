@@ -12,11 +12,12 @@ from __future__ import annotations
 import base64
 import json
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from conftest import GitRepo
@@ -495,6 +496,105 @@ def test_a_comment_page_without_comments_ends_the_read() -> None:
     assert resolved is not None
     assert resolved.hints == ()
     assert [call[1] for call in backend.calls if "comment" in call[1]] == [COMMENTS_PAGE_0]
+
+
+class CommentSite:
+    """A site serving one ticket's comments in created order, a page at a time, for the
+    window asked for. ``counts`` is how many comments each page holds (the last count
+    holds for every page after), ``total`` is what every page reports and the page that
+    reaches it says last, and ``size`` is the page size each page reports — ``None`` for
+    a site that reports none."""
+
+    def __init__(self, counts: Sequence[int], *, total: int, size: Any = None) -> None:
+        self._counts = list(counts)
+        self._total = total
+        self._size = size
+        self._held = [
+            {
+                "id": str(10000 + n),
+                "author": {"displayName": f"Worker {n}"},
+                "created": "2026-11-01T09:00:00.000+0000",
+                "updated": "2026-11-01T09:00:00.000+0000",
+                "body": {
+                    "type": "doc",
+                    "version": 1,
+                    "content": [{"type": "paragraph", "content": [{"type": "text", "text": "c"}]}],
+                },
+            }
+            for n in range(total)
+        ]
+        self.calls: list[str] = []
+
+    def request(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> Response:
+        self.calls.append(url)
+        if len(self.calls) == 1:
+            return page(served("issue"))
+        if len(self.calls) == 2:
+            return refused(404)  # no development panel: the regex source stands
+        start = int(parse_qs(urlsplit(url).query)["startAt"][0])
+        nth = sum("comment" in asked for asked in self.calls) - 1
+        window = self._held[start : start + self._counts[min(nth, len(self._counts) - 1)]]
+        answer: dict[str, Any] = {
+            "startAt": start,
+            "total": self._total,
+            "isLast": start + len(window) >= self._total,
+            "comments": window,
+        }
+        if self._size is not None:
+            answer["maxResults"] = self._size
+        return page(answer)
+
+
+def read_all(site: CommentSite) -> Any:
+    """The ticket as read from ``site``, or a failure naming the refusal that ended the
+    read: every site handed to it here serves what it says and must be read to its end."""
+    try:
+        return tracker(site).resolve(candidate(first_commit_at=FIRST_COMMIT))
+    except JiraDataError as error:
+        pytest.fail(f"a site serving what it says must be read to its end, not refused: {error}")
+
+
+def test_a_site_serving_shorter_pages_than_it_was_asked_for_is_read_to_the_end() -> None:
+    # The reader asks for a hundred comments a page; this site serves fifty, as its own
+    # page says. The page count the total bounds is counted at the size the site serves,
+    # not the size asked for, and all two hundred and fifty comments come home.
+    site = CommentSite([50], total=250, size=50)
+
+    resolved = read_all(site)
+
+    assert resolved is not None
+    assert [comment.id for comment in resolved.hints] == [str(10000 + n) for n in range(250)]
+    assert [url for url in site.calls if "comment" in url] == [
+        f"{COMMENTS_URL}?orderBy=created&startAt={start}&maxResults=100"
+        for start in (0, 50, 100, 150, 200)
+    ]
+
+
+@pytest.mark.parametrize("size", [None, 0], ids=["no page size", "a page size of zero"])
+def test_a_page_reporting_no_usable_size_is_bounded_by_the_count_of_the_page(size: Any) -> None:
+    # A page that reports no maxResults, or one the reader cannot count by, is taken at
+    # the count of the page: the walk is bounded all the same, and the site is read to
+    # its end.
+    site = CommentSite([50], total=250, size=size)
+
+    resolved = read_all(site)
+
+    assert resolved is not None
+    assert len(resolved.hints) == 250
+
+
+def test_the_page_count_follows_the_size_the_site_reports_however_full_the_page() -> None:
+    # The count follows the page size the site reports, not what a page happens to hold:
+    # a site reporting one comment a page is allowed one a comment even when a page
+    # holds two, and the walk ends at the total, not at a count taken from that page.
+    site = CommentSite([1, 1, 1, 1, 2, 1], total=8, size=1)
+
+    resolved = read_all(site)
+
+    assert resolved is not None
+    assert len(resolved.hints) == 8
 
 
 # --- untrusted input -------------------------------------------------------------
