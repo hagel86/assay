@@ -168,6 +168,10 @@ class HarnessSpec:
     stdin: str = "none"
     env: tuple[tuple[str, str], ...] = ()
     usage: str = "none"
+    # The words that name an MCP config file on the harness's command, with {mcp_config}
+    # where the file's path goes. In the canonical form only where it names any: a harness
+    # that names none hashes as it did before the field was here.
+    mcp_args: tuple[str, ...] = field(default=(), metadata={"where_set": True})
 
 
 @dataclass(frozen=True)

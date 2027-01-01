@@ -20,6 +20,7 @@ from typing import Any, ClassVar
 
 from assay.config.errors import ConfigError
 from assay.eval.adapters.base import (
+    NO_TOOLS_NAMED,
     AgentProcessResult,
     AgentReport,
     Invocation,
@@ -54,6 +55,10 @@ class ClaudeCodeAdapter(CliAdapter):
 
     kind: ClassVar[str] = "claude_code"
 
+    # Claude Code's servers' file is named by this adapter's own words, and no harness's: the
+    # words a harness names for the generic adapter are not read here.
+    reads_mcp_args: ClassVar[bool] = False
+
     def invocation(self, ctx: TrialContext) -> Invocation:
         invocation = super().invocation(ctx)
         argv = list(invocation.argv)
@@ -72,7 +77,7 @@ class ClaudeCodeAdapter(CliAdapter):
             argv.append(_VERBOSE)
         return replace(invocation, argv=tuple(argv))
 
-    def refused_tools(self) -> str | None:
+    def refused_tools(self, tools: ToolsSpec = NO_TOOLS_NAMED) -> str | None:
         """Claude Code takes MCP servers and hooks: this adapter has a way to give it both."""
         return None
 
