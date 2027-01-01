@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -179,6 +180,42 @@ def test_a_host_of_printing_punctuation_loads(tmp_path: Path) -> None:
     loaded = load(tmp_path, document(host="acme~atlassian.net"))
 
     assert loaded.sources[0].issue_tracker.host == "acme~atlassian.net"
+
+
+@pytest.mark.parametrize("host", ["[", "]", "[]", "[::1]", "a[b", "a]b", "a\\b", "\\"])
+def test_a_host_with_a_bracket_or_a_backslash_is_refused_without_its_value(
+    host: str, tmp_path: Path
+) -> None:
+    # A bracket is where the URL reader looks for an IPv6 literal. A host carrying one
+    # loaded, and the run's first request failed inside that reader - "Invalid IPv6
+    # URL" - a source abort that named neither the path nor the rule. A backslash is
+    # no character of a host name. Both are the config's own refusal.
+    data = document()
+    data["sources"][0]["issue_tracker"]["host"] = host
+
+    with pytest.raises(ConfigError) as exc:
+        load(tmp_path, data)
+
+    assert problems_of(exc) == [
+        "sources[0].issue_tracker.host: expected the site's bare host name,"
+        " and no scheme, path, userinfo, query, fragment, port, bracket or backslash"
+    ]
+    assert host not in problems_of(exc)[0]
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["acme.atlassian.net", "Example.Atlassian.Net", "acme.atlassian.net.", "eXample.net"],
+)
+def test_a_host_the_loader_accepts_builds_a_root_the_url_reader_reads(
+    host: str, tmp_path: Path
+) -> None:
+    # What the rule stands for: the adapter joins endpoint paths onto https://{host},
+    # and the URL reader has to read what it builds.
+    loaded = load(tmp_path, document(host=host)).sources[0].issue_tracker
+
+    assert loaded is not None and loaded.host == host
+    assert urlsplit(f"https://{loaded.host}/rest/api/3/myself").netloc == host
 
 
 # --- the credential ----------------------------------------------------------------
