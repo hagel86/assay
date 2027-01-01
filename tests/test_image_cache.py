@@ -47,14 +47,16 @@ def put(cache: ImageCache, key: str = KEY, image: str = DIGEST) -> None:
 
 
 def test_the_key_is_the_sha256_of_the_length_prefixed_fields() -> None:
-    assert image_key("a", "b", "c") == expected_key("a", "b", "c")
+    assert image_key("a", "b", "c") == expected_key("a", "b", "c", "")
+    # the fourth field is the image an overlay was installed over
+    assert image_key("a", "b", "c", base="d") == expected_key("a", "b", "c", "d")
 
 
 def test_the_key_matches_a_fixed_vector() -> None:
     # Computed once from the composition and hard-coded, so a change to the field order,
     # the length prefix or the encoding cannot pass silently.
     assert image_key("a" * 40, "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16) == (
-        "5f0544bf22501d55e1c09bad05cba83330c1dd82581f2e76dda1d58b10972ec9"
+        "34c92c2ff1e9ae2a15fb955a45b559c29739d8ce2d97ebd9cd20bdb83119538c"
     )
 
 
@@ -65,6 +67,18 @@ def test_the_key_changes_when_any_field_changes(changed: int) -> None:
     fields[changed] += "!"
 
     assert image_key(*fields) != before
+
+
+def test_the_base_moves_the_key() -> None:
+    """An overlaid image keys on the image it was installed over: the same lock over
+    another image is another key, and a recipe's own image names no base."""
+    source, ref, lock = "payments-core", "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16
+
+    # a recipe's own image is the fourth field, empty
+    assert image_key(source, ref, lock) == expected_key(source, ref, lock, "")
+    assert image_key(source, ref, lock, base=OTHER) != image_key(source, ref, lock)
+    assert image_key(source, ref, lock, base=OTHER) != image_key(source, ref, lock, base=DIGEST)
+    assert image_key(source, ref, lock, base="") == image_key(source, ref, lock)
 
 
 @pytest.mark.parametrize(
