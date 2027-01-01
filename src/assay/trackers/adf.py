@@ -14,8 +14,9 @@ a table is one line a row with cells joined by `` | ``; a ``link`` mark adds `` 
 after its text; ``mention``, ``status`` and ``emoji`` are their text (an emoji without
 one reads its short name); ``blockquote``, ``panel``, ``expand`` and ``nestedExpand``
 are their content; a node of a type the reader does not know is the text of its
-content. Only ``text`` nodes carry visible text, and only string ones: every other
-leaf reads as nothing.
+content, and so is one whose ``type`` is no string at all — an array or an object a
+host sends in its place raises nothing. Only ``text`` nodes carry visible text, and
+only string ones: every other leaf reads as nothing.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ def _blocks(value: Any, depth: int) -> list[str]:
     if not isinstance(value, dict):
         return []  # None, a number, a boolean: leaves that render nothing
     kind = value.get("type")
+    kind = kind if isinstance(kind, str) else None  # a type that is no string names none
     if kind == "rule":
         return ["---"]
     if kind in _CONTAINER_TYPES:
@@ -94,6 +96,7 @@ def _inline(value: Any, depth: int) -> str:
     if not isinstance(value, dict):
         return ""
     kind = value.get("type")
+    kind = kind if isinstance(kind, str) else None  # a type that is no string names none
     if kind == "text":
         body = value.get("text")
         text = body if isinstance(body, str) else ""
