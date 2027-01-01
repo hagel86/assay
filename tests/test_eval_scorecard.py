@@ -1865,3 +1865,49 @@ def test_the_report_command_hands_run_report_the_baseline_wish(
     seen.clear()
     assert cli.main(["eval", "report", "run-1", "--config", str(config)]) == 0
     assert seen == {"run_id": "run-1", "baseline": None, "as_json": False}, seen
+
+
+def _a_human_run_of_no_record(
+    store: EvalStore, cat: FileCatalog, run_id: str, task_set: str
+) -> None:
+    """A finished run on the ``human`` backend of one arm, the person's, over ``task_set``,
+    that carries no record: results nobody entered as a baseline."""
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=cat.put_blob(b"{}"),
+        task_set_hash=task_set,
+        prompt_hash=HASH,
+        seed=11,
+        sandbox_backend="human",
+        budget_json="{}",
+        assay_version="0.1.0",
+    )
+    store.add_arm(EvalArm(run_id, "human", HASH, "human", "", None, None, "human", "{}"))
+    (trial,) = store.plan_trials(run_id, [("human", "github:acme/repo:301", 0)])
+    store.finish_trial(trial.trial_id, Outcome.PASSED, agent_wall_seconds=60.0)
+    store.set_run_status(run_id, "finished")
+
+
+def test_a_run_of_the_human_arm_that_carries_no_record_is_no_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record and the arm are read together, the other way round: a finished run of the
+    human arm that carries no record is no baseline. It is refused where it is named, as any
+    run without the record is, and stands in no report and in no comparison."""
+    cat_dir, first = _seed(tmp_path)
+    config = _cfg(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW + timedelta(days=1))) as cat:
+        store = EvalStore(cat)
+        store.supersede(first, reason="recorded again", at=NOW)
+        agent = store.get_run("agent-run")
+        assert agent is not None
+        _a_human_run_of_no_record(store, cat, "unrecorded", agent.task_set_hash)
+        with pytest.raises(EvalStoreError) as raised:
+            build_report(store, "agent-run", catalog=cat, config=config, baseline="unrecorded")
+        report = build_report(store, "agent-run", catalog=cat, config=config)
+    assert str(raised.value) == "run 'unrecorded' is no baseline run"
+    carried = json.loads(render_json(report))
+    assert (carried["scorecard"]["baseline"], carried["scorecard"]["asked"]) == (None, True)
+    assert _human_cells(carried) == []
+    _the_commands_say_no_baseline(tmp_path, capsys, config)

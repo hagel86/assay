@@ -178,7 +178,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the config does not select, a duplicate task, a missing or non-boolean `passed`, a negative,
   NaN or infinite time, a file that is not JSON of that shape and an empty file are refused at
   exit 1 with one line naming the first problem, and nothing is written. The baseline run is
-  finished, on the `human` backend (`eval_runs.baseline_json` holds its label, who recorded it,
+  on the `human` backend (`eval_runs.baseline_json` holds its label, who recorded it,
   when and the counts; migration 0020 rebuilt `eval_runs` to admit the backend and keep the
   CHECK), and carries the config's own blob and hashes, so it pairs with the runs of the same
   cohort. A human arm pairs with an agent arm on the task-set hash alone — a person is given
@@ -198,6 +198,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the picker, says on the baseline's own page its label, who recorded it, when and the counts
   with the per-tier rates, and leaves the baselines out of the trends — a baseline is not a
   point in time of a harness — saying so and drawing them at `?baselines=1`.
+  The baseline run is marked finished once its arm and its trials are written; a recording
+  the process leaves before that is a run still going, which no report or comparison reads
+  as a baseline. A reading takes a run for a baseline only where it is finished and holds
+  the human arm: it passes such a run by where it stands unnamed, and refuses it, saying
+  why, where it is named.
 - A run records, when it is planned, the rule its per-trial token cap is counted by:
   `eval_runs.token_cap_rule`, the name of the rule — `cache_read_tenth`, where a token read from
   the provider's cache counts as a tenth of one. The cap has been counted by two rules — until

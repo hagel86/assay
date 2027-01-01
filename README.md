@@ -349,8 +349,12 @@ finite number of at least zero. An entry for a task the config does not select, 
 task, a missing or non-boolean `passed`, a bad time, a file that is not JSON of that shape
 and an empty file are refused at exit 1 with one line naming the first problem, and nothing
 is written. The label is one line of at most 500 characters that can be stored as text, and
-a label or `--by` name that cannot be stored as text is refused, as a mark's reason is. The baseline run is finished, on the `human` backend, with the config's own blob
-and hashes, so it pairs with the runs of the same cohort; a human arm pairs with an agent arm
+a label or `--by` name that cannot be stored as text is refused, as a mark's reason is. The
+baseline run is on the `human` backend, with the config's own blob and hashes, so it pairs with
+the runs of the same cohort, and it is marked finished once its arm and its trials are written:
+a recording the process leaves before that is a run still going. A report or a comparison
+reads no run as a baseline until it is finished and holds the human arm — passed by where it
+stands unnamed, and refused, saying why, where it is named. A human arm pairs with an agent arm
 on the task-set hash alone — a person is given neither the prompt nor the setup, and the
 comparison says so. `assay eval compare` stands the newest standing
 baseline of the same task set in the comparison with the arms named, unless `--no-baseline`

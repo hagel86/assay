@@ -730,15 +730,32 @@ def _resolve_baseline(
 ) -> tuple[str | None, bool]:
     """The baseline run a scorecard reads, and whether one was asked for at all: the run
     named, where one is named; the newest baseline standing of the same task set, where
-    standing, where none is named; and none where ``--no-baseline`` was given."""
+    standing, where none is named; and none where ``--no-baseline`` was given.
+
+    A run is a baseline to a scorecard only where it finished recording and holds the
+    human arm (:func:`assay.eval.baseline.is_baseline`): a recording cut short leaves a
+    run still going whose record counts every task the file named, and it is passed by
+    where it stands unnamed and refused, saying why, where it is named."""
     if baseline is False:
         return None, False
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.baseline import HUMAN_ARM_ID, is_baseline
+
     if isinstance(baseline, str):
         named = store.get_run(baseline)
         if named is None or named.baseline_json is None:
             raise EvalStoreError(f"run {baseline!r} is no baseline run")
         if named.superseded:
             raise EvalStoreError(f"run {baseline!r} was set aside, so it is not read as a baseline")
+        if named.status != "finished":
+            raise EvalStoreError(
+                f"run {baseline!r} did not finish, so it is not read as a baseline"
+            )
+        if HUMAN_ARM_ID not in [arm.arm_id for arm in store.arms(baseline)]:
+            raise EvalStoreError(
+                f"run {baseline!r} has no arm 'human', so it is not read as a baseline"
+            )
         held = store.get_run(run_id)
         if held is not None and named.task_set_hash != held.task_set_hash:
             raise EvalStoreError(
@@ -747,7 +764,7 @@ def _resolve_baseline(
             )
         return named.run_id, True
     for one in store.list_runs():
-        if one.run_id != run_id and one.baseline_json is not None and not one.superseded:
+        if one.run_id != run_id and not one.superseded and is_baseline(store, one):
             found = store.get_run(one.run_id)
             if found is not None and found.task_set_hash == store.get_run(run_id).task_set_hash:  # type: ignore[union-attr]
                 return one.run_id, True

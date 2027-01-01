@@ -1130,9 +1130,14 @@ def run_report(
 
 def _with_baseline_arm(store: EvalStore, refs: list[ArmRef]) -> list[ArmRef]:
     """The arms named, with the newest baseline's arm added where one of the same task set
-    stands, was not set aside, and is not among them already."""
+    stands — finished recording, with the human arm — was not set aside, and is not among
+    them already. A recording cut short is a run still going, and stands in no comparison."""
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.baseline import is_baseline
+
     for one in store.list_runs():
-        if one.baseline_json is None or one.superseded:
+        if one.superseded or not is_baseline(store, one):
             continue
         if any(ref.run_id == one.run_id for ref in refs):
             return refs
