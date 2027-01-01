@@ -181,6 +181,22 @@ def test_nothing_configured_and_nothing_closing_links_nothing() -> None:
     assert keys_of(cand(body="PAY-7")) == ()
 
 
+def test_a_closing_reference_beside_a_pattern_s_key_still_wins_for_github_issues() -> None:
+    # Step 1 is the github_issues tracker's own: `Closes #12` names one of its issues,
+    # so it wins over a key a pattern finds, in the gate's pure step and in resolve.
+    both = cand(body="Closes #12\n\nAlso tracks PAY-12.")
+
+    configured = tracker(ScriptedBackend(), link_patterns=(r"\b(PAY-\d+)\b",))
+    assert configured.link_keys(both) == ("12",)
+    backend = ScriptedBackend(page(issue_payload()), page([]))
+    resolved = tracker(backend, link_patterns=(r"\b(PAY-\d+)\b",)).resolve(both)
+
+    assert resolved is not None
+    assert resolved.ticket.key == "12"
+    assert resolved.link_sources == (CLOSING_SOURCE,)
+    assert backend.calls[0][1] == ISSUE_URL
+
+
 # --- ambiguity and project_keys --------------------------------------------------
 
 

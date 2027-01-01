@@ -1255,6 +1255,49 @@ def test_the_factory_builds_the_jira_tracker_with_the_config_s_patterns(
     )
 
 
+# --- a closing reference names no jira ticket -------------------------------------
+
+
+def test_a_closing_reference_beside_a_jira_key_shadows_nothing() -> None:
+    # `Closes #12` is GitHub's spelling of an issue. Jira reads a bare number at the
+    # issue endpoint as an issue's id - another ticket - so the jira tracker links by
+    # its patterns alone: a pull naming both links the Jira key, and the site is asked
+    # for that ticket and for no other.
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel"))))
+    reader = tracker(backend)
+    both = candidate(body="Closes #12\n\nAlso tracks PAY-12.")
+
+    assert reader.link_keys(both) == ("PAY-12",)
+    resolved = reader.resolve(both)
+
+    assert resolved is not None
+    assert resolved.ticket.key == "PAY-12"
+    assert resolved.ticket.title == "Refund lag after a timed-out charge"
+    assert resolved.link_sources == (DEV_PANEL_SOURCE,)
+    assert [call[1] for call in backend.calls] == [
+        ISSUE_URL,
+        PANEL_URL,
+        COMMENTS_PAGE_0,
+        COMMENTS_PAGE_2,
+    ]
+
+
+@pytest.mark.parametrize(
+    "reference", ["Closes #12", "fixes: #12", "Resolved acme/payments-core#12"]
+)
+def test_a_closing_reference_alone_links_no_jira_ticket(reference: str) -> None:
+    # A pull of a repository that tracked its work in GitHub issues before Jira says
+    # `Closes #12` and names no key, in any of the keyword's spellings: it links
+    # nothing, and never reaches the site.
+    backend = ScriptedBackend()
+    reader = tracker(backend)
+    alone = Candidate(repo=REPO, pull_number=5, title="Fix refund lag", body=reference)
+
+    assert reader.link_keys(alone) == ()
+    assert reader.resolve(alone) is None
+    assert backend.calls == []
+
+
 def test_the_jira_client_is_built_with_the_config_s_retry_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1481,6 +1524,50 @@ def test_a_pull_linking_no_key_skips_and_never_reaches_the_host(
     )
     assert result.records == ("github:acme/payments-core:1",)
     assert len([call for call in backend.calls if call[1] == MYSELF_URL]) == 1
+
+
+def test_a_closing_reference_shadows_no_key_and_names_no_ticket_in_a_run(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # A repository that tracked its work in GitHub issues before Jira has pulls that
+    # still say `Closes #12`. Beside a Jira key it shadows nothing: the record's ticket
+    # is that key's. Alone it links nothing: the pull skips as no_linked_ticket, where
+    # the bare number, read as an issue's id, built the statement of another ticket.
+    land_keyed(history, 1, "Closes #12: fix refund lag PAY-12")
+    land_keyed(history, 2, "Closes #12")
+    # The site and the runner are scripted for both pulls, should the second ever link.
+    backend = ScriptedBackend(
+        page(served("myself")),
+        *issue_flow(page(served("dev_panel"))),
+        *issue_flow(page(served("dev_panel"))),
+    )
+
+    result = run_once(
+        history,
+        catalog,
+        FakeTestRunner([*good(1), *good(1)]),
+        tmp_path,
+        effective=jira_effective(),
+        tracker=jira_tracker(backend),
+    )
+
+    assert result.records == ("github:acme/payments-core:1",)
+    decision = decision_of(catalog, 2)
+    assert (decision.outcome, decision.code, decision.stage) == (
+        "skipped",
+        "no_linked_ticket",
+        "gate",
+    )
+    record = record_of(catalog, 1)
+    assert record.tracker.ticket_id == "PAY-12"
+    assert record.tracker.link_sources == (REGEX_SOURCE,)  # the panel holds pull 5, not 1
+    assert [call[1] for call in backend.calls] == [
+        MYSELF_URL,
+        ISSUE_URL,
+        PANEL_URL,
+        COMMENTS_PAGE_0,
+        COMMENTS_PAGE_2,
+    ]
 
 
 def test_two_counting_keys_are_link_ambiguous(
