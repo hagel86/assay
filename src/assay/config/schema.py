@@ -858,9 +858,11 @@ def _source_rules(data: dict[str, Any], values: dict[str, Any], path: str, r: _C
 
 def _names_a_site(text: str) -> bool:
     """Whether ``text`` is a bare site name: no scheme, path, userinfo, query, fragment
-    or port, and no whitespace or control character — the API root is built by joining
-    endpoint paths onto it, so its shape is pinned here."""
-    return not any(character in text for character in "/:?@#") and all(
+    or port, no bracket or backslash — a bracket is where the URL reader looks for an
+    IPv6 literal, and it fails on a lone one — and no whitespace or control character.
+    The API root is built by joining endpoint paths onto it, so its shape is pinned
+    here."""
+    return not any(character in text for character in "/:?@#[]\\") and all(
         not character.isspace() and " " <= character <= "~" for character in text
     )
 
@@ -879,7 +881,7 @@ def _jira_tracker_rules(
             r.add(
                 _at(path, "host"),
                 "expected the site's bare host name,"
-                " and no scheme, path, userinfo, query, fragment or port",
+                " and no scheme, path, userinfo, query, fragment, port, bracket or backslash",
             )
     else:
         r.add(_at(path, "host"), "required for the jira tracker")

@@ -193,7 +193,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 | `sources[].snapshot.history` | `none` (default) \| `shallow` | Whether the snapshot carries git history. |
 | `sources[].retention.on_remove` | `keep` (default) \| `retire` \| `purge` | What `source remove` does by default; `purge` is refused. |
 
-A source can track its pulls' tickets in Jira Cloud: `issue_tracker: {type: jira, host: demo.atlassian.net}` names the Cloud site by its bare host (no scheme, path, userinfo, query, fragment or port — the tracker reads `https://{host}/rest/api/3`), and its auth is `method: basic` from the two environment variables the block names (`username_env`, `token_env`), or nothing at all for a public project. `method: token` and `use_source_auth` are refused: the host's bearer token must not leave its host.
+A source can track its pulls' tickets in Jira Cloud: `issue_tracker: {type: jira, host: demo.atlassian.net}` names the Cloud site by its bare host (no scheme, path, userinfo, query, fragment, port, bracket or backslash — the tracker reads `https://{host}/rest/api/3`), and its auth is `method: basic` from the two environment variables the block names (`username_env`, `token_env`), or nothing at all for a public project. `method: token` and `use_source_auth` are refused: the host's bearer token must not leave its host.
 
 ## CLI
 

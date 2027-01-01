@@ -169,7 +169,7 @@ def test_a_host_that_is_not_a_bare_site_name_is_refused_without_its_value(
 
     assert problems_of(exc) == [
         "sources[0].issue_tracker.host: expected the site's bare host name,"
-        " and no scheme, path, userinfo, query, fragment or port"
+        " and no scheme, path, userinfo, query, fragment, port, bracket or backslash"
     ]
     assert str(host) not in problems_of(exc)[0]
 
@@ -200,7 +200,7 @@ def test_a_host_with_a_bracket_or_a_backslash_is_refused_without_its_value(
         "sources[0].issue_tracker.host: expected the site's bare host name,"
         " and no scheme, path, userinfo, query, fragment, port, bracket or backslash"
     ]
-    assert host not in problems_of(exc)[0]
+    assert host not in problems_of(exc)[0].partition(": ")[2]  # the path carries brackets
 
 
 @pytest.mark.parametrize(
@@ -288,5 +288,5 @@ def test_a_jira_refusal_stands_beside_the_source_s_other_problems(tmp_path: Path
     assert problems_of(exc) == [
         "sources[0].cutoff_date: expected an ISO date such as 2025-01-01",
         "sources[0].issue_tracker.host: expected the site's bare host name,"
-        " and no scheme, path, userinfo, query, fragment or port",
+        " and no scheme, path, userinfo, query, fragment, port, bracket or backslash",
     ]

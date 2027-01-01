@@ -270,7 +270,6 @@ assay.collect.registry.x__jira__mutmut_18@eb705b18: the repository is carried un
 assay.collect.registry.x__jira__mutmut_25@aac438c1: the source's host is carried unread; None arrives where a string stood and nothing reads it
 assay.collect.run.x__tracker_username__mutmut_7@e8df5da6: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
 assay.collect.run.x__tracker_username__mutmut_9@bcf82eb6: the path labels an error that cannot be raised here: the same reference was resolved just before, with the same environment
-assay.config.schema.x__names_a_site__mutmut_5@adfbe6a7: the forbidden set reads its argument as a set of characters, and XX repeats what the string already carries
 assay.config.schema.x__names_a_site__mutmut_10@8fa75ee8: a space is refused by isspace before the bound is reached: the bound at the space itself is shadowed
 assay.config.schema.x__jira_tracker_rules__mutmut_7@1ca4a2ac: the rules run only for a block the parser built, and a block the parser built is a mapping: the not-a-mapping branch is unreachable
 
