@@ -8,6 +8,10 @@ multi-line continuations, comments, CRLF endings, UTF-8 BOMs, JSON exec arrays, 
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 from assay.collect.environment import (
     _args_offset,
     _copy_sources,
@@ -70,6 +74,36 @@ def test_the_reader_handles_crlf_and_bom_with_exact_finding_lines() -> None:
     text = f"\ufeff# header\r\nFROM python@{PIN}\r\nRUN pip install \\\r\n    requests\r\n"
     found = lint_dockerfile(text)
     assert [(f.rule, f.line) for f in found] == [("unpinned_pip", 4)], found
+
+
+def test_the_reader_ends_on_a_recipe_of_comments_blanks_and_continuations(
+    tmp_path: Path,
+) -> None:
+    """The line index walks forward only: a comment or blank line between instructions
+    and a continuation each leave it past the line it read. Kills
+    ``assay.collect.environment.x__instructions__mutmut_14``, ``_54`` and ``_55`` —
+    an index that steps back never comes back, so the parse runs in a subprocess of
+    its own under a small box: the probe hanging ends this test at once instead of
+    hanging the session a mutation run gives it."""
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "from assay.collect.environment import _instructions\n"
+        "text = '# one\\n\\nFROM scratch\\nRUN echo a\\\\\\n    b\\nRUN echo ok\\n'\n"
+        "print(len(_instructions(text)))\n",
+        encoding="utf-8",
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, str(probe)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError("the reader did not end on the recipe") from error
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.strip() == "3", result.stdout
 
 
 # --- _Instruction.line_at: mapping an args offset back to a physical line ---------

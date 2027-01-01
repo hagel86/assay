@@ -25,7 +25,13 @@ from assay.collect.validation import (
     Validated,
     validate,
 )
-from assay.docker import DockerTestRunner, resolve_image_digest, subprocess_runner
+from assay.docker import (
+    DockerTestRunner,
+    image_present,
+    overlay_install,
+    resolve_image_digest,
+    subprocess_runner,
+)
 from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
@@ -33,6 +39,7 @@ DIGEST = "sha256:" + "5c9d" * 16
 OTHER = "sha256:" + "ee07" * 16
 IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
 TREE = Path("/trees/candidate")
+OVERLAY = ("pip", "install", "-e", ".")
 
 
 def raised(call: Callable[[], object], kind: type[BaseException]) -> BaseException:
@@ -578,3 +585,423 @@ def test_a_call_over_its_time_box_kills_its_whole_process_group(tmp_path: Path) 
     thread.join(10)
     assert not thread.is_alive(), "the call never came back"
     assert isinstance(outcome[0], subprocess.TimeoutExpired), outcome
+
+
+# --- the install overlay (COLLECTOR 5.4, reuse before rebuild) ----------------------
+
+
+def overlay(
+    fake: FakeProcess,
+    image: str = DIGEST,
+    tree: Path = TREE,
+    command: Sequence[str] = OVERLAY,
+    timeout: timedelta = TIMEOUT,
+) -> str:
+    return overlay_install(image, tree, command, timeout=timeout, process=fake)
+
+
+def test_the_overlay_creates_by_digest_mounts_the_tree_and_runs_the_words_as_written() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),  # create
+            (0, "", ""),  # start -a
+            (0, OTHER, ""),  # commit answers the image's own Id
+            (0, "", ""),  # rm
+        ]
+    )
+
+    digest = overlay(fake)
+
+    assert digest == OTHER
+    assert len(fake.calls) == 4, f"expected create, start, commit, rm, got {fake.calls}"
+    create, start, commit, remove = fake.calls
+    name = create.argv[create.argv.index("--name") + 1]
+    assert re.fullmatch(r"assay-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name)
+    assert list(create.argv) == [
+        "docker",
+        "create",
+        "--name",
+        name,
+        "-v",
+        f"{TREE}:/work",
+        "-w",
+        "/work",
+        DIGEST,  # by digest, never a tag
+        "pip",
+        "install",
+        "-e",
+        ".",
+    ]
+    assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    assert list(start.argv) == ["docker", "start", "-a", name]
+    assert list(commit.argv) == ["docker", "commit", name]  # untagged: no name to move
+    assert list(remove.argv) == ["docker", "rm", "-f", name]
+
+
+def test_the_overlay_time_boxes_are_the_pinned_ones() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (0, OTHER, ""),
+            (0, "", ""),
+        ]
+    )
+
+    overlay(fake, timeout=timedelta(minutes=10))
+
+    create, start, commit, remove = fake.calls
+    assert create.timeout == 60.0
+    assert start.timeout == 600.0  # the caller's box, in seconds
+    assert commit.timeout == 1800.0
+    assert remove.timeout == 10.0
+
+
+@pytest.mark.parametrize(
+    ("script", "where"),
+    [
+        (
+            [(0, "", ""), (1, "Collecting requests", "ERROR: pip install died"), (1, "", "gone")],
+            "start exits non-zero",
+        ),
+        (
+            [(0, "", ""), subprocess.TimeoutExpired("docker start", 600.0), (1, "", "gone")],
+            "start runs past its box",
+        ),
+        ([(0, "", ""), OSError("the docker CLI is missing"), (1, "", "gone")], "start cannot run"),
+        (
+            [(0, "", ""), (0, "", ""), (1, "", "cannot commit"), (1, "", "gone")],
+            "commit exits non-zero",
+        ),
+        (
+            [(0, "", ""), (0, "", ""), (0, "[]", ""), (1, "", "gone")],
+            "the commit answers no readable Id",
+        ),
+    ],
+    ids=["start-exit-1", "start-timeout", "start-no-cli", "commit-exit-1", "commit-no-id"],
+)
+def test_a_failed_overlay_removes_the_container_and_raises_the_install_error(
+    script: list[object], where: str
+) -> None:
+    # The tail the error carries is what the failing call printed; the removal alone
+    # follows it, and nothing else runs.
+    answers = [cast("tuple[int, str, str] | Exception", item) for item in script]
+    fake = FakeProcess(answers)
+
+    error = raised(lambda: overlay(fake), RunnerInstallError)
+
+    assert len(fake.calls) == len(script), f"{where}: {fake.calls}"
+    assert fake.calls[-1].argv[:3] == ("docker", "rm", "-f"), f"{where}: {fake.calls[-1].argv}"
+    assert error is not None
+
+
+def test_the_overlay_s_log_tail_is_scrubbed_of_secrets() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (1, "Collecting ghp_side-effect-free-token", ""),
+            (1, "", "no such container"),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_side-effect-free-token",),
+        ),
+        RunnerInstallError,
+    )
+
+    assert "ghp_side-effect-free-token" not in str(error)
+    assert "***" in str(error)
+
+
+def test_an_exception_between_the_overlay_s_calls_still_removes_the_container() -> None:
+    error = RuntimeError("the commit exploded")
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            cast("tuple[int, str, str] | Exception", error),
+            (0, "", ""),
+        ]
+    )
+
+    raised(lambda: overlay(fake), RuntimeError)
+
+    assert len(fake.calls) == 4, f"expected create, start, commit, rm, got {fake.calls}"
+    assert fake.calls[-1].argv[:2] == ("docker", "rm")
+
+
+def test_a_container_that_started_and_exited_zero_is_committed_and_the_digest_is_pinned() -> None:
+    # Success: the digest is the Id the commit itself answered, pushed through the pin
+    # check.
+    fake = FakeProcess([(0, "", ""), (0, "", ""), (0, OTHER, ""), (0, "", "")])
+
+    assert overlay(fake) == OTHER
+
+
+def test_an_overlay_image_not_pinned_by_digest_is_refused_before_any_process() -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: overlay(fake, image="registry.invalid/acme:3.2"), ValueError)
+    raised(lambda: overlay(fake, tree=Path("relative/tree")), ValueError)
+
+    assert fake.calls == []
+
+
+# --- is the image still there? ------------------------------------------------------
+
+
+def test_image_present_is_one_inspect_of_the_digest() -> None:
+    fake = FakeProcess([(0, inspect_stdout("python", DIGEST), "")])
+
+    assert image_present(DIGEST, process=fake) is True
+    assert len(fake.calls) == 1
+    assert fake.calls[0].argv == ("docker", "image", "inspect", DIGEST)
+    assert fake.calls[0].timeout == 60.0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(1, "", "No such image"), (0, "[]", "")],
+    ids=["exit-1", "no-readable-record"],
+)
+def test_an_image_the_daemon_does_not_hold_is_absent(
+    answer: tuple[int, str, str],
+) -> None:
+    fake = FakeProcess([answer])
+
+    assert image_present(DIGEST, process=fake) is False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("the docker CLI is missing"), subprocess.TimeoutExpired("docker image inspect", 60.0)],
+    ids=["no-cli", "timeout"],
+)
+def test_an_inspect_that_cannot_run_reads_as_absent(failure: BaseException) -> None:
+    fake = FakeProcess([cast("tuple[int, str, str] | Exception", failure)])
+
+    assert image_present(DIGEST, process=fake) is False
+
+
+def test_a_timeout_tail_names_the_step_carries_the_output_and_scrubs_it() -> None:
+    expired = subprocess.TimeoutExpired(
+        "docker start", 600.0, output=b"Collecting ghp_timeout-tail-secret\n", stderr=b"warmup line"
+    )
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            expired,
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_timeout-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "docker start" in said, said  # names the step and its container
+    assert "went over its time box" in said, said
+    assert "warmup line" in said, said  # stdout and stderr are both in the tail
+    assert "ghp_timeout-tail-secret" not in said, said
+    assert "***" in said, said
+    assert "None" not in said, said
+
+
+def test_a_failed_create_names_the_step_and_scrubs_the_tail() -> None:
+    fake = FakeProcess(
+        [
+            (1, "would send ghp_create-tail-secret to the registry", ""),
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_create-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "docker create" in said, said
+    assert "ghp_create-tail-secret" not in said, said
+    assert "***" in said, said
+
+
+def test_a_failed_commit_names_the_step_and_scrubs_the_tail() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (1, "", "would pull ghp_commit-tail-secret"),
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_commit-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "docker commit" in said, said
+    assert "ghp_commit-tail-secret" not in said, said
+    assert "***" in said, said
+
+
+def test_a_no_id_commit_names_the_container_and_the_cli_cannot_start_names_the_error() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (0, "", ""),
+            (0, "[]", ""),
+            (0, "", ""),
+        ]
+    )
+    error = raised(lambda: overlay(fake), RunnerInstallError)
+    assert "assay-" in str(error), str(error)
+
+    cannot_start = FakeProcess([(0, "", ""), OSError("docker: not found"), (0, "", "")])
+    error = raised(lambda: overlay(cannot_start), RunnerInstallError)
+    assert "docker: not found" in str(error), str(error)
+
+
+def test_a_nonzero_start_tail_is_joined_from_both_streams() -> None:
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            (1, "from stdout: ghp_join-tail-secret", "from stderr"),
+            (0, "", ""),
+        ]
+    )
+
+    error = raised(
+        lambda: overlay_install(
+            DIGEST,
+            TREE,
+            OVERLAY,
+            timeout=TIMEOUT,
+            process=fake,
+            secrets=("ghp_join-tail-secret",),
+        ),
+        RunnerInstallError,
+    )
+
+    said = str(error)
+    assert "from stdout" in said and "from stderr" in said, said
+    assert "ghp_join-tail-secret" not in said and "***" in said, said
+
+
+def test_an_overlay_tree_with_a_colon_is_refused_naming_the_tree() -> None:
+    fake = FakeProcess([])
+
+    for tree in (Path("relative/tree"), Path("/odd:colon/tree")):
+        try:
+            overlay(fake, tree=tree)
+        except ValueError as error:
+            assert str(tree) in str(error), str(error)
+            assert "must be an absolute path" in str(error), str(error)
+        else:
+            pytest.fail(f"{tree} was not refused")
+
+    assert fake.calls == []
+
+
+def test_the_fake_docker_answers_every_verb_and_runs_its_hooks() -> None:
+    from assay.testing.fake_docker import FakeDocker
+    from assay.testing.fake_docker import inspect_record as _ir
+
+    seen: list[str] = []
+    fake = FakeDocker(
+        build_results=[(0, "built", "")],
+        inspect_results=[(0, _ir(DIGEST), "")],
+        create_results=[(0, "created", "")],
+        start_results=[(0, "started", "")],
+        commit_results=[(0, "committed", "")],
+        rm_results=[(0, "removed", "")],
+        on_call={"start": lambda call: seen.append("hooked " + call.argv[3])},
+    )
+
+    assert fake(["docker", "build", "--file", "x"], {}, 5.0) == (0, "built", "")
+    assert fake(["docker", "image", "inspect", DIGEST], {}, 5.0)[1] == _ir(DIGEST)
+    assert fake(["docker", "create", "--name", "n"], {}, 5.0) == (0, "created", "")
+    assert fake(["docker", "start", "-a", "container-x"], {}, 5.0) == (0, "started", "")
+    assert seen == ["hooked container-x"]
+    assert fake(["docker", "commit", "n", "t"], {}, 5.0) == (0, "committed", "")
+    assert fake(["docker", "rm", "-f", "n"], {}, 5.0) == (0, "removed", "")
+
+
+def test_the_fake_docker_fails_loudly_past_its_script() -> None:
+    from assay.testing.fake_docker import FakeDocker
+
+    fake = FakeDocker(create_results=[(0, "", "")])
+    fake(["docker", "create", "--name", "n"], {}, 5.0)
+
+    with pytest.raises(AssertionError) as exc:
+        fake(["docker", "create", "--name", "n"], {}, 5.0)
+    assert "past its script" in str(exc.value), str(exc.value)
+    assert "docker" in str(exc.value), str(exc.value)
+    assert "create" in str(exc.value), str(exc.value)
+
+
+def test_the_fake_docker_refuses_an_unscripted_verb_and_hooks_a_scripted_one() -> None:
+    from assay.testing.fake_docker import FakeDocker
+
+    fake = FakeDocker(rm_results=[(0, "", "")])
+    with pytest.raises(AssertionError) as exc:
+        fake(["docker", "kill", "n"], {}, 5.0)
+    assert "unscripted command" in str(exc.value), str(exc.value)
+    assert "kill" in str(exc.value), str(exc.value)
+
+    seen: list[str] = []
+    hooked = FakeDocker(
+        rm_results=[(0, "", "")], on_call={"rm": lambda call: seen.append(call.argv[3])}
+    )
+    hooked(["docker", "rm", "-f", "container-y"], {}, 5.0)
+    assert seen == ["container-y"]
+
+
+def test_a_commit_that_answers_no_digest_names_the_call_and_the_pin() -> None:
+    """A commit whose answer pins nothing is refused, the message naming the call it
+    made and the pin's own refusal whole. Kills
+    ``assay.docker.x_overlay_install__mutmut_73``."""
+    fake = FakeProcess([(0, "", ""), (0, "", ""), (0, "not a digest", ""), (0, "", "")])
+
+    with pytest.raises(RunnerInstallError) as raised:
+        overlay_install(IMAGE, TREE, ("pip", "install"), timeout=TIMEOUT, process=fake)
+
+    create, _start, _commit, remove = fake.calls
+    name = list(create.argv)[list(create.argv).index("--name") + 1]
+    assert str(raised.value) == (
+        f"docker commit {name} pins nothing: image must be pinned by digest —"
+        " 'name@sha256:<64 hex digits>' or 'sha256:<64 hex digits>' — got 'not a digest'"
+    )
+    assert [call.argv[1] for call in fake.calls] == ["create", "start", "commit", "rm"]
