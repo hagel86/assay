@@ -286,6 +286,20 @@ def test_the_panel_having_another_repository_s_pull_leaves_the_regex_source() ->
     )
 
 
+def test_resolve_links_by_the_tracker_s_own_project_keys_and_patterns() -> None:
+    # The gate's filter holds at resolve as at the gate: a foreign key beside the
+    # project's is not counted, so the pull is not ambiguous, and the ticket read is the
+    # project's own key, by the configured patterns.
+    backend = ScriptedBackend(*issue_flow(page(served("dev_panel"))))
+    reader = tracker(backend, project_keys=("PAY",), link_patterns=(r"\b([A-Z]+-\d+)\b",))
+
+    resolved = reader.resolve(candidate(body="PAY-12 and DOC-2"))
+
+    assert resolved is not None
+    assert resolved.ticket.key == "PAY-12"
+    assert backend.calls[0][1] == ISSUE_URL
+
+
 @pytest.mark.parametrize(
     ("answer", "at"),
     [(raw(403, b'{"message": "no development tools"}'), "403"), (raw(404, b"{}"), "404")],
