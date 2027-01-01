@@ -60,7 +60,7 @@ sources:
     pull_links: ['\\b([A-Z][A-Z0-9]+-\\d+)\\b']
     issue_tracker:
       type: jira
-      host: https://acme.atlassian.net
+      host: acme.atlassian.net                 # the site's bare name; the API root is https://host/rest/api/3
       auth: {method: basic, username_env: ASSAY_JIRA_USER, token_env: ASSAY_JIRA_PAYMENTS_TOKEN}
       project_keys: [PAY]
       link_patterns: ['\\b(PAY-\\d+)\\b']
@@ -123,7 +123,7 @@ def entry(**overrides: Any) -> dict[str, Any]:
         "pull_links": [r"\b([A-Z][A-Z0-9]+-\d+)\b"],
         "issue_tracker": {
             "type": "jira",
-            "host": "https://acme.atlassian.net",
+            "host": "acme.atlassian.net",
             "auth": {
                 "method": "basic",
                 "username_env": "ASSAY_JIRA_USER",
@@ -241,7 +241,7 @@ def test_spec_example_loads_both_sources(tmp_path: Path) -> None:
     )
     assert (gh.issue_tracker.type, gh.issue_tracker.host) == (
         "jira",
-        "https://acme.atlassian.net",
+        "acme.atlassian.net",
     )
     assert cast("AuthConfig", gh.auth).ref("token_env") is not None
     assert gh.environment.test_cmd == ("python", "-m", "pytest", "tests", "--json-report")
@@ -907,8 +907,14 @@ def test_reference_names_must_be_environment_variable_names(tmp_path: Path) -> N
 
 
 def test_tracker_may_reuse_the_host_credential(tmp_path: Path) -> None:
+    # The reuse is the github_issues tracker's (E1): a jira tracker cannot reuse the
+    # host credential at all (E11) - the host's bearer token must not leave its host.
     data = document()
-    set_path(data, ("sources", 0, "issue_tracker", "auth"), {"use_source_auth": True})
+    set_path(
+        data,
+        ("sources", 0, "issue_tracker"),
+        {"type": "github_issues", "host": None, "auth": {"use_source_auth": True}},
+    )
 
     source = load(tmp_path, data).sources[0]
 
@@ -965,9 +971,11 @@ def test_config_hash_is_a_sha256_of_canonical_json(tmp_path: Path) -> None:
 # Moved: each source's environment gained cache_volumes, empty by default, which takes part.
 # Moved: concurrency lost sources, which took part in the document's digest and which nothing
 # ever read; no part of concurrency takes part in a source's digest.
-GOLDEN_DOCUMENT_HASH = "sha256:1fba23ab380878839d2fd0c886ca8ecd6f1ad47f461357cab424fba63db5d548"
-GOLDEN_NON_ASCII_HASH = "sha256:e5f507632d6ef2f7b34da28b2d6b55f18383ade368fe052beb5f15c54e0dbb96"
-GOLDEN_DOCS_SITE_HASH = "sha256:3ffdbec891ca76ef634120e9a2cd8218d5c7279c299eeb2bc57d17eba2f3b953"
+# Moved: the jira tracker's host is the site's bare name (E11), where the example wrote
+# a scheme before it; every digest a jira host takes part in moved with the spelling.
+GOLDEN_DOCUMENT_HASH = "sha256:82bf8a4f039acfaea55badd812ebcdff4b4fb38576e9ac7d7f2e3ebb0c55e52d"
+GOLDEN_NON_ASCII_HASH = "sha256:c4e7183379086be3aef1d4fb12ac3dce357c0fd1e6309f254585835efe3cd543"
+GOLDEN_DOCS_SITE_HASH = "sha256:31fb4be2c80969a073cbae4e0be49a6c4038dd2fe9668182742f81c0230b1135"
 
 
 def test_config_hash_of_the_reference_document_is_a_known_value() -> None:
