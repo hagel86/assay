@@ -1,9 +1,10 @@
 """The ADF reader: one pinned example per node type and mark, the odd roots, the depth
-bound, and the two properties — nothing raises that the reader promises to read, and
-text content survives in order."""
+bound, the node whose type is no string, and the two properties — nothing raises that
+the reader promises to read, and text content survives in order."""
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 import pytest
@@ -251,6 +252,39 @@ JSON_LEAVES = st.one_of(
     UTF8,
     st.just("\ud800"),
 )
+# Any JSON value the leaves build: an array or an object of them, a few levels deep.
+JSON_VALUES = st.recursive(
+    JSON_LEAVES,
+    lambda inner: st.lists(inner, max_size=2) | st.dictionaries(UTF8, inner, max_size=2),
+    max_leaves=4,
+)
+NODE_TYPES = [
+    "doc",
+    "paragraph",
+    "text",
+    "heading",
+    "bulletList",
+    "orderedList",
+    "listItem",
+    "codeBlock",
+    "hardBreak",
+    "rule",
+    "mention",
+    "status",
+    "emoji",
+    "table",
+    "tableRow",
+    "tableCell",
+    "blockquote",
+    "panel",
+    "expand",
+    "nestedExpand",
+    "date",
+]
+# A node's ``type``, half the time a name — the types the reader gives a shape, and
+# ``date``, one it does not — and half the time any other JSON value: an array, an
+# object, a number, a null. A host that sends one must still get its answer.
+A_TYPE = st.one_of(JSON_VALUES, st.sampled_from(NODE_TYPES))
 
 
 def _depth_of(value: Any) -> int:
@@ -280,31 +314,7 @@ def _depth_of(value: Any) -> int:
                 "attrs": attrs,
                 "marks": marks,
             },
-            kind=st.sampled_from(
-                [
-                    "doc",
-                    "paragraph",
-                    "text",
-                    "heading",
-                    "bulletList",
-                    "orderedList",
-                    "listItem",
-                    "codeBlock",
-                    "hardBreak",
-                    "rule",
-                    "mention",
-                    "status",
-                    "emoji",
-                    "table",
-                    "tableRow",
-                    "tableCell",
-                    "blockquote",
-                    "panel",
-                    "expand",
-                    "nestedExpand",
-                    "date",
-                ]
-            ),
+            kind=A_TYPE,
             content=st.one_of(st.none(), st.lists(children, max_size=4)),
             node_text=st.one_of(st.none(), UTF8, st.just("\ud800"), st.integers()),
             attrs=st.one_of(
@@ -449,3 +459,42 @@ def test_a_node_that_recurses_no_further_reads_at_the_reader_s_bound() -> None:
     for _ in range(62):
         deep_rule = {"type": "expand", "content": [deep_rule]}
     assert adf_to_text(doc(deep_rule)) == "---"
+
+
+# --- a type that is no string ------------------------------------------------------
+
+
+def reads(value: Any) -> str:
+    """The reader's text for ``value``, or a failure naming what it raised instead: every
+    document handed to it here is shallow, so the reader raises nothing over one."""
+    try:
+        return adf_to_text(value)
+    except Exception as error:  # noqa: BLE001 - the reader's promise is that nothing raises
+        pytest.fail(f"the reader raised {type(error).__name__}: {error}")
+
+
+@pytest.mark.parametrize("kind", [[], {}, 7, None])
+def test_a_block_node_whose_type_is_no_string_is_the_text_of_its_content(kind: Any) -> None:
+    # A host may send an array, an object, a number or a null where a node's type
+    # belongs. The node is of a type the reader does not know, and reads as one: the
+    # text of its content, from a membership test that raises nothing.
+    node: dict[str, Any] = {"type": kind, "content": [paragraph(text_run("held"))]}
+
+    assert reads(doc(node)) == "held"
+
+
+@pytest.mark.parametrize("kind", [[], {}, 7, None])
+def test_an_inline_node_whose_type_is_no_string_is_the_text_of_its_content(kind: Any) -> None:
+    # The same at the inline position, where the second membership test stands: a node
+    # inside a paragraph, typed by anything but a string, is the text of its content.
+    node: dict[str, Any] = {"type": kind, "content": [text_run("after")]}
+
+    assert reads(doc(paragraph(text_run("kept "), node))) == "kept after"
+
+
+def test_a_document_whose_child_is_typed_by_an_array_is_read_as_empty() -> None:
+    # The document a site sent to end a run: its one child is typed by an array and
+    # holds nothing. The reader answers empty text.
+    sent = '{"type": "doc", "content": [{"type": [], "content": []}]}'
+
+    assert reads(json.loads(sent)) == ""

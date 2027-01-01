@@ -1412,6 +1412,48 @@ def test_a_jira_source_collects_its_ticket_and_its_hints(
     )
 
 
+def test_a_ticket_whose_document_carries_a_node_typed_by_an_array_is_read(
+    history: History, catalog: FileCatalog, tmp_path: Path
+) -> None:
+    # One odd ticket must not end the run. A description and a comment whose document
+    # carries an array or an object where a node's type belongs read as the text of
+    # that node's content, and the pull is admitted with the statement of the ticket.
+    land_keyed(history, 5, "Fix refund lag PAY-12")
+    issue = served("issue")
+    issue["fields"]["description"]["content"].append({"type": [], "content": []})
+    first_page = served("comments_page1")
+    first_page["comments"][0]["body"]["content"][0]["content"].append({"type": {}})
+    backend = ScriptedBackend(
+        page(served("myself")),
+        page(issue),
+        page(served("dev_panel")),
+        page(first_page),
+        page(served("comments_page2")),
+    )
+
+    try:
+        result = run_once(
+            history,
+            catalog,
+            FakeTestRunner(good(5)),
+            tmp_path,
+            effective=jira_effective(),
+            tracker=jira_tracker(backend),
+        )
+    except Exception as error:  # noqa: BLE001 - any abort here is the bug, not the assertion
+        pytest.fail(f"a node typed by an array must be read, not abort the run: {error!r}")
+
+    assert result.records == ("github:acme/payments-core:5",)
+    record = record_of(catalog, 5)
+    assert catalog.get_blob(record.problem_statement_ref) == build_statement(
+        "Refund lag after a timed-out charge", TICKET_BODY, catalog.canary_id
+    ).encode("utf-8")
+    assert record.hints_ref is not None
+    assert catalog.get_blob(record.hints_ref) == (
+        b"Seen on the second gateway too.\n\nNamed and early."
+    )
+
+
 def test_a_pull_linking_no_key_skips_and_never_reaches_the_host(
     history: History, catalog: FileCatalog, tmp_path: Path
 ) -> None:
