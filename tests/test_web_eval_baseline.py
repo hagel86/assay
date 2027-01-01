@@ -699,13 +699,10 @@ def _apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apart: str) -> Gener
     finished the third — and a baseline of the first alone, its run of another cohort than
     the agent's: for ``setup`` the agent run recorded ``SETUP``; for ``prompt`` the config's
     template was edited after the run, and the baseline is recorded under the edited one."""
-    yield from _serve(
-        tmp_path,
-        monkeypatch,
-        tasks=3,
-        attempted=1,
-        **{"setup": {"setup_hash": SETUP}, "prompt": {"prompt_edited": True}}[apart],
-    )
+    if apart == "setup":
+        yield from _serve(tmp_path, monkeypatch, tasks=3, attempted=1, setup_hash=SETUP)
+    else:
+        yield from _serve(tmp_path, monkeypatch, tasks=3, attempted=1, prompt_edited=True)
 
 
 def _runs(tmp_path: Path) -> dict[str, EvalRun]:
