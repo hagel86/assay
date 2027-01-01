@@ -300,6 +300,31 @@ def run_eval(
                 message=message,
             )
 
+        def the_dry_run_refusal() -> str | None:
+            """What would refuse the run before any trial, asked of nothing that is made:
+            the adapters a run of the planned arms would build, the config's own backend asked
+            whether it can run a setup command, and the note of a setup command no selected
+            task is from. None where the run would plan."""
+            from assay.eval import setup as trial_setup
+            from assay.eval import tools as arm_tools
+
+            adapters = {
+                h.name: adapter_factory(h)
+                for h in config.harnesses
+                if any(a.harness == h.name for a in planned.arms)
+            }
+            backend = (
+                sandbox if sandbox is not None else backend_for(config.sandbox.backend, config)
+            )
+            trial_setup.note_unused(config, selection.tasks)
+            for refusal in (
+                arm_tools.unsupported(adapters, config.arms),
+                trial_setup.unsupported(backend) if config.setup else None,
+            ):
+                if refusal is not None:
+                    return refusal
+            return None
+
         existing_trials: tuple[EvalTrial, ...] = ()
         if resume is None:
             if len(planned.items) > config.budget.max_trials:
@@ -317,6 +342,9 @@ def run_eval(
                     ),
                 )
             if dry_run:
+                refusal = the_dry_run_refusal()
+                if refusal is not None:
+                    return not_started(refusal)
                 return RunOutcome(
                     exit_code=0,
                     run_id=None,
@@ -417,6 +445,9 @@ def run_eval(
                     message=f"run trials ({total_trials}) exceed budget.max_trials",
                 )
             if dry_run:
+                refusal = the_dry_run_refusal()
+                if refusal is not None:
+                    return not_started(refusal)
                 return RunOutcome(
                     exit_code=0,
                     run_id=resume,
@@ -1135,9 +1166,14 @@ def run_report(
 
 def _with_baseline_arm(store: EvalStore, refs: list[ArmRef]) -> list[ArmRef]:
     """The arms named, with the newest baseline's arm added where one of the same task set
-    stands, was not set aside, and is not among them already."""
+    stands — finished recording, with the human arm — was not set aside, and is not among
+    them already. A recording cut short is a run still going, and stands in no comparison."""
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.baseline import is_baseline
+
     for one in store.list_runs():
-        if one.baseline_json is None or one.superseded:
+        if one.superseded or not is_baseline(store, one):
             continue
         if any(ref.run_id == one.run_id for ref in refs):
             return refs

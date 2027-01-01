@@ -217,7 +217,7 @@ Key fields only — the full contract is [docs/COLLECTOR.md](docs/COLLECTOR.md).
 
 ### The review app
 
-`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page counts the items by status — one chip each, as "Pending review (2)", with the one in use marked — and lists them by status and by source. An item's page shows the statement and its earlier versions, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor; it offers the next pending item, so a queue can be cleared without going back to the list. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
+`assay web --config FILE [--port N] [--eval-config FILE]` serves the sign-off queue at `http://127.0.0.1:8765`. The queue page counts the items by status — one chip each, as "Pending review (2)", with the one in use marked — and lists them by status and by source. An item's page shows the statement and its earlier versions, the tests, the gates, the leak flags, the verdicts and the two patches, and carries the three verdicts and, for a pending item, the statement editor; it offers the next pending item, so a queue can be cleared without going back to the list. Where the gold patch adds a test or a doctest of its own, the item page names those paths beside the gates with what to check about them. Every verdict and every edit goes through the same code as the commands and writes the same rows. As a statement is typed, the page shows its diff against the current text and a hint of where the draft shows the fix — a hint, never a block. The app listens on `127.0.0.1` only, answers no other host, accepts a form only from its own pages, runs no agent, spends no token and starts no container. Stop it with Ctrl-C.
 
 With `--eval-config FILE` the app also serves the eval runs of that config's catalog under `/eval/`, read-only: these pages answer a GET and nothing else. Every page carries the same nav — Review, Evals, Compare and Trends — with one of them marked where the page is one of the four. Each chart is drawn by the server as SVG, titled by a heading of its own and described for a screen reader, and every chart has a table beside it with the same numbers. A chart of a pass rate colours an arm by a key — its model, or its harness where every arm on the chart is of one model — and a key's colour is the same on every page and whatever the order the arms are chosen in, so long as no other key on the chart falls on it; where two do, the first as text is sorted keeps the colour and the other takes the first colour no key on that chart falls on, where the palette of eight has one free — a colour that is that chart's, not the key's.
 
@@ -349,8 +349,12 @@ finite number of at least zero. An entry for a task the config does not select, 
 task, a missing or non-boolean `passed`, a bad time, a file that is not JSON of that shape
 and an empty file are refused at exit 1 with one line naming the first problem, and nothing
 is written. The label is one line of at most 500 characters that can be stored as text, and
-a label or `--by` name that cannot be stored as text is refused, as a mark's reason is. The baseline run is finished, on the `human` backend, with the config's own blob
-and hashes, so it pairs with the runs of the same cohort; a human arm pairs with an agent arm
+a label or `--by` name that cannot be stored as text is refused, as a mark's reason is. The
+baseline run is on the `human` backend, with the config's own blob and hashes, so it pairs with
+the runs of the same cohort, and it is marked finished once its arm and its trials are written:
+a recording the process leaves before that is a run still going. A report or a comparison
+reads no run as a baseline until it is finished and holds the human arm — passed by where it
+stands unnamed, and refused, saying why, where it is named. A human arm pairs with an agent arm
 on the task-set hash alone — a person is given neither the prompt nor the setup, and the
 comparison says so. `assay eval compare` stands the newest standing
 baseline of the same task set in the comparison with the arms named, unless `--no-baseline`
@@ -438,7 +442,20 @@ harness and model can differ in these alone. A server is run by a command of its
 (`command`, `env`) or reached at an address (`url`, `headers`). The config describes them as
 any harness takes them; the harness's adapter translates them — `claude_code` passes the
 servers with `--mcp-config` and the hooks with `--settings` — and an adapter with no way to
-pass them, or to give the arguments, refuses the arm before the run starts. A server's and a
+pass them, or to give the arguments, refuses the arm before the run starts. On a generic
+`cli` harness the servers are declared by `mcp_args` under the harness, the words that take a
+config file on its command, with `{mcp_config}` where the file's path goes:
+`mcp_args: ["--mcp-config", "{mcp_config}", "--strict-mcp-config"]`. The arm's servers are
+then given in one file among the trial's inputs, `assay-mcp.json`, in the shape most
+harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
+"env": {...}}` or `{"url": ..., "headers": {...}}` — and the words are added to the command
+with the file's path in the place of `{mcp_config}`. `{mcp_config}` is to stand once, as a
+word of its own; any other placeholder in the words is refused when the config loads, naming
+the word's place in the list. The words are read by the `cli` adapter
+and those built on it; naming them for an adapter that writes no servers' file of its own is
+refused before the run starts, naming the harness. Hooks have no generic shape and are
+refused on a `cli` harness whatever it names, as are servers on a harness that names no
+`mcp_args`. A server's and a
 hook's texts are written before the sandbox is made, so they name neither `{credential}` nor
 `{base_url}`; an argument may. A server reached at an address is reached only where the
 sandbox can reach it — on Docker, nowhere but through the gateway in front of the

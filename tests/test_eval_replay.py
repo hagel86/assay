@@ -527,5 +527,5 @@ def test_the_cli_run_registers_the_real_credential_as_a_secret(
     monkeypatch.setattr(eval_run, "run_eval", _spy)
     for factory in ("SANDBOX", "TREES", "GRADER"):
         monkeypatch.setattr(eval_run, f"_CLI_{factory}_FACTORY", lambda _config: None)
-    assert eval_run.run_cli_eval(cfg) == 0
+    assert eval_run.run_cli_eval(cfg, dry_run=False, keep_workdirs=False) == 0
     assert seen.get("secrets") == ("the-real-token-value",)

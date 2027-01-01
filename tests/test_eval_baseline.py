@@ -33,7 +33,13 @@ from assay.catalog.records import (
 )
 from assay.catalog.store import FileCatalog
 from assay.eval import run as eval_run
-from assay.eval.baseline import BaselineError, read_record, read_results, record_baseline
+from assay.eval.baseline import (
+    BaselineError,
+    Entry,
+    read_record,
+    read_results,
+    record_baseline,
+)
 from assay.eval.config import parse_eval_config
 from assay.eval.store import EvalStore
 from assay.eval.tasks import Selection, select_tasks, task_set_hash
@@ -314,6 +320,94 @@ def test_a_baseline_with_a_task_the_selection_lacks_is_refused_before_anything_i
                 label=LABEL,
             )
         assert store.list_runs() == ()
+
+
+# The person's results over the three tasks, in the order the file names them.
+_THREE = ((T_A, True), (T_B, False), (T_C, True))
+
+
+def _the_three(tmp_path: Path) -> tuple[Entry, ...]:
+    """The results file of ``_THREE`` as the recorder reads it."""
+    return read_results(
+        _write(tmp_path, [{"task_id": task, "passed": passed} for task, passed in _THREE])
+    )
+
+
+def _dying_before(store: EvalStore, monkeypatch: pytest.MonkeyPatch, trial_number: int) -> None:
+    """Make the store's next finish of a trial the process's last: ``record_baseline`` writes
+    the run, its arm and its trials one write at a time, and this is the interrupt — a Ctrl-C,
+    a catalog held by another — dealt before the ``trial_number``-th trial is finished."""
+    finish = store.finish_trial
+    calls: list[str] = []
+
+    def dying(trial_id: str, *args: Any, **kept: Any) -> Any:
+        calls.append(trial_id)
+        if len(calls) == trial_number:
+            raise KeyboardInterrupt("the process dies mid-record")
+        return finish(trial_id, *args, **kept)
+
+    monkeypatch.setattr(store, "finish_trial", dying)
+
+
+def test_the_run_is_marked_finished_only_once_its_last_trial_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run stands as ``running`` while its arm and its trials are written, and is marked
+    ``finished`` — with the instant — after the last of them. A recording cut short
+    therefore leaves a run still going, which no reading takes for a baseline; made
+    ``finished`` at its first write, it was one to every report and comparison while its
+    trials were still to be written."""
+    cat_dir = _seed(tmp_path)
+    seen: list[tuple[str, int]] = []
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        finish = store.finish_trial
+
+        def finishing(trial_id: str, *args: Any, **kept: Any) -> Any:
+            (held,) = store.list_runs()
+            done = [one for one in store.trials(held.run_id) if one.status == "done"]
+            seen.append((held.status, len(done)))
+            return finish(trial_id, *args, **kept)
+
+        monkeypatch.setattr(store, "finish_trial", finishing)
+        run_id = record_baseline(
+            store, cat, _cfg(cat_dir), _selection(cat_dir), _the_three(tmp_path), label=LABEL
+        )
+        run = store.get_run(run_id)
+    assert run is not None
+    assert seen == [("running", 0), ("running", 1), ("running", 2)]
+    assert (run.status, run.finished_at) == ("finished", "2026-12-19T09:00:00+00:00")
+
+
+def test_a_recording_cut_short_leaves_a_run_still_going(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process dies between two of the trials. The run it leaves keeps its record, which
+    counts the three tasks the file named, its arm and the trial written before it; the two
+    trials after are pending, and the run is still ``running``. Finished from its first
+    write, it was a baseline to every reading with a person who had attempted a third of
+    what the record said."""
+    cat_dir = _seed(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW)) as cat:
+        store = EvalStore(cat)
+        _dying_before(store, monkeypatch, 2)
+        with pytest.raises(KeyboardInterrupt):
+            record_baseline(
+                store, cat, _cfg(cat_dir), _selection(cat_dir), _the_three(tmp_path), label=LABEL
+            )
+        (left,) = store.list_runs()
+        run = store.get_run(left.run_id)
+        trials = store.trials(left.run_id)
+        arms = store.arms(left.run_id)
+    assert run is not None
+    assert (run.status, run.finished_at) == ("running", None)
+    assert json.loads(run.baseline_json or "{}")["tasks"] == 3
+    assert [arm.arm_id for arm in arms] == ["human"]
+    assert sorted((one.task_id, one.status, one.outcome) for one in trials) == [
+        (T_A, "done", "passed"),
+        (T_B, "pending", None),
+        (T_C, "pending", None),
+    ]
 
 
 def test_the_fingerprint_is_stable_and_equal_from_a_fresh_subprocess(tmp_path: Path) -> None:

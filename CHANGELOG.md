@@ -75,6 +75,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again where the copy is made over it. The `setup` block stands in a config's canonical form only
   where it names a command, so a config that names none keeps its hash, and a run made without a
   setup command is resumed under the config it was made with.
+- A pull whose gold patch holds a test or a doctest is flagged `split_ambiguous` and sent to the
+  review queue instead of being admitted unseen. The split of a pull's diff is unchanged — no
+  file moves between the patches and the patches' bytes are what they were — but the collector
+  now reads the added lines of each gold-side file for the ways a test is written in any
+  language, nothing keyed on the file's extension or on one ecosystem's parser: a doctest
+  prompt (a line that stripped starts with `>>> `), a test declared by name (`test_…`, `testX…`,
+  `TestX…` followed by `(`, or a bare `test(`/`describe(` opening a statement), and a test
+  attribute, annotation or macro alone on its line, the token read exactly as written (`@Test`,
+  `@test`, `#[test]`, `#[cfg(test)]`, `[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`) with
+  `@pytest.` matching whatever follows the dot, and the C and C++ `TEST(`, `TEST_F(`, `TEST_P(`
+  at the start of a line). Lines a `#` comment opens or a triple-quoted string holds are not
+  read for the names — a doctest prompt and a test attribute are, the first because a doctest
+  lives in a docstring — and only added lines count: a removed or context line never flags. The record stores the flagged paths (`inline_tests`, sorted); such a record
+  is never auto-admitted whatever `review.mode` says, the journal counts it in the `review`
+  bucket, the queue rates it severity 1, `assay review show` and `assay catalog show` name the
+  paths, and the review app's item page lists them beside the gates with what to check. The
+  read is on for every source and no config key switches it off; a flagged pull is never
+  rejected and nothing is moved between the patches.
 - A run records, when it is made, what its trials ran as their setup: `eval_runs.setup_hash`,
   a hash of each setup command with its time, by source, over the sources the run's tasks are
   from, or `none` where no task of the run is from a source the config names a command for
@@ -131,6 +149,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers and how many hooks and arguments it named, says `none` where the arm named none, and says
   of an arm recorded before that none is recorded. An arm that names no tools, and a config whose
   arms name none, run and hash as they did.
+- A generic `cli` harness says how its command takes an MCP config file, and so takes an arm's
+  servers: `mcp_args` under the harness is the list of words, with `{mcp_config}` where the file's
+  path goes — `mcp_args: ["--mcp-config", "{mcp_config}", "--strict-mcp-config"]` — said once and
+  as a word of its own, and read as the command's own words are read: a placeholder nothing fills
+  is refused with its word's place in the list, and so are `{credential}` and `{base_url}`, which
+  a sandbox gives after the trial's inputs are written. An arm that names servers on such a
+  harness is given one file among the trial's inputs, `assay-mcp.json`, in the shape most
+  harnesses read — one object under `mcpServers`, each server `{"command": ..., "args": [...],
+  "env": {...}}` or `{"url": ..., "headers": {...}}`, its texts rendered as the command's are —
+  and the words are added to the command with the file's path in the place of `{mcp_config}`,
+  after the arm's arguments. The words are read by the `cli` adapter and those built on it; a
+  harness that names them for an adapter that writes no servers' file of its own is refused
+  before the run starts, naming the harness. An arm that names no server is given no file and
+  no word, whatever
+  the words say. Hooks have no generic shape and are refused on a `cli` harness whatever it
+  names, as are servers on a harness that names no words: the refusal says that `mcp_args` under
+  the harness is how a harness declares it. The words take part in the arm's fingerprint the way
+  the command does, and a config that names none loads, plans and hashes as it did.
+  `HarnessAdapter.refused_tools` is asked of an arm's tools now, and says why *these* cannot be
+  given; the default refuses either, as it did.
 - The trends page leaves a point whose arm is unreliable — the share of its finished trials
   that were excluded over the reliability limit — out of its timeline: no point is drawn for
   it and no line joins the points on either side of it, so a run hurt by a setup failure no
@@ -178,7 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the config does not select, a duplicate task, a missing or non-boolean `passed`, a negative,
   NaN or infinite time, a file that is not JSON of that shape and an empty file are refused at
   exit 1 with one line naming the first problem, and nothing is written. The baseline run is
-  finished, on the `human` backend (`eval_runs.baseline_json` holds its label, who recorded it,
+  on the `human` backend (`eval_runs.baseline_json` holds its label, who recorded it,
   when and the counts; migration 0020 rebuilt `eval_runs` to admit the backend and keep the
   CHECK), and carries the config's own blob and hashes, so it pairs with the runs of the same
   cohort. A human arm pairs with an agent arm on the task-set hash alone — a person is given
@@ -198,6 +236,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the picker, says on the baseline's own page its label, who recorded it, when and the counts
   with the per-tier rates, and leaves the baselines out of the trends — a baseline is not a
   point in time of a harness — saying so and drawing them at `?baselines=1`.
+  The baseline run is marked finished once its arm and its trials are written; a recording
+  the process leaves before that is a run still going, which no report or comparison reads
+  as a baseline. A reading takes a run for a baseline only where it is finished and holds
+  the human arm: it passes such a run by where it stands unnamed, and refuses it, saying
+  why, where it is named.
 - A run records, when it is planned, the rule its per-trial token cap is counted by:
   `eval_runs.token_cap_rule`, the name of the rule — `cache_read_tenth`, where a token read from
   the provider's cache counts as a tenth of one. The cap has been counted by two rules — until
@@ -640,6 +683,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A dry run of `assay eval run` refuses what the real run refuses before its first trial, and an attempt's directories are opened again wherever one is taken away or copied over, so a directory an agent or a run left closed holds nothing hostage. The dry run used to answer `dry_run` at exit 0 for a config the run itself would refuse before any trial: an arm that names an MCP server or a hook its harness's adapter has no way to give, or arguments its adapter gives a command none, or a setup command its backend cannot run. It asks what would stop the run now, and answers it as the run answers it — `failed` at exit 1, the run's own words, the counts a run of the same command would plan — and nothing is made or recorded: no run, no trial, no sandbox, no tree. A dry run that passes them answers `dry_run` at exit 0 with the planned count, as it did, and says of a setup command no selected task is from what the run says of it. An adapter of a name nothing serves is said in a dry run too, as it is said to a run. And a directory left closed to its owner — by an agent, a command or a run before — no longer holds an attempt's directories: where the trial's work tree is made over what a killed run left, where the tree is taken back from the sandbox, where the OpenShell backend lands a tree through its staging, and at the end of the trial, with or without a setup command, what stands there is opened again to its owner first. The opening is one function, `assay.eval.trees.open_again`, which the setup path's own opener now calls; a plain file handed over is left alone, and a directory of another user's, whose mode cannot be set, is left as it is. A run interrupted while an agent had left a directory closed in its work tree leaves nothing behind, and a resume of it no longer dies on the copy.
 - A trial the run still held stayed `running` once an interrupt ended the run: one whose worker
   had given up to it while other trials ran beside it, one whose result was being recorded, one
   claimed before any worker had it. Each is put back now, and as well when something that is no

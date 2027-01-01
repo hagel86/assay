@@ -231,20 +231,39 @@ class Cohort:
 
 def cohorts(store: EvalStore, *arms: ArmRef | str) -> tuple[Cohort, ...]:
     """``arms`` grouped by the rule of :func:`compare`: a run's task-set and prompt hashes and
-    the setup it ran, as a comparison reads it. A group's arms in the order they were named,
-    and the groups in the order of the first arm in each. An arm that is no run's, that a run
-    does not have, or that is written some other way than ``RUN:ARM``, is refused as compare
-    refuses it."""
+    the setup it ran, as a comparison reads it. A human run is paired on the task set alone,
+    so its arm is of every cohort of the arms chosen over its own task set — the hashes of
+    each of them being the agents' — and is grouped by its own hashes only where it pairs
+    with none of them. A group's arms in the order they were named, and the groups in the
+    order of the first arm in each. An arm that is no run's, that a run does not have, or
+    that is written some other way than ``RUN:ARM``, is refused as compare refuses it."""
+    # Imported here and not at the module's head: a line there has the mutation gate mutate
+    # the whole of this file, and what it holds beside this function is as it was.
+    from assay.eval.compare import is_human, pair_matched
+
     try:
         refs = tuple(one if isinstance(one, ArmRef) else ArmRef.parse(one) for one in arms)
     except ValueError as error:
         raise ValueError(f"{error}. {ArmRef.stored(store)}") from None
     loaded = _loaded(store, refs)
+    keyed: dict[ArmRef, tuple[str, str, str]] = {}
+    # the agents' cohorts by the hashes their runs are matched on, each with a run of it
+    agents: dict[tuple[str, str, str], EvalRun] = {}
+    for ref in refs:
+        run = loaded[ref].run
+        keyed[ref] = (run.task_set_hash, run.prompt_hash, setup_known(store, run))
+        if not is_human(run):
+            agents.setdefault(keyed[ref], run)
     by_run: dict[tuple[str, str, str], list[ArmRef]] = {}
     for ref in refs:
         run = loaded[ref].run
-        held = (run.task_set_hash, run.prompt_hash, setup_known(store, run))
-        by_run.setdefault(held, []).append(ref)
+        held = [keyed[ref]]
+        if is_human(run):
+            paired = [key for key, agent in agents.items() if pair_matched(run, agent)]
+            if paired:
+                held = paired
+        for key in held:
+            by_run.setdefault(key, []).append(ref)
     return tuple(
         Cohort(
             task_set_hash=task_set,

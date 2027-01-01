@@ -18,7 +18,7 @@ from typing import Any
 from assay import __version__
 from assay.catalog.store import FileCatalog
 from assay.eval.config import config_hash_without_budget, eval_config_hash
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalRun, EvalStore
 from assay.eval.tasks import Selection, task_set_hash
 from assay.eval.types import (
     ArmSpec,
@@ -134,11 +134,14 @@ def record_baseline(
 ) -> str:
     """Record the person's results as a run of the store with one arm, and return its id.
 
-    The run is finished, on the ``human`` backend, over the selection the config makes and
-    with the config's own blob and hashes — so it pairs with the runs of the same cohort.
-    An entry for a task the selection does not hold refuses the whole record before
-    anything is written, and so does a label that is no one short line of text or a
-    label or recorder that cannot be stored as text.
+    The run is on the ``human`` backend, over the selection the config makes and with the
+    config's own blob and hashes — so it pairs with the runs of the same cohort — and it is
+    marked ``finished`` once its arm and its trials are written. The writes are one
+    transaction each, and a recording the process leaves before the last of them is a run
+    still going, which no report or comparison reads as a baseline. An entry for a task the
+    selection does not hold refuses the whole record before anything is written, and so
+    does a label that is no one short line of text or a label or recorder that cannot be
+    stored as text.
     """
     from assay.config.redact import scrub
     from assay.eval.run import known_secrets
@@ -184,6 +187,8 @@ def record_baseline(
         },
         sort_keys=True,
     )
+    # The run is made running — the store's own first status — and is marked finished once
+    # everything it holds is written: no reading takes a run for a baseline before that.
     store.create_run(
         run_id=run_id,
         config_hash=eval_config_hash(config),
@@ -195,7 +200,6 @@ def record_baseline(
         sandbox_backend="human",
         budget_json=canonical_json(config.budget),
         assay_version=__version__,
-        status="finished",
         baseline_json=baseline_json,
     )
     store.add_arm(
@@ -218,6 +222,7 @@ def record_baseline(
             Outcome.PASSED if one.passed else Outcome.FAILED_TESTS,
             agent_wall_seconds=one.active_seconds,
         )
+    store.set_run_status(run_id, "finished")
     return run_id
 
 
@@ -246,6 +251,20 @@ def read_record(run_id: str, blob: str | None) -> dict[str, Any]:
         ):
             return held
     raise BaselineError(f"run {run_id!r} holds no baseline record the commands can read")
+
+
+def is_baseline(store: EvalStore, run: EvalRun) -> bool:
+    """Whether ``run`` is a baseline as the commands read one: it carries the record, it
+    finished recording, and its arm is the person's. The record and the arm are read
+    together. A recording the process leaves is a run still going, whose record counts
+    every task the file named and not the trials written; a record a host wrote by hand may
+    stand on a run with no arm. Each is nobody's baseline: a reading passes it by where it
+    stands unnamed, and refuses it, saying why, where it is named."""
+    return (
+        run.baseline_json is not None
+        and run.status == "finished"
+        and HUMAN_ARM_ID in [arm.arm_id for arm in store.arms(run.run_id)]
+    )
 
 
 def arm_fingerprint_of(config: EvalConfig) -> str:

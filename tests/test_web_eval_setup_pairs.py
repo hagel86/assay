@@ -31,9 +31,10 @@ from test_web_eval_pages import site as site
 from test_web_eval_trends import AT_HAND, FIRST, TREND, _wave, opened
 
 from assay.catalog.store import FileCatalog
+from assay.eval.compare import ArmRef, compare
 from assay.eval.config import load_eval_config
 from assay.eval.metrics import BY_HARNESS, cohorts, trends
-from assay.eval.store import EvalStore, SetupRecord
+from assay.eval.store import EvalArm, EvalStore, SetupRecord
 from assay.types import Outcome
 
 SETUP = "sha256:" + "e" * 64  # what a run records whose trials ran one setup command
@@ -315,6 +316,147 @@ def test_arms_are_grouped_by_the_setup_their_runs_ran_too(tmp_path: Path, tooled
         (SETUP, [f"{TOOLED}:{ARM_A}", f"{ALIKE}:{ARM_A}"]),
         (f"an unrecorded setup command in {LOST}", [f"{LOST}:{ARM_A}"]),
     ]
+
+
+PERSON = "person-2026-12-15"  # a human baseline over the site's tasks, under another prompt
+ANOTHER = "another-2026-12-16"  # a second one, under the first one's prompt
+
+
+def _a_person(tmp_path: Path, run_id: str, *, task_set: str = HASH) -> None:
+    """A finished human run over ``task_set`` that carries the record and holds one passed
+    trial of its ``human`` arm, under another prompt template than the site's runs."""
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW + timedelta(days=8))) as cat:
+        store = EvalStore(cat)
+        store.create_run(
+            run_id=run_id,
+            config_hash=HASH,
+            config_blob=cat.put_blob(b"{}"),
+            task_set_hash=task_set,
+            prompt_hash=_OTHER_HASH,
+            seed=11,
+            sandbox_backend="human",
+            budget_json="{}",
+            assay_version="0.1.0",
+            baseline_json='{"at": "2026-12-19T09:00:00+00:00", "by": null, "label": "a person",'
+            ' "passed": 1, "tasks": 1}',
+        )
+        store.add_arm(EvalArm(run_id, "human", HASH, "human", "", None, None, "human", "{}"))
+        make_trial(store, run_id, "human", TASK_ID, Outcome.PASSED)
+        store.set_run_status(run_id, "finished")
+
+
+def _grouped(store: EvalStore, *arms: ArmRef | str) -> list[tuple[str, str, list[str]]]:
+    """How ``cohorts`` groups the ``arms``: each group's prompt template hash, the setup its
+    runs are grouped by, and the arms of it in the order they were named."""
+    return [
+        (one.prompt_hash, one.setup_hash, [str(member.ref) for member in one.members])
+        for one in cohorts(store, *arms)
+    ]
+
+
+def test_a_human_arm_is_of_every_cohort_of_the_arms_it_pairs_with(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # The human is paired on the task set alone. By its own hashes the baseline is a cohort
+    # apart, under another prompt template; it is of every cohort of the arms chosen over its
+    # task set, whatever setup they ran, and of none over other tasks. A group's hashes are
+    # the agents' runs', and its arms stand in the order they were named.
+    _a_person(tmp_path, PERSON)
+    _lost_run(tmp_path, "other-tasks-lost")
+    person = f"{PERSON}:human"
+    with FileCatalog(tmp_path / CATALOG) as cat:
+        groups = _grouped(
+            EvalStore(cat),
+            person,
+            f"{PAIR}:{ARM_A}",
+            f"{TOOLED}:{ARM_A}",
+            f"{LOST}:{ARM_A}",
+            "other-tasks-lost:arm-a",
+        )
+
+    assert groups == [
+        (HASH, "none", [person, f"{PAIR}:{ARM_A}"]),
+        (HASH, SETUP, [person, f"{TOOLED}:{ARM_A}"]),
+        (HASH, f"an unrecorded setup command in {LOST}", [person, f"{LOST}:{ARM_A}"]),
+        (HASH, "an unrecorded setup command in other-tasks-lost", ["other-tasks-lost:arm-a"]),
+    ]
+
+
+def test_a_human_arm_named_after_the_arms_it_pairs_with_joins_their_groups_in_their_order(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # Named after the agents' arms, the human is still of each of their cohorts, and the
+    # groups keep the order of the agents named: the first arm of each is the agent's. An
+    # arm named as the reference its text is read to is taken as that reference.
+    _a_person(tmp_path, PERSON)
+    person = f"{PERSON}:human"
+    with FileCatalog(tmp_path / CATALOG) as cat:
+        groups = _grouped(
+            EvalStore(cat), ArmRef(TOOLED, ARM_A), person, f"{PAIR}:{ARM_A}", ArmRef(ALIKE, ARM_A)
+        )
+
+    assert groups == [
+        (HASH, SETUP, [f"{TOOLED}:{ARM_A}", person, f"{ALIKE}:{ARM_A}"]),
+        (HASH, "none", [person, f"{PAIR}:{ARM_A}"]),
+    ]
+
+
+def test_a_human_arm_chosen_with_no_arm_over_its_tasks_is_a_cohort_of_its_own(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # A record alone makes a run nobody's partner: chosen beside an arm over other tasks,
+    # or alone, the human is grouped by its own hashes as any run is.
+    _a_person(tmp_path, PERSON)
+    _lost_run(tmp_path, "other-tasks-lost")
+    person = f"{PERSON}:human"
+    with FileCatalog(tmp_path / CATALOG) as cat:
+        store = EvalStore(cat)
+        beside = _grouped(store, person, "other-tasks-lost:arm-a")
+        alone = _grouped(store, person)
+
+    assert beside == [
+        (_OTHER_HASH, "none", [person]),
+        (HASH, "an unrecorded setup command in other-tasks-lost", ["other-tasks-lost:arm-a"]),
+    ]
+    assert alone == [(_OTHER_HASH, "none", [person])]
+
+
+def test_two_human_arms_are_grouped_by_their_own_hashes_as_no_arm_pairs_them(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # Two human arms are not ranked against each other: neither is of a cohort by pairing,
+    # so they share one only where their runs' own hashes are alike.
+    _a_person(tmp_path, PERSON)
+    _a_person(tmp_path, ANOTHER)
+    with FileCatalog(tmp_path / CATALOG) as cat:
+        store = EvalStore(cat)
+        alike = _grouped(store, f"{PERSON}:human", f"{ANOTHER}:human")
+        with cat.transaction() as conn:
+            conn.execute("UPDATE eval_runs SET prompt_hash = ? WHERE run_id = ?", (HASH, ANOTHER))
+        apart = _grouped(store, f"{PERSON}:human", f"{ANOTHER}:human")
+
+    assert alike == [(_OTHER_HASH, "none", [f"{PERSON}:human", f"{ANOTHER}:human"])]
+    assert apart == [
+        (_OTHER_HASH, "none", [f"{PERSON}:human"]),
+        (HASH, "none", [f"{ANOTHER}:human"]),
+    ]
+
+
+def test_an_arm_written_some_other_way_is_refused_as_compare_refuses_it(
+    tmp_path: Path, tooled: Site
+) -> None:
+    # What the arm is and what there is to choose from, in compare's own words.
+    with FileCatalog(tmp_path / CATALOG) as cat:
+        store = EvalStore(cat)
+        with pytest.raises(ValueError) as by_compare:
+            compare(store, ARM_A)
+        with pytest.raises(ValueError) as by_cohorts:
+            cohorts(store, ARM_A)
+
+    assert str(by_cohorts.value) == str(by_compare.value)
+    assert str(by_cohorts.value).startswith(
+        "expected an arm as RUN:ARM, got 'arm-a'. Arms stored: "
+    )
 
 
 # --- the trends ---------------------------------------------------------------------------------
