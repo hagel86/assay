@@ -183,13 +183,13 @@ assay.collect.record.x_assemble__mutmut_150@2a8642ee: a codec's name is case-ins
 assay.collect.record.x_assemble__mutmut_183@fa8aca6d: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_188@da924ace: a codec's name is case-insensitive
 assay.collect.record.x_assemble__mutmut_223@d2a61801: a codec's name is case-insensitive
-assay.collect.record.x_assemble__mutmut_377@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_381@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_382@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_383@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_384@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_385@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
-assay.collect.record.x_assemble__mutmut_386@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_384@b76a4dfd: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_388@4824e967: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_389@5b870ec4: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_390@53e1b5de: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_391@b88a0d1a: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_392@45153dd1: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
+assay.collect.record.x_assemble__mutmut_393@59c18f07: typing.cast returns its second argument whatever its first is; the Literal names nothing at run time
 assay.collect.record.x_restated_statement__mutmut_6@22803139: _leak_flags reads its second argument for comment markers alone, and "XXXX" holds none, as "" does
 
 # catalog.records: a rule's message shows the value it refuses, which in these branches is None
@@ -222,6 +222,13 @@ assay.collect.validation.x_run_tests__mutmut_25@261a98b0: typing.cast returns it
 assay.collect.validation.x__build_markers__mutmut_6@67293950: the default is asked only by its truthiness, a case no named suite encloses being no marker, and a marker keeps the value the dict gave
 assay.collect.validation.x__build_markers__mutmut_8@f13ba351: the same without a default: asked only by its truthiness
 assay.collect.validation.x__validate__mutmut_204@79689c0d: at_base is read only for an excused key, and an excuse means the base run's statuses have replaced the empty mapping first
+
+# collect.diffsplit
+assay.collect.diffsplit.x__calls_test__mutmut_37@85ec5154: occurrences of test( and describe( cannot overlap (the call text is no suffix of itself at one offset), so searching from index + 2 skips what index + 1 searched, nothing
+assay.collect.diffsplit.x__declares_test__mutmut_42@a7ea7ab1: a parenthesis at the index the scan skips can open no name (the character before it is a parenthesis, so the identifier it would name is empty), and no walk back reads it, so searching from index + 2 skips what index + 1 searched, nothing
+assay.collect.diffsplit.x__strings_after__mutmut_1@640996b3: str.find reads a None start as "from the beginning", the scan position 0 gives
+assay.collect.diffsplit.x__strings_after__mutmut_2@62a758da: every line the heuristic reads leads with something no three-quote marker begins with — a diff marker (+, -, a space, @@ or \) on a hunk's lines, a `diff --git` or `index` on a header line — so a three-quote marker can never begin at index 0 and find from 1 reads what find from 0 reads
+assay.collect.diffsplit.x__strings_after__mutmut_32@60f49d16: two different three-quote markers cannot begin at the same index, so <= reads what < reads
 
 # review.queue
 assay.review.queue.x__secrets__mutmut_3@4b2a2dd7: the path is read only in the text of an error _secrets skips
@@ -620,12 +627,12 @@ assay.eval.types.x__sha256_json__mutmut_8@26ad355d: a codec's name is case-insen
 assay.eval.types.x_arm_fingerprint__mutmut_54@852f9d86: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 assay.eval.types.x_arm_fingerprint__mutmut_55@3b4612f9: the key is the fingerprint's own and is read by nobody: under another name the fingerprint still moves where the arm's tools do
 # eval.run: what a run answers on each way out
-assay.eval.run.x_run_eval__mutmut_76@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
-assay.eval.run.x_run_eval__mutmut_496@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
-assay.eval.run.x_run_eval__mutmut_637@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_638@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_639@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
-assay.eval.run.x_run_eval__mutmut_738@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
+assay.eval.run.x_run_eval__mutmut_100@c986a907: the first value of existing_trials is never read: a new run leaves it, and a resume gives it the run's rows before any read
+assay.eval.run.x_run_eval__mutmut_526@6bdf426d: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
+assay.eval.run.x_run_eval__mutmut_667@335b0a00: the two conditions part only in whether a row with a token count missing is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_668@6579defd: differs only in which rows with a token count missing, or with none, are counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_669@98e1a263: differs only in whether a row with no token count is counted unmeasured, and run_eval never reads that count
+assay.eval.run.x_run_eval__mutmut_768@6b7e7673: wall_stopped is read by its truth alone, and None is as false as False
 
 # web.charts: a codec's name
 assay.web.charts.x__falls_on__mutmut_6@9bae04d8: Python codec lookup is case-insensitive ("utf-8" and "UTF-8" are identical)
@@ -651,21 +658,45 @@ assay.eval.config.x__parse_arms__mutmut_54@b073a45a: read only where the value w
 assay.eval.config.x__parse_arms__mutmut_79@3436f972: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_arms__mutmut_96@5cd921b5: read only where the value was refused, and a refusal raises before the config is made
 assay.eval.config.x__parse_hooks__mutmut_63@96930870: read only where the value was refused, and a refusal raises before the config is made
-assay.eval.config.x__parse_servers__mutmut_41@3482b73c: read only where the value was refused, and a refusal raises before the config is made
+assay.eval.config.x__parse_servers__mutmut_41@5e447206: a name of no form is refused before the harness is read by anyone, so what stands in for its name is read by nobody
 assay.eval.config.xǁ_Vǁerr__mutmut_13@f4dbddcd: the root's path is read by no problem: a document that is no mapping there is refused in words of its own before any problem is read
+assay.eval.config.x__parse_harnesses__mutmut_98@41f8d215: an adapter that names none is refused before the harness is read by anyone, so what stands in for its name is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_130@a0cfac5d: a stdin of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_147@b4e58189: a stdin of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_148@a8e18d6b: a stdin of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_165@b3fb7e07: a usage of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_184@c2de2ca7: a usage of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
+assay.eval.config.x__parse_harnesses__mutmut_185@00558698: a usage of no form is refused before the harness is read by anyone: the value stood in for the refusal is read by nobody
 
 assay.eval.setup.x_hash_of__mutmut_14@caff1a24: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 assay.eval.setup.x_execute_trial__mutmut_70@b7835ed6: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.setup.x_execute_trial__mutmut_86@6ab81b0b: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
-assay.eval.setup.x__open_again__mutmut_12@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
+
+assay.eval.trees.x_open_again__mutmut_14@0b40b791: DirEntry.is_dir reads follow_symlinks by its truth alone, and None is as false as False
+assay.eval.trial.x_execute_trial__mutmut_68@1efcba12: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_69@56c77aa1: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_70@0c9a1488: the first words are written over by what every attempt of the loop said, so what they were is read by nobody
+assay.eval.trial.x_execute_trial__mutmut_154@2fbe9604: where the sandbox names no placeholder, the word that stands in for one is false, as its absence is, so no scrubbing reads it
+assay.eval.trial.x_execute_trial__mutmut_156@c4bf4c27: where the sandbox names no placeholder, the word that stands in for one is false, as its absence is, so no scrubbing reads it
+
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_13@26eb32cb: the staging directory always exists when the call runs (unpack made it) and its parent is the attempt's own, so the parents argument is read by nobody
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_15@6541e0e0: the staging directory always exists when the call runs (unpack made it), so mkdir only confirms it and the parents argument is read by nobody
+assay.eval.sandbox.openshell_backend.xǁOpenShellBackendǁ_land__mutmut_17@31a9fb03: the staging directory always exists when the call runs (unpack made it), so mkdir only confirms it and the parents argument is read by nobody
+
 
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_2@45942333: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_4@f9f111b0: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
 assay.eval.adapters.cli_adapter.xǁCliAdapterǁinvocation__mutmut_80@aeb3dd7a: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁgiven_tools__mutmut_21@333ff0ab: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁgiven_tools__mutmut_23@2e6f02f7: a trial's input directory is /assay/in: it ends in no whitespace and no X, so the characters stripped from its end are its slashes alone
+assay.eval.adapters.cli_adapter.xǁCliAdapterǁreport__mutmut_1@9a525c22: ctx is bound to a name nothing reads, as the claude_code adapter's report binds it; what it is bound to cannot be told
+assay.eval.adapters.cli_adapter.x__mcp_servers_file__mutmut_33@e9e2d5fb: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_11@606c2539: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_13@b3d87b46: the placeholder's own value is read only as the sandbox gives it: where none is given no word and no variable is exempt, be the default None, empty or missing
 assay.eval.adapters.base.x_check_adapter_contract__mutmut_16@d48bb6cc: a placeholder of 'XXXX' exempts only the word 'XXXX', which looks as little like a credential as anything
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_32@87549134: an encoding left out is decode's own default, which is utf-8, as it is set to here
+assay.eval.adapters.base.x_check_adapter_contract__mutmut_35@7e6397d8: a codec's name is case-insensitive, so utf-8 and UTF-8 are one codec
 
 assay.eval.tools.x_execute_trial__mutmut_3@12a87f1e: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is
 assay.eval.tools.x_execute_trial__mutmut_4@950f3d96: typing.cast reads its first argument nowhere at run time: it is for the type checker alone, and the stand-in it names is given as it is

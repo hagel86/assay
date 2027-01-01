@@ -236,7 +236,9 @@ def _run_arm(
     )
     monkeypatch.setattr("assay.eval.run._CLI_TREES_FACTORY", lambda _config: trees, raising=True)
     out = io.StringIO()
-    exit_code = run_cli_eval(config, arms=(arm,), as_json=True, stream=out)
+    exit_code = run_cli_eval(
+        config, arms=(arm,), dry_run=False, keep_workdirs=False, as_json=True, stream=out
+    )
     assert exit_code == 0, out.getvalue()
     summary = json.loads(out.getvalue())
     run_id = summary["run_id"]

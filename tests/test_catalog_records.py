@@ -144,6 +144,31 @@ def test_a_record_stored_before_e5_still_loads(task_record: TaskRecord) -> None:
     assert from_json_dict(TaskRecord, doc) == task_record
 
 
+def test_a_record_stored_before_the_split_ambiguous_flag_still_loads(
+    task_record: TaskRecord,
+) -> None:
+    doc = json.loads(json.dumps(to_json_dict(task_record)))
+    assert doc["inline_tests"] == []  # a fresh record writes the field, empty
+    del doc["inline_tests"]  # a catalog that predates the flag wrote no field at all
+
+    assert from_json_dict(TaskRecord, doc) == task_record
+
+
+def test_a_record_s_inline_tests_are_sorted_without_repeats(task_record: TaskRecord) -> None:
+    with pytest.raises(ValueError, match=r"TaskRecord.inline_tests.*sorted, without repeats"):
+        replace(task_record, inline_tests=("src/b.py", "src/a.py"))
+
+
+def test_a_record_s_inline_tests_name_each_path_once(task_record: TaskRecord) -> None:
+    with pytest.raises(ValueError, match=r"TaskRecord.inline_tests.*sorted, without repeats"):
+        replace(task_record, inline_tests=("src/a.py", "src/a.py"))
+
+
+def test_a_record_s_inline_tests_hold_no_path_that_is_blank(task_record: TaskRecord) -> None:
+    with pytest.raises(ValueError, match=r"TaskRecord.inline_tests.*hold no path that is blank"):
+        replace(task_record, inline_tests=("  ", "src/a.py"))
+
+
 def test_admission_status_values_match_the_spec() -> None:
     assert {status.value for status in AdmissionStatus} == set(SPEC_STATUSES)
 
