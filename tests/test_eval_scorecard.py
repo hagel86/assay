@@ -9,7 +9,9 @@ import hashlib
 import json
 import tempfile
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -1560,6 +1562,208 @@ def test_a_baseline_run_names_no_other_run_as_its_baseline(tmp_path: Path) -> No
     # A baseline's own scorecard compares nothing, so it names no run as its baseline.
     assert carried["scorecard"]["baseline"] is None
     assert all(one["paired"] == [] for one in carried["scorecard"]["suites"])
+
+
+# --- what is no baseline to a reading -------------------------------------------------------------
+
+_TOO_FEW = "assay: compare needs two arms or more (--a RUN:ARM --b RUN:ARM)\n"
+_THEIRS = {
+    "results": [
+        {"task_id": name, "passed": bool(row[3])}
+        for name, row in TASKS.items()
+        if row[3] is not None
+    ]
+}
+
+
+def _record_cut_short(
+    store: EvalStore,
+    cat: FileCatalog,
+    config: EvalConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before: int,
+) -> str:
+    """Record a baseline of the three tasks the seed's person attempted, with the process
+    dying before its ``before``-th trial is written; the id of the run it leaves, which is
+    the store's newest."""
+    from assay.eval.baseline import record_baseline
+    from assay.eval.tasks import select_tasks
+
+    finish = store.finish_trial
+    written: list[str] = []
+
+    def dying(trial_id: str, *args: Any, **kept: Any) -> Any:
+        written.append(trial_id)
+        if len(written) == before:
+            raise KeyboardInterrupt("the process dies mid-record")
+        return finish(trial_id, *args, **kept)
+
+    monkeypatch.setattr(store, "finish_trial", dying)
+    with pytest.raises(KeyboardInterrupt):
+        record_baseline(
+            store,
+            cat,
+            config,
+            select_tasks(cat, config),
+            read_results_text(json.dumps(_THEIRS)),
+            label="cut short",
+        )
+    monkeypatch.setattr(store, "finish_trial", finish)
+    # The store lists the newest run first; this one was made after the seed's, and its
+    # recording stopped where the process did.
+    (newest, *older) = store.list_runs()
+    assert newest.created_at > max(one.created_at for one in older)
+    assert len(written) == before
+    return newest.run_id
+
+
+def _a_record_on_a_run_of_no_arm(
+    store: EvalStore, cat: FileCatalog, run_id: str, task_set: str
+) -> None:
+    """A finished run that carries a baseline's record and holds no arm at all: a row a
+    host can write by hand, and what a recording left between its first write and its
+    second while the first wrote the run ``finished``."""
+    store.create_run(
+        run_id=run_id,
+        config_hash=HASH,
+        config_blob=cat.put_blob(b"{}"),
+        task_set_hash=task_set,
+        prompt_hash=HASH,
+        seed=11,
+        sandbox_backend="human",
+        budget_json="{}",
+        assay_version="0.1.0",
+        status="finished",
+        baseline_json=json.dumps(
+            {"label": "a person", "by": None, "at": NOW.isoformat(), "tasks": 3, "passed": 2}
+        ),
+    )
+
+
+def _human_cells(carried: dict[str, Any]) -> list[dict[str, Any]]:
+    """The scorecard's cells of the human column, over its suites."""
+    return [
+        cell
+        for suite in carried["scorecard"]["suites"]
+        for cell in suite["cells"]
+        if cell["arm_id"] == "human"
+    ]
+
+
+def _the_commands_say_no_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], config: EvalConfig
+) -> None:
+    """`assay eval report` of the agent run names no baseline, in its text and in its JSON,
+    and `assay eval compare` of one arm is refused as it is with none standing."""
+    the_config = str(tmp_path / "assay-eval.yaml")
+    assert cli.main(["eval", "report", "agent-run", "--config", the_config]) == 0
+    assert "no baseline of the same task set is recorded" in capsys.readouterr().out
+    assert cli.main(["eval", "report", "agent-run", "--config", the_config, "--json"]) == 0
+    carried = json.loads(capsys.readouterr().out)
+    assert (carried["scorecard"]["baseline"], carried["scorecard"]["asked"]) == (None, True)
+    assert _human_cells(carried) == []
+    assert cli.main(["eval", "compare", "--config", the_config, "--a", "agent-run:opus"]) == 1
+    said = capsys.readouterr()
+    assert (said.out, said.err) == ("", _TOO_FEW)
+
+
+def test_a_baseline_whose_recording_was_cut_short_stands_down_and_an_older_one_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recording the process left is the store's newest run, and no baseline: a report
+    of the agent run scores its arms against the older baseline that finished, as it does
+    against an older one beside a set-aside one. A comparison of one arm pairs with that
+    older baseline's arm, and not with a person who attempted a third of the tasks."""
+    cat_dir, first = _seed(tmp_path)
+    config = _cfg(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW + timedelta(days=1))) as cat:
+        store = EvalStore(cat)
+        _record_cut_short(store, cat, config, monkeypatch, before=2)
+        report = build_report(store, "agent-run", catalog=cat, config=config)
+        from assay.eval.run import run_compare
+
+        held = StringIO()
+        assert run_compare(config, ["agent-run:opus"], stream=held) == 0
+    carried = json.loads(render_json(report))
+    assert carried["scorecard"]["baseline"] == first
+    assert carried["scorecard"]["asked"] is True
+    assert held.getvalue().startswith(f"compare: agent-run:opus (a) vs {first}:human (b)")
+
+
+def test_where_only_a_cut_short_recording_stands_a_report_and_a_comparison_read_no_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the baseline that finished set aside, a cut-short recording is the only run
+    carrying a record. The agent run's report then names no baseline and prints no human
+    column, and one arm is too few for a comparison, as where no baseline was ever
+    recorded."""
+    cat_dir, first = _seed(tmp_path)
+    config = _cfg(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW + timedelta(days=1))) as cat:
+        store = EvalStore(cat)
+        store.supersede(first, reason="recorded again", at=NOW)
+        cut = _record_cut_short(store, cat, config, monkeypatch, before=2)
+        report = build_report(store, "agent-run", catalog=cat, config=config)
+    assert cut != first
+    assert "no baseline of the same task set is recorded" in render_text(report)
+    carried = json.loads(render_json(report))
+    assert (carried["scorecard"]["baseline"], carried["scorecard"]["asked"]) == (None, True)
+    assert _human_cells(carried) == []
+    _the_commands_say_no_baseline(tmp_path, capsys, config)
+
+
+def test_a_cut_short_recording_whose_arm_is_named_is_refused_as_a_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Named as the baseline to read, a run whose recording was cut short is refused in a
+    line saying why, and nothing is scored against it: its record counts every task the
+    file named, and not the trials that were written."""
+    cat_dir, _ = _seed(tmp_path)
+    config = _cfg(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW + timedelta(days=1))) as cat:
+        store = EvalStore(cat)
+        cut = _record_cut_short(store, cat, config, monkeypatch, before=2)
+        with pytest.raises(EvalStoreError) as raised:
+            build_report(store, "agent-run", catalog=cat, config=config, baseline=cut)
+    refused = f"run {cut!r} did not finish, so it is not read as a baseline"
+    assert str(raised.value) == refused
+    the_config = str(tmp_path / "assay-eval.yaml")
+    assert cli.main(["eval", "report", "agent-run", "--config", the_config, "--baseline", cut]) == 1
+    assert capsys.readouterr().err == f"assay: {refused}\n"
+
+
+def test_a_record_on_a_run_that_holds_no_human_arm_is_no_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record and the arm are read together. A run that carries the record and holds
+    no arm, finished though it is, is refused where it is named, stands in no report and
+    breaks no comparison of two agent arms."""
+    cat_dir, first = _seed(tmp_path)
+    config = _cfg(tmp_path)
+    with FileCatalog(cat_dir, clock=FakeClock(NOW + timedelta(days=1))) as cat:
+        store = EvalStore(cat)
+        store.supersede(first, reason="recorded again", at=NOW)
+        agent = store.get_run("agent-run")
+        assert agent is not None
+        _a_record_on_a_run_of_no_arm(store, cat, "armless", agent.task_set_hash)
+        with pytest.raises(EvalStoreError) as raised:
+            build_report(store, "agent-run", catalog=cat, config=config, baseline="armless")
+        report = build_report(store, "agent-run", catalog=cat, config=config)
+        from assay.eval.run import run_compare
+
+        held = StringIO()
+        assert run_compare(config, ["agent-run:opus", "agent-run:sonnet"], stream=held) == 0
+    assert str(raised.value) == "run 'armless' has no arm 'human', so it is not read as a baseline"
+    carried = json.loads(render_json(report))
+    assert (carried["scorecard"]["baseline"], carried["scorecard"]["asked"]) == (None, True)
+    assert _human_cells(carried) == []
+    assert capsys.readouterr().err == ""
+    # the two arms named and no third: one pair, and the human's arm is not of it
+    assert held.getvalue().count("compare: ") == 1
+    assert held.getvalue().startswith("compare: agent-run:opus (a) vs agent-run:sonnet (b)")
+    assert ":human" not in held.getvalue()
+    _the_commands_say_no_baseline(tmp_path, capsys, config)
 
 
 def test_the_call_of_fractional_scores_is_the_test_compare_runs(tmp_path: Path) -> None:

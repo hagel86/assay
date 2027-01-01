@@ -848,3 +848,66 @@ def test_of_a_human_of_two_cohorts_the_pair_names_the_one_charted(
         assert [UNPLOTTED in one for one in rows] == [False, AGENT == other, TWIN == other]
         terms = _terms(_after(page, "<h2>Cohort</h2>"))
         assert (["Setup", SETUP[7:15]] in terms) is (runs[second].setup_hash is not None)
+
+
+def _record_cut_short(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, before: int) -> str:
+    """Record a baseline of the agent's three tasks with the process dying before its
+    ``before``-th trial is written; the id of the run it leaves, still going."""
+    config_path = tmp_path / "assay-eval.yaml"
+    config = load_eval_config(config_path)
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        finish = store.finish_trial
+        written: list[str] = []
+
+        def dying(trial_id: str, *args: Any, **kept: Any) -> Any:
+            written.append(trial_id)
+            if len(written) == before:
+                raise KeyboardInterrupt("the process dies mid-record")
+            return finish(trial_id, *args, **kept)
+
+        monkeypatch.setattr(store, "finish_trial", dying)
+        with pytest.raises(KeyboardInterrupt):
+            record_baseline(
+                store,
+                catalog,
+                config,
+                _selection(config_path),
+                tuple(
+                    Entry(
+                        task_id=f"github:acme/payments-core:{number}",
+                        passed=True,
+                        active_seconds=60.0,
+                    )
+                    for number in (1, 2, 3)
+                ),
+                label=LABEL,
+                by=BY,
+            )
+        (left,) = [one for one in store.list_runs() if one.baseline_json is not None]
+    assert left.status == "running" and len(written) == before
+    return left.run_id
+
+
+def test_a_baseline_still_recording_stands_in_no_scorecard_on_the_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recording the process leaves is a run still going. The pages read it as no
+    baseline: the agent run's page prints its scorecard without the human column, as where
+    no baseline was recorded, and the baseline's own page and a comparison naming its arm
+    are laid out — a read-only page answers no 500 on the run."""
+    for site in _serve(tmp_path, monkeypatch, tasks=3, record=False):
+        cut = _record_cut_short(tmp_path, monkeypatch, before=2)
+        human = f"{cut}:human"
+
+        agent = site.get(f"/eval/run/{AGENT}")
+        theirs = site.get(f"/eval/run/{cut}")
+        named = _the_page(site, _compare_path(f"{AGENT}:arm-a", human))
+
+        assert agent.status == theirs.status == 200
+        at = agent.text.index('<h2 id="scorecard">')
+        said = agent.text[at : agent.text.index("</main>", at)]
+        assert ">human<" not in said and "vs human" not in said
+        assert "This run is a human baseline." in theirs.text and LABEL in theirs.text
+        assert named[0] == 200, "the compare page naming the arm answered no 200"
+        assert "<td>incomplete</td>" in named[1]
