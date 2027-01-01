@@ -108,20 +108,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker build`; one line on stderr says whether a source's image was reused or built, and
   the journal records an image reused, built, overlaid and rebuilt. A source may name
   `environment.setup`, a command of words run as written once per candidate, before any
-  validation run, in a container of the source's image created by digest with the candidate's
-  base tree mounted at `/work`, the scrubbed child environment, no credential and the network
-  the image's build had, under `environment.setup_timeout` (ten minutes by default). A
+  validation run, in a container of the source's image created by digest with a copy of the
+  candidate's commit tree mounted at `/work` — the install reads the dependency files the pull
+  itself added, and writes into the copy, which is removed once the overlay has run — with the
+  scrubbed child environment, no credential and the network the image's build had, under
+  `environment.setup_timeout` (ten minutes by default). A
   container that exits 0 is committed without a tag — `docker commit` answers the image's
   own `sha256:` Id, pinned through the same check every image is pinned by, so the read-back
   depends on no name another overlay beside it could move — and that digest is what the
   candidate's validation runs in and its record pins — every admitted task still pins exactly
-  one immutable image digest. The overlaid image is cached under the dependency lock digest at the candidate's own
-  commit (the lock files of npm, cargo, Maven, Gradle, .NET, Go and the common spellings of
+  one immutable image digest. The overlaid image is cached under the dependency lock digest at
+  the candidate's own commit and under the image it was installed over
+  (the lock files of npm, cargo, Maven, Gradle, .NET, Go and the common spellings of
   the rest, named by spelling only — no package manager is run or parsed — with
   `environment.lockfiles` adding whole-path globs), so two candidates whose commits hold one
   dependency set run the overlay once — sequential candidates do; two same-lock candidates
   in flight together each install, and the second to store wins the entry both can hit —
-  and a pull that adds a dependency of its own gets it installed. A non-zero exit, a timeout or a container that cannot start is the cheap path
+  and a pull that adds a dependency of its own gets it installed. A commit that names no lock
+  file at all is cached nowhere, so no two such commits share an image.
+  A non-zero exit, a timeout or a container that cannot start is the cheap path
   failing: a Dockerfile source's recipe image is rebuilt from its recipe and the overlay is
   tried once more; a second failure — or a first one on a source whose `environment.image` is
   prebuilt, which has no recipe to rebuild — rejects the candidate as `env_install`, with the

@@ -168,10 +168,13 @@ Notes on this shape:
   `log_parser` is optional. A built recipe image is cached under the catalog and reused
   while it stands, so a second run of an unchanged recipe builds nothing. `environment.setup`
   is an optional command (a list of words) run once per candidate in a container of the
-  source's image over the base checkout, so a pull that adds a dependency of its own gets it
-  installed; the container is committed, and the candidate validates in and pins the committed
-  digest. `environment.setup_timeout` is that command's time box (10m by default).
-  `environment.lockfiles` names further lockfile globs the reuse key covers.
+  source's image over a copy of the candidate's own commit tree, so a pull that adds a
+  dependency of its own gets it installed (the install writes into the copy, which goes once
+  it has run); the container is committed, and the candidate validates in and pins the
+  committed digest. `environment.setup_timeout` is that command's time box (10m by default).
+  `environment.lockfiles` names further lockfile globs the reuse key covers. An overlaid
+  image is reused only behind a lock digest and over the image it was installed on: a commit
+  that names no lockfile at all installs afresh.
 - A `private` or `held_out` source must name auth (see Security below). A `public` source
   may omit auth or use `{auth: {method: none}}`.
 - `catalog` is a `file://` URI with an absolute path and no host, or a path read against
