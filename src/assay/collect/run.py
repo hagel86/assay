@@ -377,8 +377,15 @@ def _prepare(
     )
     provider = registry.provider_factory(source.provider)(request)
     tracker_token, tracker_token_name = _tracker_token(source, env, token, token_name)
+    tracker_username = _tracker_username(source, env)
     tracker = registry.tracker_for(
-        source.issue_tracker, replace(request, token=tracker_token, token_name=tracker_token_name)
+        source.issue_tracker,
+        replace(
+            request,
+            token=tracker_token,
+            token_name=tracker_token_name,
+            username=tracker_username,
+        ),
     )
     require_linker(source, None, tracker)
     check_globs([*source.paths.include, *source.paths.exclude, *source.test_paths])
@@ -439,6 +446,18 @@ def _tracker_token(
         return None, None
     ref = replace(auth.token_env, path=f"sources.{source.id}.issue_tracker.auth")
     return resolve_secret(ref, env), auth.token_env.name
+
+
+def _tracker_username(source: SourceConfig, env: Mapping[str, str]) -> str | None:
+    """The tracker credential's username (E11): the value of its ``username_env``, for
+    the trackers that authenticate with a username beside the token (``method: basic``).
+    Without one, the tracker talks anonymously or with its token alone — the client a
+    jira tracker is built with adds no header of its own either way."""
+    auth = source.issue_tracker.auth
+    if auth is None or auth.username_env is None:
+        return None
+    ref = replace(auth.username_env, path=f"sources.{source.id}.issue_tracker.auth")
+    return resolve_secret(ref, env)
 
 
 def _resolve_credentials(source: SourceConfig, env: Mapping[str, str]) -> tuple[str, ...]:

@@ -1,0 +1,8 @@
+{
+  "accountId": "5b10a2844c20165700ede21g",
+  "accountType": "atlassian",
+  "active": true,
+  "displayName": "Assay Collector",
+  "self": "https://example.atlassian.net/rest/api/3/user?accountId=5b10a2844c20165700ede21g",
+  "timeZone": "Australia/Sydney"
+}
