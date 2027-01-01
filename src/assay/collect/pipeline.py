@@ -297,8 +297,9 @@ def _take_pull(
     digest when the environment was built from a Dockerfile (None for a prebuilt one).
     ``image_cache`` and ``docker_process`` run the source's ``environment.setup`` overlay
     (COLLECTOR 5.4): the candidate validates in the cached or committed digest the
-    overlay answers, and ``recipe`` is the source's recipe, for the rebuild a failed
-    overlay triggers.
+    overlay answers, the install reading a copy of the candidate's commit tree — made
+    for it, gone once it has run — and ``recipe`` is the source's recipe, for the
+    rebuild a failed overlay triggers.
     ``journal``, when given, records the candidate's start and its decisions. A refusal
     by the validation stores the refusal in one line and every test run made before it,
     its output scrubbed of ``secrets``, under ``log_budget`` bytes of logs in all.
@@ -524,13 +525,18 @@ def _take_pull(
         run_digest = image_digest
         lock = ""
         if source.environment.setup and image_cache is not None:
+            # The install reads the candidate's own commit — the dependency files its
+            # entry is keyed by — and writes into the tree it reads: it runs over a copy
+            # of tree C, thrown away once the overlay has run, so A, B and C stay as
+            # the patches made them.
+            install_tree = candidate_dir / "install"
             try:
+                shutil.copytree(trees.with_fix, install_tree)
                 run_digest, lock = install_overlay(
                     source,
                     image_digest=image_digest,
                     dockerfile_ref=(dockerfile_ref if dockerfile_ref is not None else image_digest),
-                    tree=trees.base,
-                    lock_tree=trees.with_fix,
+                    tree=install_tree,
                     cache=image_cache,
                     process=docker_process,
                     secrets=secrets,
@@ -540,6 +546,8 @@ def _take_pull(
             except OverlayRejected as rejected:
                 decide("rejected", "env_install", "validate", rejected.detail)
                 return None, decisions
+            finally:
+                shutil.rmtree(install_tree, ignore_errors=True)
         validation = validate(
             runner,
             image_digest=run_digest,

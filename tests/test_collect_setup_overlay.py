@@ -52,6 +52,7 @@ BUILT2 = "sha256:" + "b31d" * 16
 OK = (0, "", "")
 FAILURE = (1, "ERROR: pip could not reach the mirror", "")
 LOCK = "requests==2.31.0\n"
+POETRY_LOCK = "lock-version = '2.0'\n"
 # Dependency files under no lock-file spelling: a commit holding either names no lock
 REQUIREMENTS = "requests==2.32.0\n"
 SETUP_PY = "install_requires=['flask==3.0.0']\n"
@@ -368,13 +369,17 @@ def test_a_changed_lock_file_installs_again_under_another_key(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
     history.land(1, with_lock(1))
-    history.land(2, with_lock(2, lock="requests==2.32.0\n"))
+    # pull 2 lands a second lock file beside the first: the commit's lock digest moves
+    history.land(2, {"tests/test_n2.py": "def test_it(): ...\n", "poetry.lock": POETRY_LOCK})
     fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2])
     runner = FakeTestRunner(good(1) + good(2))
 
     _result, images = run_overlay_source(tmp_path, catalog, history, runner, fake)
 
-    first_lock, lock = lock_of(LOCK), lock_of("requests==2.32.0\n")
+    first_lock = lock_of(LOCK)
+    lock = hand_lock_digest(
+        [("poetry.lock", POETRY_LOCK.encode("utf-8")), ("requirements.lock", LOCK.encode("utf-8"))]
+    )
     second = record_of(catalog, 2)
     assert second.environment.image_digest == COMMITTED2
     assert second.environment.lock_digest == lock
@@ -465,7 +470,6 @@ def test_an_overlay_is_never_reused_over_another_recipe_image(tmp_path: Path) ->
         image_digest=first_image,
         dockerfile_ref=recipe_ref,
         tree=tree,
-        lock_tree=tree,
         cache=images,
         process=first,
         recipe=None,
@@ -476,7 +480,6 @@ def test_an_overlay_is_never_reused_over_another_recipe_image(tmp_path: Path) ->
         image_digest=second_image,
         dockerfile_ref=recipe_ref,
         tree=tree,
-        lock_tree=tree,
         cache=images,
         process=second,
         recipe=None,
@@ -511,7 +514,6 @@ def test_a_tree_that_names_no_lock_file_is_cached_nowhere(tmp_path: Path) -> Non
         image_digest=IMAGE,
         dockerfile_ref=IMAGE,
         tree=tree,
-        lock_tree=tree,
         cache=images,
         process=fake,
         recipe=None,
@@ -631,7 +633,7 @@ def test_the_journal_names_the_images_with_their_fields(
 ) -> None:
     """The journal's image events carry the source and the digest each names: an
     argument dropped from an event call lands nowhere else."""
-    history.land(1)
+    history.land(1, with_lock(1))
     recipe = recipe_for(tmp_path)
     journal = RunJournal(tmp_path / "journal", "run-1")
     fake = overlay_fake([OK], committed=[COMMITTED], builds=[BUILT2])
@@ -702,7 +704,6 @@ def test_a_rebuild_stages_as_the_first_build_did(
         image_digest=IMAGE,
         dockerfile_ref=IMAGE,
         tree=tree,
-        lock_tree=tree,
         cache=ImageCache(tmp_path / "images"),
         process=fake,
         recipe=recipe,
@@ -924,7 +925,6 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
             image_digest=IMAGE,
             dockerfile_ref=IMAGE,
             tree=trees[name],
-            lock_tree=trees[name],
             cache=images,
             process=daemon,
             recipe=None,

@@ -700,7 +700,6 @@ def install_overlay(
     image_digest: str,
     dockerfile_ref: str,
     tree: Path,
-    lock_tree: Path,
     cache: ImageCache,
     process: ProcessRunner,
     secrets: Sequence[str] = (),
@@ -710,19 +709,24 @@ def install_overlay(
     """The image digest one candidate's validation runs in, and the lock digest that
     image was made for (``environment.setup``, COLLECTOR 5.4).
 
-    The lock digest of ``lock_tree`` — the tree at the candidate's own commit, whose
-    dependency set the install is for — keys the cache, and a hit counts only while the
-    stored command is the command as configured (an entry installed by another command is
-    not what this one is good for): a hit whose image the daemon still holds is the
-    candidate's digest, and nothing runs. A miss installs the source's
-    setup in a container of ``image_digest`` over ``tree``, the base checkout, commits
-    it, and stores it. A failure is the cheap path failing: a Dockerfile source's recipe
+    ``tree`` is the tree at the candidate's own commit, whose dependency set the
+    install is for — and the install writes into it, so a caller hands a copy it can
+    spare. The tree's lock digest keys the cache, beside the image the overlay is
+    installed over (the same lock over a rebuilt recipe image is another overlay), and a
+    hit counts only while the stored command is the command as configured (an entry
+    installed by another command is not what this one is good for): a hit whose image
+    the daemon still holds is the candidate's digest, and nothing runs. A tree that
+    names no lock file says nothing another commit could share: nothing is looked up
+    for it and nothing stored. A miss installs the source's setup in a container of
+    ``image_digest`` over ``tree``, commits it, and stores it under the image it was
+    installed over. A failure is the cheap path failing: a Dockerfile source's recipe
     image is rebuilt (cache bypassed, the new digest stored) and the overlay is tried
-    once more; a second failure — or a first one on a source whose image is prebuilt,
-    which has no recipe — raises :class:`OverlayRejected`, the candidate's rejection."""
-    lock = lock_digest(lock_tree, extra=source.environment.lockfiles)
-    key = image_key(source.id, dockerfile_ref, lock)
-    cached = cache.get(key)
+    once more over that image; a second failure — or a first one on a source whose
+    image is prebuilt, which has no recipe — raises :class:`OverlayRejected`, the
+    candidate's rejection."""
+    lock = lock_digest(tree, extra=source.environment.lockfiles)
+    key = image_key(source.id, dockerfile_ref, lock, base=image_digest)
+    cached = cache.get(key) if lock else None
     if (
         cached is not None
         and image_present(cached.image, process=process)
@@ -731,6 +735,7 @@ def install_overlay(
         if journal is not None:
             journal.image_reused(source.id, cached.image)
         return cached.image, lock
+    base = image_digest
     try:
         overlaid = overlay_install(
             image_digest,
@@ -752,6 +757,7 @@ def install_overlay(
         if journal is not None:
             journal.image_rebuilt(source.id, rebuilt)
         cache.put(rebuilt_key, image=rebuilt, how="built")
+        base = rebuilt
         try:
             overlaid = overlay_install(
                 rebuilt,
@@ -763,9 +769,14 @@ def install_overlay(
             )
         except RunnerInstallError as second:
             raise OverlayRejected(str(second)) from None
-    cache.put(
-        key, image=overlaid, how="overlaid", command=source.environment.setup, lock_digest=lock
-    )
+    if lock:
+        cache.put(
+            image_key(source.id, dockerfile_ref, lock, base=base),
+            image=overlaid,
+            how="overlaid",
+            command=source.environment.setup,
+            lock_digest=lock,
+        )
     if journal is not None:
         journal.image_overlaid(source.id, overlaid, lock)
     return overlaid, lock
