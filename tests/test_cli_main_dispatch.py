@@ -545,7 +545,9 @@ def test_catalog_show_hands_the_task_id_and_json_flag_to_run_show(
     rc = cli.main(["catalog", "show", "github:acme/payments-core:4821", "--config", "c.yaml"])
 
     assert rc == 0
-    assert handled == [((_CONFIG, "github:acme/payments-core:4821"), {"as_json": False})], handled
+    assert handled == [
+        ((_CONFIG, "github:acme/payments-core:4821"), {"as_json": False, "frozen_lock": False})
+    ], handled
 
 
 def test_catalog_retire_hands_the_reason_and_retired_by_to_run_retire(

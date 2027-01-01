@@ -331,13 +331,13 @@ def test_catalog_show_hands_the_task_id_and_the_json_flag_to_the_runner(
     args, kwargs = seen[0]
     assert len(args) == 2 and isinstance(args[0], CollectorConfig), (args, kwargs)
     assert args[1] == "github:acme/payments-core:4821", kwargs
-    assert kwargs == {"as_json": False}, kwargs
+    assert kwargs == {"as_json": False, "frozen_lock": False}, kwargs
 
     rc = main(
         ["catalog", "show", "github:acme/payments-core:4821", "--config", str(config), "--json"]
     )
     assert rc == 0
-    assert seen[-1][1] == {"as_json": True}, seen[-1][1]
+    assert seen[-1][1] == {"as_json": True, "frozen_lock": False}, seen[-1][1]
 
 
 def test_catalog_retire_hands_the_reason_and_the_retired_by_to_the_runner(

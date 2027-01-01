@@ -1026,7 +1026,7 @@ Listed so that tasks do not grow into them. All are in scope for v2 or v3 in SPE
   parser reads (`pytest_json` and `junit_xml` are implemented; TypeScript, Go, Rust,
   Java and .NET grade through the JUnit XML parser, see LANGUAGES.md).
 - `assay catalog --from` / `--to`, monthly named snapshots, and `assay catalog revalidate`.
-- Repo-level shared images with checkout reuse across many commits, package mirrors, image-cache eviction, `assay env suggest`.
+- Repo-level shared images with checkout reuse across many commits, image-cache eviction, `assay env suggest`.
 - Fork families, `purge` removal policy, GH Archive discovery, cron schedule matching, `--recheck`.
 - Multi-reviewer ensembling, measured human time, empirical and calibration difficulty, gate G4 at intake.
 
