@@ -175,6 +175,12 @@ Notes on this shape:
   `environment.lockfiles` names further lockfile globs the reuse key covers. An overlaid
   image is reused only behind a lock digest and over the image it was installed on: a commit
   that names no lockfile at all installs afresh.
+  `environment.freeze` is an optional command run after the install ended well — or,
+  where the source names a freeze and no setup, once per recipe image — whose output
+  is stored once as a catalog blob and named by every record admitted under that
+  image (`assay catalog show TASK_ID --frozen-lock` prints it). `environment.mirror_prefix`
+  names an internal mirror the build gets as `ASSAY_MIRROR` and the setup and freeze
+  commands may fill as `{mirror}`.
 - A `private` or `held_out` source must name auth (see Security below). A `public` source
   may omit auth or use `{auth: {method: none}}`.
 - `catalog` is a `file://` URI with an absolute path and no host, or a path read against

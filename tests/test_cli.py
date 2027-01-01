@@ -123,3 +123,25 @@ def test_help_lists_collect(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr()
     assert excinfo.value.code == 0
     assert "collect" in out.out
+
+
+def test_the_frozen_lock_help_is_the_sentence_whole() -> None:
+    """The ``catalog show --frozen-lock`` flag's help is the sentence a user reads,
+    whole and unwrapped. Kills ``assay.cli.x__build_parser__mutmut_1027``."""
+    import argparse
+    from typing import cast
+
+    from assay.cli import _build_parser
+
+    parser, _collect = _build_parser()
+    catalog_subparsers = parser._subparsers
+    assert catalog_subparsers is not None
+    catalog_group = next(iter(catalog_subparsers._group_actions))
+    catalog = cast("dict[str, argparse.ArgumentParser]", catalog_group.choices)["catalog"]
+    show_subparsers = catalog._subparsers
+    assert show_subparsers is not None
+    show_group = next(iter(show_subparsers._group_actions))
+    show = cast("dict[str, argparse.ArgumentParser]", show_group.choices)["show"]
+    action = next(one for one in show._actions if "--frozen-lock" in one.option_strings)
+
+    assert action.help == "print the record's frozen lockfile text instead of the metadata"

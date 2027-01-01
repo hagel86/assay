@@ -174,3 +174,35 @@ def test_build_recipe_writes_the_staged_dockerfile_as_utf8_in_process(tmp_path: 
 
     assert built == DIGEST
     assert seen == [text.encode("utf-8")], seen
+
+
+def test_build_recipe_builds_behind_the_mirror_from_the_staged_recipe(
+    tmp_path: Path,
+) -> None:
+    """The mirror stands over the build, and the Dockerfile the build reads is the
+    staged copy of the recipe, written from the text the lint saw. Kills
+    ``assay.collect.environment.x__build_recipe__mutmut_11`` (a mirror of None),
+    ``_14`` (the staged Dockerfile's path) and ``_17`` (the mirror argument)."""
+    recipe_path = recipe(tmp_path)
+    mirror = "https://mirror.example.invalid/"
+    fake = FakeDocker()
+    seen: dict[str, str] = {}
+
+    def spy(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+        args = [str(one) for one in argv]
+        if "--build-arg" in args:
+            seen["mirror"] = args[args.index("--build-arg") + 1]
+        if "--file" in args:
+            staged = Path(args[args.index("--file") + 1])
+            seen["dockerfile"] = staged.name
+            seen["text"] = staged.read_text(encoding="utf-8")
+            seen["dir"] = str(staged.parent)
+        return fake(argv, env, timeout)
+
+    built = build_recipe(a_recipe(recipe_path, RECIPE_TEXT), TAG, process=spy, mirror=mirror)
+
+    assert built == DIGEST
+    assert seen["mirror"] == f"ASSAY_MIRROR={mirror}", seen
+    assert seen["dockerfile"] == "a.Dockerfile", seen
+    assert seen["dir"] != str(recipe_path.parent), seen
+    assert seen["text"] == RECIPE_TEXT

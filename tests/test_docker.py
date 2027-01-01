@@ -27,6 +27,8 @@ from assay.collect.validation import (
 )
 from assay.docker import (
     DockerTestRunner,
+    build_image,
+    freeze_output,
     image_present,
     overlay_install,
     resolve_image_digest,
@@ -36,6 +38,7 @@ from assay.parsers.pytest_json import TestStatus, UnparseableLog, parse
 
 TIMEOUT = timedelta(minutes=15)
 DIGEST = "sha256:" + "5c9d" * 16
+TAG = "assay-payments-core-setup"
 OTHER = "sha256:" + "ee07" * 16
 IMAGE = "registry.invalid/acme/payments-core@" + DIGEST
 TREE = Path("/trees/candidate")
@@ -790,9 +793,121 @@ def test_an_inspect_that_cannot_run_reads_as_absent(failure: BaseException) -> N
     assert image_present(DIGEST, process=fake) is False
 
 
+# --- the freeze's own calls (COLLECTOR 5.4, freeze and mirror) -----------------------
+
+
+def freeze(
+    fake: FakeProcess,
+    image: str = DIGEST,
+    tree: Path = TREE,
+    command: Sequence[str] = ("pip", "freeze"),
+    timeout: timedelta = TIMEOUT,
+) -> tuple[int, str]:
+    return freeze_output(image, tree, command, timeout=timeout, process=fake)
+
+
+def test_the_freeze_creates_by_digest_mounts_the_tree_and_answers_the_stdout() -> None:
+    fake = FakeProcess([(0, "", ""), (0, "package==1.0\nother==2.0\n", ""), (0, "", "")])
+
+    code, stdout = freeze(fake)
+
+    assert (code, stdout) == (0, "package==1.0\nother==2.0\n")
+    assert len(fake.calls) == 3, f"expected create, start -a, rm, got {fake.calls}"
+    create, start, remove = fake.calls
+    name = create.argv[create.argv.index("--name") + 1]
+    assert list(create.argv) == [
+        "docker",
+        "create",
+        "--name",
+        name,
+        "-v",
+        f"{TREE}:/work",
+        "-w",
+        "/work",
+        DIGEST,
+        "pip",
+        "freeze",
+    ]
+    assert set(create.env) <= {"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"}
+    # the container's own name: assay's, and one of a kind, so a freeze beside other
+    # docker work never lands on a container that exists
+    assert re.fullmatch(r"assay-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", name)
+    assert list(start.argv) == ["docker", "start", "-a", name]
+    assert list(remove.argv) == ["docker", "rm", "-f", name]
+
+
+def test_the_freeze_time_boxes_are_the_pinned_ones() -> None:
+    fake = FakeProcess([(0, "", ""), (0, "", ""), (0, "", "")])
+
+    freeze(fake, timeout=timedelta(minutes=10))
+
+    create, start, remove = fake.calls
+    assert create.timeout == 60.0
+    assert start.timeout == 600.0
+    assert remove.timeout == 10.0
+
+
+def test_a_freeze_that_exits_non_zero_answers_its_code_and_what_it_printed() -> None:
+    fake = FakeProcess([(0, "", ""), (1, "pip: no such command", "on stderr"), (0, "", "")])
+
+    code, stdout = freeze(fake)
+
+    assert (code, stdout) == (1, "pip: no such command")
+
+
+def test_a_freeze_over_its_time_box_answers_124_and_what_was_printed() -> None:
+    """124 is the box's answer, and the output is whatever the freeze managed to
+    print before it was killed — either answer is the collector's to say on stderr."""
+    fake = FakeProcess(
+        [
+            (0, "", ""),
+            subprocess.TimeoutExpired(
+                "docker start", 600.0, output=b"package==1.0\n", stderr=b"warmup"
+            ),
+            (0, "", ""),
+        ]
+    )
+
+    code, stdout = freeze(fake)
+
+    assert (code, stdout) == (124, "package==1.0\n\nwarmup")
+
+
+def test_a_freeze_whose_start_cannot_run_answers_1_and_no_output() -> None:
+    """A start that exits non-zero and a start the CLI cannot even start are the same
+    no-reference answer: 1, and nothing of what was printed — stdout is the freeze's."""
+    fake = FakeProcess([(0, "", ""), (1, "", "no such image"), (0, "", "")])
+    assert freeze(fake) == (1, "")
+
+    gone = FakeProcess([(0, "", ""), OSError("the docker CLI is gone"), (0, "", "")])
+
+    assert freeze(gone) == (1, "")
+
+
+def test_a_freeze_whose_create_fails_answers_1_and_no_output() -> None:
+    fake = FakeProcess([(1, "", "cannot create a container of that digest"), (0, "", "")])
+
+    code, stdout = freeze(fake)
+
+    assert (code, stdout) == (1, "")
+    assert [call.argv[1] for call in fake.calls] == ["create", "rm"]
+
+
+def test_a_freeze_image_not_pinned_by_digest_is_refused_before_any_process() -> None:
+    fake = FakeProcess([])
+
+    raised(lambda: freeze(fake, image="registry.invalid/acme:3.2"), ValueError)
+    raised(lambda: freeze(fake, tree=Path("relative/tree")), ValueError)
+
+    assert fake.calls == []
+
+
 def test_a_timeout_tail_names_the_step_carries_the_output_and_scrubs_it() -> None:
     expired = subprocess.TimeoutExpired(
-        "docker start", 600.0, output=b"Collecting ghp_timeout-tail-secret\n", stderr=b"warmup line"
+        "docker start",
+        600.0,
+        output=b"Collecting ghp_timeout-tail-secret\n",
+        stderr=b"warmup line",
     )
     fake = FakeProcess(
         [
@@ -935,6 +1050,47 @@ def test_an_overlay_tree_with_a_colon_is_refused_naming_the_tree() -> None:
     assert fake.calls == []
 
 
+# --- the mirror reaches the build's argv --------------------------------------------
+
+
+def test_a_build_with_a_mirror_gets_the_build_arg_before_the_file() -> None:
+    fake = FakeProcess([(0, "", ""), (0, inspect_stdout("python", DIGEST), "")])
+    mirror = "https://mirror.example.invalid/"
+
+    build_image(Path("/env/a.Dockerfile"), Path("/env"), TAG, mirror=mirror, process=fake)
+
+    build = fake.calls[0]
+    assert list(build.argv) == [
+        "docker",
+        "build",
+        "--build-arg",
+        f"ASSAY_MIRROR={mirror}",
+        "--file",
+        "/env/a.Dockerfile",
+        "--tag",
+        TAG,
+        "/env",
+    ]
+
+
+def test_a_build_without_a_mirror_passes_no_build_arg() -> None:
+    fake = FakeProcess([(0, "", ""), (0, inspect_stdout("python", DIGEST), "")])
+
+    build_image(Path("/env/a.Dockerfile"), Path("/env"), TAG, process=fake)
+
+    build = fake.calls[0]
+    assert "--build-arg" not in build.argv
+    assert list(build.argv) == [
+        "docker",
+        "build",
+        "--file",
+        "/env/a.Dockerfile",
+        "--tag",
+        TAG,
+        "/env",
+    ]
+
+
 def test_the_fake_docker_answers_every_verb_and_runs_its_hooks() -> None:
     from assay.testing.fake_docker import FakeDocker
     from assay.testing.fake_docker import inspect_record as _ir
@@ -1005,3 +1161,16 @@ def test_a_commit_that_answers_no_digest_names_the_call_and_the_pin() -> None:
         " 'name@sha256:<64 hex digits>' or 'sha256:<64 hex digits>' — got 'not a digest'"
     )
     assert [call.argv[1] for call in fake.calls] == ["create", "start", "commit", "rm"]
+
+
+def test_a_freeze_tree_holding_a_colon_is_refused_naming_the_tree() -> None:
+    """A ``:`` in the tree breaks the mount spec, and the refusal names the tree that
+    holds it. Kills ``assay.docker.x_freeze_output__mutmut_5``, ``_7``, ``_8`` and
+    ``_9``."""
+    fake = FakeProcess([])
+
+    with pytest.raises(ValueError) as raised:
+        freeze(fake, tree=Path("/trees/one:two"))
+
+    assert fake.calls == []
+    assert str(raised.value) == "tree '/trees/one:two' must be an absolute path without ':'"

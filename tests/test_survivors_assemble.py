@@ -179,8 +179,8 @@ def test_the_blobs_a_record_names_hold_the_exact_bytes_it_was_built_from(
     x_assemble__mutmut_185 through x_assemble__mutmut_188: the three blobs hold the
     statement, patches and validation they were built from; x_assemble__mutmut_214 and
     x_assemble__mutmut_215 through x_assemble__mutmut_223: the validation blob is the
-    validation's canonical JSON; and x_assemble__mutmut_375, x_assemble__mutmut_381 and
-    x_assemble__mutmut_384: the gates count no redactions."""
+    validation's canonical JSON; and x_assemble__mutmut_381, x_assemble__mutmut_387 and
+    x_assemble__mutmut_390: the gates count no redactions."""
     pull = make_pull()
     validation = make_validated()
 
@@ -208,8 +208,8 @@ def test_a_rewritten_statement_is_stored_beside_the_pull_s_own_text(
     x_assemble__mutmut_150: the rewrite and the original are stored, each as its own
     blob, and both refs are on the record; x_assemble__mutmut_279 and
     x_assemble__mutmut_280, x_assemble__mutmut_317 and x_assemble__mutmut_318: the
-    record carries the rewriter's ref and its own; and x_assemble__mutmut_414 and
-    x_assemble__mutmut_415: the rewriter is named on the record."""
+    record carries the rewriter's ref and its own; and x_assemble__mutmut_420 and
+    x_assemble__mutmut_421: the rewriter is named on the record."""
     rewriter = StatementRewriter(command="bin/rewrite-statement", version="2.0")
     statement = PullStatement(
         text="Retry a timed-out refund once before failing.", rewriter=rewriter, leaks=()
@@ -235,7 +235,7 @@ def test_a_record_waiting_for_review_carries_no_verification_tier(
     tier yet. Kills assay.collect.record.x_assemble__mutmut_234 through
     x_assemble__mutmut_237: the default review settings admit nothing; x_assemble__mutmut_263
     and x_assemble__mutmut_300: the record's status is pending_review; and
-    x_assemble__mutmut_386 and x_assemble__mutmut_388: a record waiting for review
+    x_assemble__mutmut_392 and x_assemble__mutmut_394: a record waiting for review
     carries no tier."""
     record = assembled(run_assemble(catalog))
 
