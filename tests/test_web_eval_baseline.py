@@ -5,6 +5,7 @@ baseline's own page."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import tempfile
@@ -17,6 +18,16 @@ import yaml
 from test_catalog_store import FakeClock
 from test_edit_statement import NOW, TASK_ID
 from test_web_app import Site, served
+from test_web_eval_compare_page import (
+    UNPLOTTED,
+    arm_head,
+    arm_rows,
+    caption_of,
+    chart_labels,
+    summary_of,
+    with_pair,
+)
+from test_web_eval_pages import _after, _compare_path, _terms
 
 from assay.catalog.records import (
     AdmissionStatus,
@@ -31,7 +42,7 @@ from assay.catalog.records import (
 from assay.catalog.store import FileCatalog
 from assay.eval.baseline import Entry, record_baseline
 from assay.eval.config import load_eval_config
-from assay.eval.store import EvalArm, EvalStore
+from assay.eval.store import EvalArm, EvalRun, EvalStore
 from assay.eval.tasks import Selection
 from assay.types import Outcome
 
@@ -190,11 +201,17 @@ def _serve(
     by: str | None = BY,
     tasks: int = 1,
     measured: bool = False,
+    setup_hash: str | None = None,
+    prompt_edited: bool = False,
+    attempted: int | None = None,
 ) -> Generator[Site]:
     """An app over a catalog that holds the admitted tasks, an agent run over them, and,
     where ``record`` asks, a baseline of the same tasks. ``measured`` finishes the agent's
     first trial with tokens, an agent log that reports a cost, and a transcript that holds
-    three calls of a tool."""
+    three calls of a tool. ``setup_hash`` is what the agent run recorded of the setup command
+    its trials ran; where ``prompt_edited`` asks, the config's prompt template is edited
+    after the run, so the baseline is recorded under another prompt hash; ``attempted`` is
+    how many of the tasks the person attempted, all of them where it is None."""
     from assay.eval.tasks import task_set_hash
     from assay.eval.types import prompt_hash
 
@@ -216,6 +233,7 @@ def _serve(
             sandbox_backend="docker",
             budget_json="{}",
             assay_version="0.1.0",
+            setup_hash=setup_hash,
         )
         store.add_arm(EvalArm(AGENT, "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
         planned = store.plan_trials(
@@ -264,6 +282,11 @@ def _serve(
             )
             store.put_artifact(planned[0].trial_id, "transcript", events.encode("utf-8"))
         store.set_run_status(AGENT, "finished")
+        if prompt_edited:
+            document: dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            document["prompt"] = {"template": EDITED_PROMPT}
+            config_path.write_text(yaml.safe_dump(document), encoding="utf-8")
+            config = load_eval_config(config_path)
         if record:
             record_baseline(
                 store,
@@ -276,7 +299,7 @@ def _serve(
                         passed=True,
                         active_seconds=60.0 + 15.0 * number,
                     )
-                    for number in range(tasks)
+                    for number in range(tasks if attempted is None else attempted)
                 ),
                 label=LABEL,
                 by=by,
@@ -660,3 +683,171 @@ def test_a_baseline_run_the_store_hold_no_arm_of_is_said_not_a_500(
         said = running.get("/eval/run/armless")
         assert said.status == 200, said.text
         assert "This run is a human baseline." in said.text
+
+
+# --- the compare page of an arm against the human -----------------------------------------------
+
+SETUP = "sha256:" + "e" * 64  # what a run records whose trials ran one setup command
+# the config's prompt template after it was edited: the baseline is recorded under it
+EDITED_PROMPT = "Solve the task in {workdir} using {problem_statement}, then stop."
+# the agent's run made again: the same tasks, prompt and outcomes, under a setup command
+TWIN = "twin-2026-12-20"
+
+
+def _apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apart: str) -> Generator[Site]:
+    """The app over three tasks — the agent passed the first, failed the second and never
+    finished the third — and a baseline of the first alone, its run of another cohort than
+    the agent's: for ``setup`` the agent run recorded ``SETUP``; for ``prompt`` the config's
+    template was edited after the run, and the baseline is recorded under the edited one."""
+    yield from _serve(
+        tmp_path,
+        monkeypatch,
+        tasks=3,
+        attempted=1,
+        **{"setup": {"setup_hash": SETUP}, "prompt": {"prompt_edited": True}}[apart],
+    )
+
+
+def _runs(tmp_path: Path) -> dict[str, EvalRun]:
+    """The store's runs by id."""
+    with FileCatalog(tmp_path / CATALOG) as catalog:
+        return {one.run_id: one for one in EvalStore(catalog).list_runs()}
+
+
+def _twin_of_the_agent(tmp_path: Path) -> None:
+    """One more finished run of one arm over the agent's tasks, under the agent run's own
+    task-set and prompt hashes and with the outcomes of its first two trials, recording
+    ``SETUP`` as its setup: of another cohort than the agent's."""
+    with FileCatalog(tmp_path / CATALOG, clock=FakeClock(NOW)) as catalog:
+        store = EvalStore(catalog)
+        agent = store.get_run(AGENT)
+        assert agent is not None
+        store.create_run(
+            run_id=TWIN,
+            config_hash=HASH,
+            config_blob=catalog.put_blob(b"{}"),
+            task_set_hash=agent.task_set_hash,
+            prompt_hash=agent.prompt_hash,
+            seed=11,
+            sandbox_backend="docker",
+            budget_json="{}",
+            assay_version="0.1.0",
+            setup_hash=SETUP,
+        )
+        store.add_arm(EvalArm(TWIN, "arm-a", HASH, "fake", "1.0", None, None, "m1", "{}"))
+        planned = store.plan_trials(
+            TWIN, [("arm-a", f"github:acme/payments-core:{number}", 0) for number in (1, 2, 3)]
+        )
+        store.finish_trial(planned[0].trial_id, Outcome.PASSED, agent_wall_seconds=30.0)
+        store.finish_trial(planned[1].trial_id, Outcome.FAILED_TESTS, agent_wall_seconds=45.0)
+        store.set_run_status(TWIN, "finished")
+
+
+def _the_page(site: Site, path: str) -> tuple[int | None, str]:
+    """What the page at ``path`` answered: its status — None where the handler raised and the
+    connection closed with no response — and its text, nothing for no response."""
+    try:
+        reply = site.get(path)
+    except http.client.RemoteDisconnected:
+        return None, ""
+    return reply.status, reply.text
+
+
+# What the compare page says of the ``pair`` as the query orders it, an agent's arm and the
+# human's over one task set, where the two are charted together.
+def _said_of_the_pair(page: str, pair: tuple[str, str]) -> None:
+    human_first = pair[0].endswith(":human")
+    assert chart_labels(page) == (["human", "arm-a"] if human_first else ["arm-a", "human"])
+    # The agent's dots are over its two valid tasks and the human's over the one task the
+    # person attempted; the delta between them is over the one task valid in both.
+    own, theirs = (1, 2) if human_first else (2, 1)
+    assert summary_of(page).endswith(
+        f"dots are pass@1 on each arm's own valid tasks (a: {own}, b: {theirs}); "
+        "the pairwise delta is on the 1 tasks valid in both"
+    ), summary_of(page)
+    assert arm_head(page)[8] == f"Pass@1 on the 1 tasks valid in both {pair[0]} and {pair[1]}"
+    assert caption_of(page) == f"Task diff: {pair[0]} against {pair[1]}"
+
+
+# An arm's row in the table of arms: its own pass@1, then its pass@1 over the tasks valid in
+# both. The agent passed the one task both made valid and failed the other of its two; the
+# person passed the one task attempted.
+_RATES = {"arm-a": ("50.0%", "100.0%"), "human": ("100.0%", "100.0%")}
+
+
+@pytest.mark.parametrize("apart", ["setup", "prompt"])
+@pytest.mark.parametrize("human_first", [False, True], ids=["arm first", "human first"])
+def test_the_compare_page_charts_an_arm_with_the_human_of_another_cohort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apart: str, human_first: bool
+) -> None:
+    """The human pairs with an arm on the task set alone, so a baseline stands with an arm
+    whose run is of another cohort — as it is wherever the config names a setup command, or
+    the prompt template was edited after the run. The person attempted one of the agent's
+    three tasks, so the pair dropped a task: the compare page of the two answers 200 in
+    either order and charts them together, the human's row laid out like the arm's and not
+    said to be of another cohort. The cohort charted is the agent's: its header names the
+    agent run's prompt template and setup, and not the baseline's prompt where the two
+    differ."""
+    for site in _apart(tmp_path, monkeypatch, apart):
+        runs = _runs(tmp_path)
+        baseline = _baseline_id(tmp_path)
+        human, arm = f"{baseline}:human", f"{AGENT}:arm-a"
+        chosen = (human, arm) if human_first else (arm, human)
+        agent, person = runs[AGENT], runs[baseline]
+        # the premise: two runs of two cohorts over the one task set
+        assert agent.task_set_hash == person.task_set_hash
+        assert (agent.prompt_hash != person.prompt_hash) is (apart == "prompt")
+        assert agent.setup_hash == (SETUP if apart == "setup" else None)
+        assert person.setup_hash is None
+
+        status, page = _the_page(site, _compare_path(*chosen))
+
+        assert status == 200, "the page of the pair answered no 200"
+        _said_of_the_pair(page, chosen)
+        rows = arm_rows(page)
+        assert [one[0] for one in rows] == list(chosen), rows
+        assert not any(UNPLOTTED in one for one in rows), rows
+        assert [(one[3], one[8]) for one in rows] == [
+            _RATES[one.rpartition(":")[2]] for one in chosen
+        ]
+        # The cohort charted is the agent's: its header names the agent run's prompt template,
+        # and its setup where it recorded one.
+        terms = _terms(_after(page, "<h2>Cohort</h2>"))
+        assert [said for term, said in terms if term == "Prompt"] == [agent.prompt_hash[7:15]]
+        assert (["Setup", SETUP[7:15]] in terms) is (apart == "setup")
+
+
+@pytest.mark.parametrize("second", [AGENT, TWIN], ids=["the plain arm", "the arm under a setup"])
+def test_of_a_human_of_two_cohorts_the_pair_names_the_one_charted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    """The human chosen with arms of two cohorts — two agent runs over the same tasks and
+    prompt, one that recorded a setup command and one that did not — is of neither by its
+    own hashes, and pairs with each on the task set alone. The cohort charted is the pair's:
+    the query names the human and one agent arm, and that arm's cohort is charted with the
+    human, the human chosen first though it is; the other agent arm is said not charted, and
+    the header names the setup of the arm of the pair alone."""
+    for site in _apart(tmp_path, monkeypatch, "prompt"):
+        _twin_of_the_agent(tmp_path)
+        runs = _runs(tmp_path)
+        human = f"{_baseline_id(tmp_path)}:human"
+        chosen = (human, f"{AGENT}:arm-a", f"{TWIN}:arm-a")
+        pair = (human, f"{second}:arm-a")
+        (other,) = [one for one in (AGENT, TWIN) if one != second]
+        # the premise: two agent runs of two cohorts, and a baseline of neither's
+        assert (runs[AGENT].setup_hash, runs[TWIN].setup_hash) == (None, SETUP)
+        assert (
+            runs[AGENT].prompt_hash
+            == runs[TWIN].prompt_hash
+            != runs[human.partition(":")[0]].prompt_hash
+        )
+
+        status, page = _the_page(site, with_pair(*chosen, a=pair[0], b=pair[1]))
+
+        assert status == 200, "the page of the three arms answered no 200"
+        _said_of_the_pair(page, pair)
+        rows = arm_rows(page)
+        assert [one[0] for one in rows] == list(chosen), rows
+        assert [UNPLOTTED in one for one in rows] == [False, AGENT == other, TWIN == other]
+        terms = _terms(_after(page, "<h2>Cohort</h2>"))
+        assert (["Setup", SETUP[7:15]] in terms) is (runs[second].setup_hash is not None)
