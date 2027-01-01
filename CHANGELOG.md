@@ -28,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ticket the site refuses — 403 or 404 — skips the pull as `no_linked_ticket` instead
   of aborting the source, which is where jira differs from `github_issues`: a Jira 403
   is one ticket's restriction, and a 401 aborts as everywhere. The linking step is the
-  shared one, falling back to the built-in Jira key pattern (`\b([A-Z][A-Z0-9]+-\d+)\b`)
-  when neither the tracker nor the source names patterns.
+  shared one without its closing references — `Closes #12` is GitHub's spelling and
+  names no Jira ticket — falling back to the built-in Jira key pattern
+  (`\b([A-Z][A-Z0-9]+-\d+)\b`) when neither the tracker nor the source names patterns.
 - A sandbox backend can be asked what a command changed in a trial's work tree, and a copy of the
   tree can leave paths out. `SetupSandbox` (`assay.eval.sandbox.setup`) is `SandboxBackend` with
   two operations: `setup` runs a command in the trial's sandbox before the agent's and answers

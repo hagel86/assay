@@ -8,7 +8,9 @@ holds no token and so adds no Bearer one, and the rate-limit budget stays keyed 
 (host, credential name). ``probe`` is one ``GET /myself`` per source per run;
 ``resolve`` reads the issue, then the issue's development panel, then its comments page
 by page; ``link_keys`` is the pure step every tracker shares, with the built-in Jira
-key pattern where neither the tracker nor the source configures one.
+key pattern where neither the tracker nor the source configures one — and without the
+closing references, GitHub's spelling of a ticket: Jira reads a bare number at the
+issue endpoint as an issue's id, another ticket.
 
 A ticket the site refuses — 403 or 404 on the issue — is no ticket, not the source's
 error: a Jira 403 is one ticket's restriction, and aborting the source on it would
@@ -162,9 +164,14 @@ class JiraCloud:
         self._client.request("GET", f"{self._root()}/myself", headers=self._headers())
 
     def link_keys(self, candidate: Candidate) -> tuple[str, ...]:
-        """The ticket keys the candidate links to, best first; no network."""
+        """The ticket keys the candidate links to, best first; no network. A closing
+        reference — ``Closes #12``, GitHub's spelling — is not read: it names no Jira
+        ticket, and the site would read its number as an issue's id."""
         return link_keys(
-            candidate, project_keys=self._project_keys, link_patterns=self._link_patterns
+            candidate,
+            project_keys=self._project_keys,
+            link_patterns=self._link_patterns,
+            closing_references=False,
         )
 
     def resolve(self, candidate: Candidate) -> Resolved | None:
@@ -174,7 +181,12 @@ class JiraCloud:
         403, one account's restriction, or 404, a ticket gone — is ``None``: the pull
         skips, or continues under ``allow_pull_statement``, instead of stalling its
         source. A read the site refuses otherwise — a bad credential (401) — raises."""
-        found = link(candidate, project_keys=self._project_keys, link_patterns=self._link_patterns)
+        found = link(
+            candidate,
+            project_keys=self._project_keys,
+            link_patterns=self._link_patterns,
+            closing_references=False,
+        )
         if not found.keys:
             return None
         key = found.keys[0]  # G17: one ticket per record; the first key is the ticket

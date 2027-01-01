@@ -275,6 +275,8 @@ assay.config.schema.x__names_a_site__mutmut_10@8fa75ee8: a space is refused by i
 assay.config.schema.x__jira_tracker_rules__mutmut_7@1ca4a2ac: the rules run only for a block the parser built, and a block the parser built is a mapping: the not-a-mapping branch is unreachable
 
 assay.trackers.jira.x__stamp__mutmut_6@11f10dbb: a trailing Z is spelled the way datetime.fromisoformat reads by itself on 3.11 and up: the normalization before it changes nothing
+assay.trackers.jira.xǁJiraCloudǁlink_keys__mutmut_4@32142fe3: link() reads the flag by its truth alone, and None is as false as False: the closing-reference step is left out by either
+assay.trackers.jira.xǁJiraCloudǁresolve__mutmut_5@32142fe3: link() reads the flag by its truth alone, and None is as false as False: the closing-reference step is left out by either
 assay.trackers.jira.xǁJiraCloudǁ_headers__mutmut_22@fa8357da: a codec's name is case-insensitive; the bytes base64 writes decode as ASCII either way
 assay.trackers.jira.xǁJiraCloudǁ_comments__mutmut_73@75b7c8f0: the bound is a page count one over what the total admits, and a division's fraction lands the refusal on the same page the whole division does
 assay.trackers.jira.xǁJiraCloudǁ_issue_url__mutmut_5@9598c8b4: quote's safe is a set of characters, and X is one quote never escapes: the key is spelled the same either way

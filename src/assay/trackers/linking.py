@@ -9,7 +9,9 @@ the rest of its text. Without ``project_keys``, several distinct regex keys are
 listed project prefix count, and several keys that count are still ambiguous — the
 project filter decides *which* keys count, not which of them wins. Several closing
 references are not ambiguous: the first in scan order wins deterministically, one
-ticket per record (G17).
+ticket per record (G17). Step 1 is GitHub's spelling of a ticket, and names none of
+jira's: that tracker takes ``link(..., closing_references=False)`` and links by its
+patterns alone.
 """
 
 from __future__ import annotations
@@ -137,12 +139,17 @@ def link(
     *,
     project_keys: Sequence[str] = (),
     link_patterns: Sequence[str] = (),
+    closing_references: bool = True,
 ) -> Link:
     """The keys ``candidate`` links to, best first, and the step that found them.
 
+    Step 1 is left out when ``closing_references`` is false: a tracker whose tickets
+    the reference's number does not name — jira, which reads a bare number at its
+    issue endpoint as an issue's id — links by its patterns alone.
+
     Raises :class:`LinkAmbiguous` when the regex step counts several distinct keys —
     the keys left after ``project_keys`` kept only the ones of a listed project."""
-    closing = _closing_keys(candidate)
+    closing = _closing_keys(candidate) if closing_references else ()
     if closing:  # step 1 wins; the regexes are not consulted at all. G17: one ticket per
         # record, so several closing references pick the first in scan order, and the
         # rest are dropped rather than aggregated.
@@ -161,9 +168,15 @@ def link_keys(
     *,
     project_keys: Sequence[str] = (),
     link_patterns: Sequence[str] = (),
+    closing_references: bool = True,
 ) -> tuple[str, ...]:
     """The keys ``candidate`` links to, best first; ``()`` when nothing links."""
-    return link(candidate, project_keys=project_keys, link_patterns=link_patterns).keys
+    return link(
+        candidate,
+        project_keys=project_keys,
+        link_patterns=link_patterns,
+        closing_references=closing_references,
+    ).keys
 
 
 def hints_before(
