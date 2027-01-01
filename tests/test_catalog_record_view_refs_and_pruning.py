@@ -126,6 +126,7 @@ def test_the_show_view_names_every_field_under_its_own_key_with_its_own_value(
             "mirror_prefix": "",
         },
         "gates": {
+            "inline_tests": [],
             "g1_oracle": True,
             "g2_pre_fix_failure": True,
             "g3_flake_runs": 3,

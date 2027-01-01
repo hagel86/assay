@@ -34,10 +34,9 @@ def expected_key(*fields: str) -> str:
     return digest.hexdigest()
 
 
-# the key of the entry most tests use, spelled by the documented composition itself so
-# the module imports before the code under test exists; the fourth field is the mirror
-# the build was made under, empty where none was
-KEY = expected_key("payments-core", "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16, "")
+# the key of the entry most tests use: put and get take any string, so it is spelled by
+# the documented composition over the three fields every key names
+KEY = expected_key("payments-core", "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16)
 
 
 def put(cache: ImageCache, key: str = KEY, image: str = DIGEST) -> None:
@@ -48,15 +47,18 @@ def put(cache: ImageCache, key: str = KEY, image: str = DIGEST) -> None:
 
 
 def test_the_key_is_the_sha256_of_the_length_prefixed_fields() -> None:
-    assert image_key("a", "b", "c") == expected_key("a", "b", "c", "")
-    assert image_key("a", "b", "c", mirror="m") == expected_key("a", "b", "c", "m")
+    assert image_key("a", "b", "c") == expected_key("a", "b", "c", "", "")
+    # the fourth field is the image an overlay was installed over, the fifth the mirror
+    assert image_key("a", "b", "c", base="d") == expected_key("a", "b", "c", "d", "")
+    assert image_key("a", "b", "c", mirror="m") == expected_key("a", "b", "c", "", "m")
+    assert image_key("a", "b", "c", base="d", mirror="m") == expected_key("a", "b", "c", "d", "m")
 
 
 def test_the_key_matches_a_fixed_vector() -> None:
     # Computed once from the composition and hard-coded, so a change to the field order,
     # the length prefix or the encoding cannot pass silently.
     assert image_key("a" * 40, "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16) == (
-        "34c92c2ff1e9ae2a15fb955a45b559c29739d8ce2d97ebd9cd20bdb83119538c"
+        "5e342b02748ca9e84a400917db5fcac50af6b75344b6d525e63a0f2f66bdadb1"
     )
     # a build made with another mirror is another image, so its key is another key
     assert image_key(
@@ -71,6 +73,20 @@ def test_the_key_changes_when_any_field_changes(changed: int) -> None:
     fields[changed] += "!"
 
     assert image_key(*fields) != before
+
+
+def test_the_base_moves_the_key() -> None:
+    """An overlaid image keys on the image it was installed over: the same lock over
+    another image is another key, and a recipe's own image names no base."""
+    source, ref, lock = "payments-core", "sha256:" + "ab12" * 16, "sha256:" + "cd34" * 16
+
+    # a recipe's own image is the fourth field, empty, the mirror after it
+    assert image_key(source, ref, lock) == expected_key(source, ref, lock, "", "")
+    assert image_key(source, ref, lock, base=OTHER) != image_key(source, ref, lock)
+    assert image_key(source, ref, lock, base=OTHER) != image_key(source, ref, lock, base=DIGEST)
+    assert image_key(source, ref, lock, base="") == image_key(source, ref, lock)
+    # the base and the mirror are two fields: the same text in one is not the other
+    assert image_key(source, ref, lock, base=OTHER) != image_key(source, ref, lock, mirror=OTHER)
 
 
 @pytest.mark.parametrize(

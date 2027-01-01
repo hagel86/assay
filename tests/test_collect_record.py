@@ -514,9 +514,11 @@ def run_assemble(
     validation: Validated | None = None,
     base_commit: str = BASE,
     gold_binaries: Sequence[Fetched] = (),
+    inline_tests: Sequence[str] = (),
 ) -> TaskRecord | Decision:
     return assemble(
         catalog,
+        inline_tests=inline_tests,
         effective=effective or make_effective(),
         pull=pull or make_pull(),
         base_commit=base_commit,
@@ -867,6 +869,51 @@ def test_assembling_an_auto_admitted_record_again_changes_nothing(tmp_path: Path
 
         assert again == first
         assert again.admission_status is AdmissionStatus.ADMITTED
+
+
+# --- a gold patch that holds a test (COLLECTOR 5.3): never auto-admitted, paths on the record
+
+
+def test_a_record_whose_gold_patch_holds_a_test_is_never_auto_admitted(
+    catalog: FileCatalog,
+) -> None:
+    # review.required false and mode auto admit everything else; a flagged one waits,
+    # with no tier until a reviewer decides.
+    effective = make_effective(ReviewConfig(required=False, mode="auto"))
+
+    record = assembled(
+        run_assemble(catalog, effective=effective, inline_tests=("src/b.py", "src/a.py"))
+    )
+
+    assert record.admission_status is AdmissionStatus.PENDING_REVIEW
+    assert record.rejection_code is None
+    assert record.verification_tier is None
+    assert record.inline_tests == ("src/a.py", "src/b.py")  # sorted, whatever the patch order was
+
+
+def test_a_clean_record_still_carries_no_inline_tests(catalog: FileCatalog) -> None:
+    record = assembled(run_assemble(catalog))
+
+    assert record.inline_tests == ()
+
+
+def test_a_flagged_record_s_content_hash_covers_the_patches_alone(catalog: FileCatalog) -> None:
+    record = assembled(run_assemble(catalog, inline_tests=("src/a.py",)))
+
+    assert record.content_hash == content_hash(BASE, TEST_PATCH, GOLD_PATCH)
+
+
+def test_assembling_a_flagged_record_again_changes_nothing(tmp_path: Path) -> None:
+    clock = Clock()
+    with FileCatalog(tmp_path, clock=clock) as catalog:
+        first = assembled(run_assemble(catalog, inline_tests=("src/a.py",)))
+        clock.now = START + timedelta(hours=3)
+
+        again = assembled(run_assemble(catalog, inline_tests=("src/a.py",)))
+
+        assert again == first
+        assert (again.collected_at, again.updated_at) == (START, START)
+        assert catalog.get_record(first.task_id) == first
 
 
 @pytest.mark.parametrize(

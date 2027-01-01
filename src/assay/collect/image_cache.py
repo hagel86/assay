@@ -53,14 +53,23 @@ def image_cache_dir(catalog_root: Path) -> Path:
     return Path(catalog_root) / CACHE_DIR
 
 
-def image_key(source_id: str, dockerfile_ref: str, lock_digest: str, *, mirror: str = "") -> str:
-    """The cache key of one image: the SHA-256 of the strings, each length-prefixed
+def image_key(
+    source_id: str,
+    dockerfile_ref: str,
+    lock_digest: str,
+    *,
+    base: str = "",
+    mirror: str = "",
+) -> str:
+    """The cache key of one image: the SHA-256 of the five strings, each length-prefixed
     so field borders cannot blur — the source's id, the recipe content reference or the
     prebuilt image's digest, the third key: the staged context's digest for a recipe's
-    own image, the dependency lock digest for an overlaid one — and the mirror prefix a
-    build was made under, since a build made with another mirror is another image."""
+    own image, the dependency lock digest for an overlaid one — and the image an
+    overlaid one was installed over (``""`` for a recipe's own image: the same lock over
+    a rebuilt recipe image is another overlay), and the mirror prefix the build or the
+    install stood under, since a build made with another mirror is another image."""
     digest = hashlib.sha256()
-    for field in (source_id, dockerfile_ref, lock_digest, mirror):
+    for field in (source_id, dockerfile_ref, lock_digest, base, mirror):
         data = field.encode()
         digest.update(len(data).to_bytes(8) + data)
     return digest.hexdigest()

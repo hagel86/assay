@@ -2,11 +2,13 @@
 
 A candidate whose source names a setup has its dependencies installed in a container of
 the source's image before any validation run: the container is committed and the
-committed digest is what the validation runs in and the record pins. One lock digest is
-one install; a changed lock file installs again; a failing install on a Dockerfile
-source rebuilds the recipe image and tries once more, and a second failure (or any
-failure on a prebuilt image) rejects the candidate as ``env_install``. A source without
-a setup calls no overlay, and its record is the record ``main`` writes.
+committed digest is what the validation runs in and the record pins. The install reads
+a copy of the candidate's own commit, never the base checkout. One lock digest is one
+install, keyed beside the image it was installed over; a changed lock file installs
+again, and a commit that names no lock file is cached nowhere; a failing install on a
+Dockerfile source rebuilds the recipe image and tries once more, and a second failure
+(or any failure on a prebuilt image) rejects the candidate as ``env_install``. A source
+without a setup calls no overlay, and its record is the record ``main`` writes.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import hashlib
 import re
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -48,6 +51,11 @@ COMMITTED2 = "sha256:" + "5e7e" * 16
 BUILT2 = "sha256:" + "b31d" * 16
 OK = (0, "", "")
 FAILURE = (1, "ERROR: pip could not reach the mirror", "")
+LOCK = "requests==2.31.0\n"
+POETRY_LOCK = "lock-version = '2.0'\n"
+# Dependency files under no lock-file spelling: a commit holding either names no lock
+REQUIREMENTS = "requests==2.32.0\n"
+SETUP_PY = "install_requires=['flask==3.0.0']\n"
 
 
 def make_effective(
@@ -237,13 +245,75 @@ def hand_context_digest(recipe_dir: Path) -> str:
     return "sha256:" + digest.hexdigest()
 
 
+def overlay_key(source_id: str, ref: str, lock: str, base: str, mirror: str = "") -> str:
+    """The key an overlaid image is stored under, as the image cache documents it: the
+    source's id, the recipe reference, the lock digest, the image the overlay was
+    installed over and the mirror prefix, each length-prefixed — composed here, not
+    through ``image_key``."""
+    digest = hashlib.sha256()
+    for field in (source_id, ref, lock, base, mirror):
+        data = field.encode("utf-8")
+        digest.update(len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
+
+
+def lock_of(text: str) -> str:
+    """The lock digest of a commit whose ``requirements.lock`` holds ``text``."""
+    return hand_lock_digest([("requirements.lock", text.encode("utf-8"))])
+
+
+def with_lock(number: int, lock: str = LOCK) -> dict[str, str]:
+    """The files of a pull that carries ``requirements.lock`` beside its own test."""
+    return {f"tests/test_n{number}.py": "def test_it(): ...\n", "requirements.lock": lock}
+
+
+def mounted_tree(call: DockerCall) -> Path:
+    """The tree a ``docker create`` call mounted at ``/work``."""
+    mounted = next(arg for arg in call.argv if arg.endswith(":/work"))
+    return Path(mounted[: -len(":/work")])
+
+
+def _files(tree: Path) -> list[str]:
+    return sorted(path.name for path in tree.iterdir())
+
+
+@dataclass
+class _Install:
+    """What one install container found at its ``create``: the tree mounted at ``/work``
+    and what it held — and, once the install wrote a file into it, what each of the
+    candidate's three trees held before and after."""
+
+    work: Path
+    at_work: list[str]
+    before: dict[str, list[str]]
+    after: dict[str, list[str]]
+
+
+def _watched(installs: list[_Install]) -> Callable[[DockerCall], None]:
+    """A hook for ``docker create`` that records what the install container sees, the
+    way an install that writes into ``/work`` would find it."""
+
+    def what_it_sees(call: DockerCall) -> None:
+        if call.argv[1] != "create":
+            return
+        work = mounted_tree(call)
+        trees = {name: work.parent / name for name in ("base", "with_tests", "with_fix")}
+        before = {name: _files(tree) for name, tree in trees.items()}
+        at_work = _files(work)
+        (work / "written-by-the-install.txt").write_text("installed\n", encoding="utf-8")
+        after = {name: _files(tree) for name, tree in trees.items()}
+        installs.append(_Install(work, at_work, before, after))
+
+    return what_it_sees
+
+
 # --- the happy path ------------------------------------------------------------------
 
 
 def test_a_setup_candidate_validates_in_and_pins_the_committed_image(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
+    history.land(1, with_lock(1))
     fake = overlay_fake([OK], committed=[COMMITTED])
     runner = FakeTestRunner(good(1))
     journal = RunJournal(tmp_path / "journal", "run-1")
@@ -255,13 +325,13 @@ def test_a_setup_candidate_validates_in_and_pins_the_committed_image(
     record = record_of(catalog, 1)
     assert record.environment.image_digest == COMMITTED
     assert record.environment.setup == SETUP
-    assert record.environment.lock_digest == ""
-    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    assert record.environment.lock_digest == lock_of(LOCK)
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE))
     assert entry is not None
     assert entry.image == COMMITTED
     assert entry.how == "overlaid"
     assert entry.command == SETUP
-    assert entry.lock_digest == ""
+    assert entry.lock_digest == lock_of(LOCK)
     kinds = [str(event["kind"]) for event in journal_of(tmp_path)]
     assert "image_overlaid" in kinds, kinds
     create = fake.calls[0]
@@ -273,8 +343,8 @@ def test_a_setup_candidate_validates_in_and_pins_the_committed_image(
 def test_two_candidates_with_one_lock_digest_run_the_overlay_once(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
-    history.land(2)
+    history.land(1, with_lock(1))
+    history.land(2)  # the second commit holds the first's lock file, unchanged
     fake = overlay_fake([OK], committed=[COMMITTED])
 
     # the daemon answers an inspect for the entry's own digest and for nothing else:
@@ -313,27 +383,170 @@ def test_two_candidates_with_one_lock_digest_run_the_overlay_once(
 def test_a_changed_lock_file_installs_again_under_another_key(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
-    history.land(
-        2,
-        {
-            "tests/test_n2.py": "def test_it(): ...\n",
-            "requirements.lock": "requests==2.31.0\n",
-        },
-    )
+    history.land(1, with_lock(1))
+    # pull 2 lands a second lock file beside the first: the commit's lock digest moves
+    history.land(2, {"tests/test_n2.py": "def test_it(): ...\n", "poetry.lock": POETRY_LOCK})
     fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2])
     runner = FakeTestRunner(good(1) + good(2))
 
     _result, images = run_overlay_source(tmp_path, catalog, history, runner, fake)
 
-    lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
+    first_lock = lock_of(LOCK)
+    lock = hand_lock_digest(
+        [("poetry.lock", POETRY_LOCK.encode("utf-8")), ("requirements.lock", LOCK.encode("utf-8"))]
+    )
     second = record_of(catalog, 2)
     assert second.environment.image_digest == COMMITTED2
     assert second.environment.lock_digest == lock
-    first_entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    first_entry = images.get(overlay_key(SOURCE_ID, IMAGE, first_lock, IMAGE))
     assert first_entry is not None and first_entry.image == COMMITTED
-    second_entry = images.get(image_key(SOURCE_ID, IMAGE, lock))
+    second_entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock, IMAGE))
     assert second_entry is not None and second_entry.image == COMMITTED2
+
+
+def test_the_install_reads_the_candidate_s_own_commit_and_leaves_the_trees_as_they_were(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The install reads a copy of tree C — the candidate's own commit, the lock file
+    its entry is keyed by — and never tree A: what it writes into ``/work`` reaches
+    none of the three trees a validation runs over."""
+    history.land(2, with_lock(2, lock="requests==2.32.0\n"))
+    installs: list[_Install] = []
+    fake = overlay_fake([OK], committed=[COMMITTED], on_call={"create": _watched(installs)})
+
+    _result, images = run_overlay_source(tmp_path, catalog, history, FakeTestRunner(good(2)), fake)
+
+    assert len(installs) == 1
+    seen = installs[0]
+    # the pull's own lock file is at /work, where tree A never had it
+    assert seen.at_work == ["README.md", "requirements.lock", "tests"]
+    assert seen.before["base"] == ["README.md"]
+    assert seen.work == tmp_path / "work" / "2" / "install"
+    # the install wrote into /work; A, B and C are what they were
+    assert seen.after == seen.before
+    # the entry under the candidate's lock digest is the one install that read that lock
+    lock = lock_of("requests==2.32.0\n")
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock, IMAGE))
+    assert entry is not None and entry.image == COMMITTED
+    record = record_of(catalog, 2).environment
+    assert (record.image_digest, record.lock_digest) == (COMMITTED, lock)
+
+
+def test_two_pulls_without_a_lock_file_do_not_share_one_overlay(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """A commit that names no lock-file spelling has no digest another commit could
+    share: each pull installs over its own tree — reading its own dependency file —
+    and pins the image made for it, never the first pull's."""
+    history.land(2, {"tests/test_n2.py": "def test_it(): ...\n", "requirements.txt": REQUIREMENTS})
+    history.land(3, {"tests/test_n3.py": "def test_it(): ...\n", "setup.py": SETUP_PY})
+    installs: list[_Install] = []
+    # the daemon would answer for the first pull's image, were a shared entry asked for
+    fake = overlay_fake(
+        [OK, OK],
+        committed=[COMMITTED, COMMITTED2],
+        presence=[COMMITTED],
+        on_call={"create": _watched(installs)},
+    )
+    runner = FakeTestRunner(good(2) + good(3))
+
+    result, _images = run_overlay_source(tmp_path, catalog, history, runner, fake)
+
+    assert result.records == ("github:acme/payments-core:2", "github:acme/payments-core:3")
+    assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
+    assert [seen.at_work for seen in installs] == [
+        ["README.md", "requirements.txt", "tests"],
+        ["README.md", "requirements.txt", "setup.py", "tests"],
+    ]
+    pinned = [record_of(catalog, number).environment for number in (2, 3)]
+    assert [environment.image_digest for environment in pinned] == [COMMITTED, COMMITTED2]
+    assert [environment.lock_digest for environment in pinned] == ["", ""]
+
+
+# --- what an overlay is keyed by -----------------------------------------------------
+
+
+def test_an_overlay_is_never_reused_over_another_recipe_image(tmp_path: Path) -> None:
+    """The key names the image the overlay was installed over. A recipe image rebuilt
+    after a ``COPY``'d file changed is another image under the same recipe text: the
+    same lock digest over it is a miss, and the install runs over the new image."""
+    tree = tmp_path / "trees" / "one"
+    tree.mkdir(parents=True)
+    (tree / "requirements.lock").write_text(LOCK, encoding="utf-8")
+    images = ImageCache(tmp_path / "images")
+    first_image, second_image = "sha256:" + "11" * 32, "sha256:" + "22" * 32
+    recipe_ref = "sha256:" + "ab" * 32  # the recipe's text, the same for both builds
+    first = overlay_fake([OK], committed=[COMMITTED])
+    # the daemon still holds the first overlay: a lookup that named only the lock hits it
+    second = overlay_fake([OK], committed=[COMMITTED2], presence=[COMMITTED])
+
+    digest, _lock, _frozen = install_overlay(
+        make_effective(SETUP).source,
+        image_digest=first_image,
+        dockerfile_ref=recipe_ref,
+        tree=tree,
+        cache=images,
+        process=first,
+        recipe=None,
+        journal=None,
+        put_blob=lambda data: "sha256:" + "feed" * 8,
+    )
+    again, _lock, _frozen = install_overlay(
+        make_effective(SETUP).source,
+        image_digest=second_image,
+        dockerfile_ref=recipe_ref,
+        tree=tree,
+        cache=images,
+        process=second,
+        recipe=None,
+        journal=None,
+        put_blob=lambda data: "sha256:" + "feed" * 8,
+    )
+
+    assert (digest, again) == (COMMITTED, COMMITTED2)
+    created = [call for call in second.calls if call.argv[1] == "create"]
+    assert len(created) == 1 and second_image in created[0].argv, second.calls
+    lock = lock_of(LOCK)
+    over_first = images.get(overlay_key(SOURCE_ID, recipe_ref, lock, first_image))
+    over_second = images.get(overlay_key(SOURCE_ID, recipe_ref, lock, second_image))
+    assert over_first is not None and over_first.image == COMMITTED
+    assert over_second is not None and over_second.image == COMMITTED2
+
+
+def test_a_tree_that_names_no_lock_file_is_cached_nowhere(tmp_path: Path) -> None:
+    """A commit that names no lock-file spelling says nothing another commit could
+    share. The entry that stands under the empty lock digest is neither read nor
+    rewritten: the install runs, and nothing is stored for the tree."""
+    tree = tmp_path / "trees" / "one"
+    tree.mkdir(parents=True)
+    (tree / "setup.py").write_text(SETUP_PY, encoding="utf-8")
+    images = ImageCache(tmp_path / "images")
+    standing = overlay_key(SOURCE_ID, IMAGE, "", IMAGE)
+    images.put(standing, image=COMMITTED, how="overlaid", command=SETUP)
+    # the daemon would answer for that image, where anything asked
+    fake = overlay_fake([OK], committed=[COMMITTED2], presence=[COMMITTED])
+
+    digest, lock, frozen = install_overlay(
+        make_effective(SETUP).source,
+        image_digest=IMAGE,
+        dockerfile_ref=IMAGE,
+        tree=tree,
+        cache=images,
+        process=fake,
+        recipe=None,
+        journal=None,
+        put_blob=lambda data: "sha256:" + "feed" * 8,
+    )
+
+    assert (digest, lock, frozen) == (COMMITTED2, "", None)
+    # installed from the image the run handed in; the cache was not asked
+    assert [call.argv[1] for call in fake.calls] == ["create", "start", "commit", "rm"], fake.calls
+    assert IMAGE in fake.calls[0].argv
+    assert [path.name for path in (tmp_path / "images").glob("*.json")] == [f"{standing}.json"], (
+        "an overlay of a tree that names no lock file was stored"
+    )
+    kept = images.get(standing)
+    assert kept is not None and kept.image == COMMITTED
 
 
 # --- the cheap path failing ----------------------------------------------------------
@@ -345,12 +558,12 @@ def test_a_mirror_placeholder_in_the_setup_does_not_defeat_the_hit(
     """The overlay's hit compares the words the install ran with: the ``{mirror}`` a
     mirror fills into the setup is stored filled, so the second candidate's words
     match the entry the first made and the overlay runs once for the two."""
-    history.land(1)
-    history.land(2)
+    history.land(1, with_lock(1))
+    history.land(2)  # the second commit holds the first's lock file, unchanged
     fake = overlay_fake([OK], committed=[COMMITTED], presence=[COMMITTED])
     runner = FakeTestRunner(good(1) + good(2))
 
-    _result, _images = run_overlay_source(
+    _result, images = run_overlay_source(
         tmp_path,
         catalog,
         history,
@@ -363,6 +576,11 @@ def test_a_mirror_placeholder_in_the_setup_does_not_defeat_the_hit(
     # one install for the two candidates: the second's words match the entry the
     # first stored, placeholder filled and all
     assert [call.argv[1] for call in fake.calls].count("create") == 1, fake.calls
+    entry = images.get(
+        overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE, "https://mirror.example.invalid/")
+    )
+    assert entry is not None, "no entry stands under the mirror the install was made under"
+    assert entry.command == ("pip", "install", "--index-url", "https://mirror.example.invalid/")
 
 
 def test_a_failing_overlay_on_a_recipe_source_rebuilds_and_tries_once_more(
@@ -398,6 +616,32 @@ def test_a_failing_overlay_on_a_recipe_source_rebuilds_and_tries_once_more(
     )
     assert recipe_entry is not None and recipe_entry.image == BUILT2
     assert recipe_entry.how == "built"
+
+
+def test_an_overlay_installed_over_the_rebuilt_image_is_keyed_by_that_image(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """The install that follows a rebuild stands over the rebuilt image, and its entry
+    says so: a later run finds it from that image, and it never stands in for an
+    overlay over the image the rebuild replaced."""
+    history.land(1, with_lock(1))
+    recipe = recipe_for(tmp_path)
+    fake = overlay_fake([FAILURE, OK], builds=[BUILT2], committed=[COMMITTED])
+
+    _result, images = run_overlay_source(
+        tmp_path,
+        catalog,
+        history,
+        FakeTestRunner(good(1)),
+        fake,
+        dockerfile=True,
+        recipe=recipe,
+        dockerfile_ref=recipe.content_ref,
+    )
+
+    over_rebuilt = images.get(overlay_key(SOURCE_ID, recipe.content_ref, lock_of(LOCK), BUILT2))
+    assert over_rebuilt is not None and over_rebuilt.image == COMMITTED, fake.calls
+    assert images.get(overlay_key(SOURCE_ID, recipe.content_ref, lock_of(LOCK), IMAGE)) is None
 
 
 def test_a_second_failure_rejects_env_install_with_the_tail_and_no_record(
@@ -477,7 +721,7 @@ def test_the_journal_names_the_images_with_their_fields(
 ) -> None:
     """The journal's image events carry the source and the digest each names: an
     argument dropped from an event call lands nowhere else."""
-    history.land(1)
+    history.land(1, with_lock(1))
     recipe = recipe_for(tmp_path)
     journal = RunJournal(tmp_path / "journal", "run-1")
     fake = overlay_fake([OK], committed=[COMMITTED], builds=[BUILT2])
@@ -548,7 +792,6 @@ def test_a_rebuild_stages_as_the_first_build_did(
         image_digest=IMAGE,
         dockerfile_ref=IMAGE,
         tree=tree,
-        lock_tree=tree,
         cache=ImageCache(tmp_path / "images"),
         process=fake,
         recipe=recipe,
@@ -733,7 +976,7 @@ def freeze_fake(committed: str, *, frozen: str = "", fail: bool = False) -> Fake
 def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
+    history.land(1, with_lock(1))
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\nother==2.0\n")
     runner = FakeTestRunner(good(1))
 
@@ -741,7 +984,7 @@ def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
         tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
     )
 
-    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE))
     assert entry is not None
     assert entry.frozen_lock_ref is not None
     stored = catalog.get_blob(entry.frozen_lock_ref)
@@ -759,8 +1002,8 @@ def test_a_freeze_runs_in_the_committed_image_and_its_output_is_stored(
 def test_two_candidates_with_one_lock_digest_freeze_once(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
-    history.land(2)
+    history.land(1, with_lock(1))
+    history.land(2)  # the second commit holds the first's lock file, unchanged
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
     runner = FakeTestRunner(good(1) + good(2))
 
@@ -786,7 +1029,7 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
     how: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    history.land(1)
+    history.land(1, with_lock(1))
     if how == "empty":
         fake = freeze_fake(COMMITTED, frozen="")
     elif how == "failing":
@@ -803,7 +1046,7 @@ def test_a_freeze_that_does_not_end_well_leaves_no_reference_and_admits(
     )
     said = capsys.readouterr().err
 
-    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE))
     assert entry is not None and entry.frozen_lock_ref is None
     assert record_of(catalog, 1).environment.frozen_lock_ref is None
     assert "freeze" in said, said
@@ -828,7 +1071,7 @@ def test_a_freeze_printing_the_whole_cap_is_kept(
 ) -> None:
     """The cap excludes: a freeze printing exactly FREEZE_MAX_BYTES is a frozen lock
     like any other — only more than the cap is refused."""
-    history.land(1)
+    history.land(1, with_lock(1))
     fake = freeze_fake(COMMITTED, frozen="x" * (5 * 1024 * 1024))
     runner = FakeTestRunner(good(1))
 
@@ -836,9 +1079,31 @@ def test_a_freeze_printing_the_whole_cap_is_kept(
         tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
     )
 
-    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE))
     assert entry is not None and entry.frozen_lock_ref is not None
     assert catalog.get_blob(entry.frozen_lock_ref) == b"x" * (5 * 1024 * 1024)
+
+
+def test_a_freeze_of_a_commit_that_names_no_lock_file_is_kept_on_the_record_alone(
+    tmp_path: Path, catalog: FileCatalog, history: History
+) -> None:
+    """A commit that names no lock file stores no cache entry, so the frozen lock's
+    reference has the record alone to land in — and it lands there, the blob beside
+    it, while no entry is written for the commit."""
+    history.land(1)
+    fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
+    runner = FakeTestRunner(good(1))
+
+    _result, _images = run_overlay_source(
+        tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
+    )
+
+    frozen = record_of(catalog, 1).environment.frozen_lock_ref
+    assert frozen is not None, "the frozen lock's reference is not on the record"
+    assert catalog.get_blob(frozen) == b"pkg==1.0\n"
+    assert [path.name for path in (tmp_path / "images").glob("*.json")] == [], (
+        "an entry was stored for a commit that names no lock file"
+    )
 
 
 def test_the_record_carries_the_mirror_prefix(
@@ -938,7 +1203,7 @@ def test_a_frozen_lock_whose_blob_is_gone_is_a_refusal(
 ) -> None:
     """The reference a record carries names a blob the catalog holds; a blob that has
     gone is the same refusal a gone record is, said on stderr and answered 1."""
-    history.land(1)
+    history.land(1, with_lock(1))
     fake = freeze_fake(COMMITTED, frozen="pkg==1.0\n")
     runner = FakeTestRunner(good(1))
 
@@ -946,7 +1211,7 @@ def test_a_frozen_lock_whose_blob_is_gone_is_a_refusal(
         tmp_path, catalog, history, runner, fake, setup=SETUP, freeze=("pip", "freeze")
     )
 
-    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE))
     assert entry is not None and entry.frozen_lock_ref is not None
     catalog._blobs._path(entry.frozen_lock_ref.removeprefix("sha256:")).unlink()
 
@@ -1036,7 +1301,6 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
             image_digest=IMAGE,
             dockerfile_ref=IMAGE,
             tree=trees[name],
-            lock_tree=trees[name],
             cache=images,
             process=daemon,
             recipe=None,
@@ -1056,8 +1320,8 @@ def test_two_overlays_of_one_source_each_read_back_their_own_commit(
     assert first != second, (first, second, daemon.commits)
     lock_one = hand_lock_digest([("requirements.lock", b"requests==1.0\n")])
     lock_two = hand_lock_digest([("requirements.lock", b"requests==2.0\n")])
-    entry_one = images.get(image_key(SOURCE_ID, IMAGE, lock_one))
-    entry_two = images.get(image_key(SOURCE_ID, IMAGE, lock_two))
+    entry_one = images.get(overlay_key(SOURCE_ID, IMAGE, lock_one, IMAGE))
+    entry_two = images.get(overlay_key(SOURCE_ID, IMAGE, lock_two, IMAGE))
     # the two trees are two lock trees, so two keys — and neither names the other's image
     assert entry_one is not None and entry_two is not None
     assert {entry_one.image, entry_two.image} == {first, second}
@@ -1067,7 +1331,7 @@ def test_a_retry_s_tail_names_no_secret(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
     """The retry's own tail is scrubbed of the secrets the source resolved. Kills
-    ``assay.collect.environment.x_install_overlay__mutmut_81``."""
+    ``assay.collect.environment.x_install_overlay__mutmut_86``."""
     history.land(1)
     recipe = recipe_for(tmp_path)
     secret = "tok-retry-7k2mBv8"
@@ -1129,7 +1393,6 @@ def test_the_overlay_keys_on_the_mirror(tmp_path: Path) -> None:
         image_digest=IMAGE,
         dockerfile_ref=IMAGE,
         tree=tree,
-        lock_tree=tree,
         cache=images,
         process=fake,
         recipe=None,
@@ -1141,7 +1404,6 @@ def test_the_overlay_keys_on_the_mirror(tmp_path: Path) -> None:
         image_digest=IMAGE,
         dockerfile_ref=IMAGE,
         tree=tree,
-        lock_tree=tree,
         cache=images,
         process=fake,
         recipe=None,
@@ -1151,12 +1413,22 @@ def test_the_overlay_keys_on_the_mirror(tmp_path: Path) -> None:
 
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
     assert (first, second) == (COMMITTED, COMMITTED2)
+    # each install is stored under its own mirror, beside the image it stood on
+    lock = lock_of("requests==2.31.0\n")
+    under_one = images.get(
+        overlay_key(SOURCE_ID, IMAGE, lock, IMAGE, "https://one.example.invalid/")
+    )
+    under_two = images.get(
+        overlay_key(SOURCE_ID, IMAGE, lock, IMAGE, "https://two.example.invalid/")
+    )
+    assert under_one is not None and under_one.image == COMMITTED
+    assert under_two is not None and under_two.image == COMMITTED2
 
 
 def test_the_entry_of_a_dockerfile_source_keys_on_the_recipe_ref(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
+    history.land(1, with_lock(1))
     recipe = recipe_for(tmp_path)
     fake = overlay_fake([OK], committed=[COMMITTED])
     runner = FakeTestRunner(good(1))
@@ -1172,10 +1444,10 @@ def test_the_entry_of_a_dockerfile_source_keys_on_the_recipe_ref(
         dockerfile_ref=recipe.content_ref,
     )
 
-    lock = ""  # the pulled tree holds no lock file
-    entry = images.get(image_key(SOURCE_ID, recipe.content_ref, lock))
+    lock = lock_of(LOCK)
+    entry = images.get(overlay_key(SOURCE_ID, recipe.content_ref, lock, IMAGE))
     assert entry is not None and entry.image == COMMITTED
-    assert images.get(image_key(SOURCE_ID, IMAGE, lock)) is None
+    assert images.get(overlay_key(SOURCE_ID, IMAGE, lock, IMAGE)) is None
 
 
 def test_a_lockfiles_glob_moves_the_lock_digest(
@@ -1184,7 +1456,7 @@ def test_a_lockfiles_glob_moves_the_lock_digest(
     fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2])
     runner = FakeTestRunner(good(1) + good(9))
 
-    history.land(1)
+    history.land(1, with_lock(1))
     history.land(9, {"tests/test_n9.py": "def test_it(): ...\n", "vendor/conan.lock": "pkgs\n"})
     _result, images = run_overlay_source(
         tmp_path,
@@ -1196,9 +1468,18 @@ def test_a_lockfiles_glob_moves_the_lock_digest(
         lockfiles=["vendor/*.lock"],
     )
 
-    plain = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    # the two commits hold one known lock; the glob names the vendor lock the second
+    # adds, so its digest moves and its image is stored under another key
+    plain = images.get(overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE))
     extra = images.get(
-        image_key(SOURCE_ID, IMAGE, hand_lock_digest([("vendor/conan.lock", b"pkgs\n")]))
+        overlay_key(
+            SOURCE_ID,
+            IMAGE,
+            hand_lock_digest(
+                [("requirements.lock", LOCK.encode("utf-8")), ("vendor/conan.lock", b"pkgs\n")]
+            ),
+            IMAGE,
+        )
     )
     assert plain is not None and plain.image == COMMITTED
     assert extra is not None and extra.image == COMMITTED2
@@ -1207,14 +1488,15 @@ def test_a_lockfiles_glob_moves_the_lock_digest(
 def test_a_hit_whose_stored_command_differs_is_not_reused(
     tmp_path: Path, catalog: FileCatalog, history: History
 ) -> None:
-    history.land(1)
+    history.land(1, with_lock(1))
     fake = overlay_fake([OK, OK], committed=[COMMITTED, COMMITTED2], presence=[COMMITTED])
     runner = FakeTestRunner(good(1) + good(2))
 
     _result, images = run_overlay_source(
         tmp_path, catalog, history, runner, fake, setup=("pip", "install", "-e", ".")
     )
-    first = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    key = overlay_key(SOURCE_ID, IMAGE, lock_of(LOCK), IMAGE)
+    first = images.get(key)
     assert first is not None and first.command == ("pip", "install", "-e", ".")
 
     # pull 2 lands afterwards, holds the same lock set, and the source's setup changed
@@ -1226,7 +1508,7 @@ def test_a_hit_whose_stored_command_differs_is_not_reused(
     )
 
     assert [call.argv[1] for call in fake.calls].count("create") == 2, fake.calls
-    entry = images.get(image_key(SOURCE_ID, IMAGE, ""))
+    entry = images.get(key)
     assert entry is not None and entry.command == ("pip", "install", ".[fast]")
 
 
@@ -1318,11 +1600,11 @@ def test_a_hit_with_a_freeze_and_no_reference_freezes_then(tmp_path: Path) -> No
     image — the cached digest, the tree, the mirror-filled words, an env with no
     credential in it — and rewrites the entry with the reference under the key it
     was found at, every field as it was beside the new one. Kills the reuse-path
-    freeze call's mutants (``x_install_overlay__mutmut_42`` to ``_56``) and the
-    re-put's (``_57`` to ``_67``)."""
+    freeze call's mutants (``x_install_overlay__mutmut_46`` to ``_60``) and the
+    re-put's (``_61`` to ``_71``)."""
     mirror = "https://mirror.example.invalid/"
     lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
-    key = image_key(SOURCE_ID, IMAGE, lock, mirror=mirror)
+    key = overlay_key(SOURCE_ID, IMAGE, lock, IMAGE, mirror)
     images = ImageCache(tmp_path / "images")
     images.put(key, image=COMMITTED, how="overlaid", command=SETUP, lock_digest=lock)
     tree = tmp_path / "trees" / "one"
@@ -1355,7 +1637,6 @@ def test_a_hit_with_a_freeze_and_no_reference_freezes_then(tmp_path: Path) -> No
         image_digest=IMAGE,
         dockerfile_ref=IMAGE,
         tree=tree,
-        lock_tree=tree,
         cache=images,
         process=fake,
         secrets=("%freeze-secret%",),
@@ -1386,7 +1667,7 @@ def test_a_miss_with_a_freeze_stores_the_lock_digest_it_made(
 ) -> None:
     """A miss installs, and the entry it stores carries the lock digest the overlay
     was made for beside the frozen lock's reference. Kills
-    ``assay.collect.environment.x_install_overlay__mutmut_157``."""
+    ``assay.collect.environment.x_install_overlay__mutmut_159``."""
     history.land(
         1,
         {
@@ -1411,7 +1692,7 @@ def test_a_miss_with_a_freeze_stores_the_lock_digest_it_made(
     )
     journal.close()
     lock = hand_lock_digest([("requirements.lock", b"requests==2.31.0\n")])
-    entry = images.get(image_key(SOURCE_ID, IMAGE, lock))
+    entry = images.get(overlay_key(SOURCE_ID, IMAGE, lock, IMAGE))
     assert entry is not None
     assert entry.lock_digest == lock, entry
     assert entry.frozen_lock_ref is not None

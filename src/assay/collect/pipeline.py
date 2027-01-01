@@ -298,8 +298,9 @@ def _take_pull(
     digest when the environment was built from a Dockerfile (None for a prebuilt one).
     ``image_cache`` and ``docker_process`` run the source's ``environment.setup`` overlay
     (COLLECTOR 5.4): the candidate validates in the cached or committed digest the
-    overlay answers, and ``recipe`` is the source's recipe, for the rebuild a failed
-    overlay triggers.
+    overlay answers, the install reading a copy of the candidate's commit tree — made
+    for it, gone once it has run — and ``recipe`` is the source's recipe, for the
+    rebuild a failed overlay triggers.
     ``journal``, when given, records the candidate's start and its decisions. A refusal
     by the validation stores the refusal in one line and every test run made before it,
     its output scrubbed of ``secrets``, under ``log_budget`` bytes of logs in all.
@@ -526,13 +527,18 @@ def _take_pull(
         lock = ""
         frozen = frozen_lock_ref
         if source.environment.setup and image_cache is not None:
+            # The install reads the candidate's own commit — the dependency files its
+            # entry is keyed by — and writes into the tree it reads: it runs over a copy
+            # of tree C, thrown away once the overlay has run, so A, B and C stay as
+            # the patches made them.
+            install_tree = candidate_dir / "install"
             try:
+                shutil.copytree(trees.with_fix, install_tree)
                 run_digest, lock, frozen = install_overlay(
                     source,
                     image_digest=image_digest,
                     dockerfile_ref=(dockerfile_ref if dockerfile_ref is not None else image_digest),
-                    tree=trees.base,
-                    lock_tree=trees.with_fix,
+                    tree=install_tree,
                     cache=image_cache,
                     process=docker_process,
                     secrets=secrets,
@@ -543,6 +549,8 @@ def _take_pull(
             except OverlayRejected as rejected:
                 decide("rejected", "env_install", "validate", rejected.detail)
                 return None, decisions
+            finally:
+                shutil.rmtree(install_tree, ignore_errors=True)
         validation = validate(
             runner,
             image_digest=run_digest,
@@ -567,6 +575,7 @@ def _take_pull(
         first_commit_at = min((commit.author_at for commit in commits), default=None)
     assembled = assemble(
         catalog,
+        inline_tests=split.ambiguous,
         effective=effective,
         pull=pull,
         base_commit=base_commit,
@@ -590,9 +599,15 @@ def _take_pull(
         return None, decisions
     if journal is not None:
         # A flake-pruned record (E7), one with a test excused from B by a build failure,
-        # and one whose statement the pull's own text stood for never auto-admit: each
-        # waits for review, and the funnel counts it there rather than among the admitted.
-        waits = validation.flake_pruned or bool(validation.excused_tests) or statement is not None
+        # one whose statement the pull's own text stood for, and one whose gold patch
+        # holds a test (5.3) never auto-admit: each waits for review, and the funnel
+        # counts it there rather than among the admitted.
+        waits = (
+            validation.flake_pruned
+            or bool(validation.excused_tests)
+            or statement is not None
+            or bool(assembled.inline_tests)
+        )
         outcome = "review" if waits else "admitted"
         journal.candidate_finished(source.id, assembled.task_id, outcome, None, None)
     return assembled.task_id, decisions

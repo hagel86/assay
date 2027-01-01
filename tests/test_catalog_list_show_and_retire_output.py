@@ -45,6 +45,7 @@ def _show_block(record: TaskRecord) -> str:
     return (
         f"{record.task_id}: admitted, tenant payments, visibility private\n"
         "gates: g1 True, g2 True, g3 3, g4 not_run, leak flags -\n"
+        "tests inside the gold patch: -\n"
         "fail_to_pass: 1 test(s), pass_to_pass: 1 test(s)\n"
         "verification_tier: -\n"
         f"blobs: statement {record.problem_statement_ref} ({len(STATEMENT)} B),"

@@ -25,6 +25,7 @@ from assay.catalog.store import FileCatalog
 from assay.eval import tools as arm_tools
 from assay.eval.adapters import adapter_for
 from assay.eval.adapters.base import (
+    NO_TOOLS_NAMED,
     AgentProcessResult,
     AgentReport,
     HarnessAdapter,
@@ -261,7 +262,8 @@ def test_an_arm_that_names_no_tools_is_passed_over_and_the_arms_after_it_are_ask
 
     assert (out.exit_code, out.message) == (
         1,
-        "arm lost: the cli adapter has no way to give a harness MCP servers or hooks (harness cc)",
+        "arm lost: the cli adapter has no way to give a harness hooks: no shape of them is"
+        " generic (harness cc)",
     )
 
 
@@ -286,7 +288,8 @@ class _Noting(HarnessAdapter):
         super().__init__(HarnessSpec(name="noting", adapter="noting"))
         self.reported: list[ToolsSpec] = []
 
-    def refused_tools(self) -> str | None:
+    def refused_tools(self, tools: ToolsSpec = NO_TOOLS_NAMED) -> str | None:
+        _ = tools
         return None
 
     def invocation(self, ctx: TrialContext) -> Invocation:
@@ -506,7 +509,7 @@ def test_arms_of_a_run_recorded_before_tools_were_read_as_unrecorded(tmp_path: P
 
     with FileCatalog(old) as cat:
         with cat.transaction() as opened:
-            assert opened.execute("PRAGMA user_version").fetchone()[0] == 18
+            assert opened.execute("PRAGMA user_version").fetchone()[0] == 19
         store = EvalStore(cat)
         assert store.arm_tools("run-old") == {}
 
