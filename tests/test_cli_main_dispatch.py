@@ -878,7 +878,7 @@ def test_eval_report_hands_the_run_id_and_json_flag_to_run_report(
     rc = cli.main(["eval", "report", "run-8", "--config", "assay-eval.yaml", "--json"])
 
     assert rc == 0
-    assert handled == [((_CONFIG, "run-8"), {"as_json": True})], handled
+    assert handled == [((_CONFIG, "run-8"), {"as_json": True, "baseline": None})], handled
 
 
 def test_eval_compare_hands_the_a_arms_then_the_b_arms_to_run_compare(
@@ -908,7 +908,7 @@ def test_eval_compare_hands_the_a_arms_then_the_b_arms_to_run_compare(
     assert handled == [
         (
             (_CONFIG, ["run-a:arm-1", "run-b:arm-1", "run-a:arm-2"]),
-            {"as_json": True, "include_superseded": False},
+            {"as_json": True, "include_superseded": False, "no_baseline": False},
         )
     ], handled
 

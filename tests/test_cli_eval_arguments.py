@@ -373,18 +373,21 @@ def test_eval_report_hands_run_report_the_run_and_its_json_wish(
     cfg = _eval_config(tmp_path)
     seen: dict[str, object] = {}
 
-    def fake_run_report(config: EvalConfig, run_id: str, *, as_json: bool = False) -> int:
+    def fake_run_report(
+        config: EvalConfig, run_id: str, *, as_json: bool = False, baseline: object = None
+    ) -> int:
         _ = config
         seen["run_id"] = run_id
         seen["as_json"] = as_json
+        seen["baseline"] = baseline
         return 0
 
     monkeypatch.setattr(eval_run, "run_report", fake_run_report)
     assert cli.main(["eval", "report", "run-8", "--config", str(cfg), "--json"]) == 0
-    assert seen == {"run_id": "run-8", "as_json": True}, seen
+    assert seen == {"run_id": "run-8", "as_json": True, "baseline": None}, seen
     seen.clear()
     assert cli.main(["eval", "report", "run-8", "--config", str(cfg)]) == 0
-    assert seen == {"run_id": "run-8", "as_json": False}, seen
+    assert seen == {"run_id": "run-8", "as_json": False, "baseline": None}, seen
 
 
 def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
@@ -402,11 +405,13 @@ def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
         *,
         as_json: bool = False,
         include_superseded: bool = False,
+        no_baseline: bool = False,
     ) -> int:
         _ = config
         seen["arms"] = list(arms)
         seen["as_json"] = as_json
         seen["include_superseded"] = include_superseded
+        seen["no_baseline"] = no_baseline
         return 0
 
     monkeypatch.setattr(eval_run, "run_compare", fake_run_compare)
@@ -428,10 +433,16 @@ def test_eval_compare_hands_run_compare_the_a_arms_then_the_b_arms(
         "arms": ["run-1:arm-a", "run-2:arm-b", "run-3:arm-c"],
         "as_json": False,
         "include_superseded": True,
+        "no_baseline": False,
     }, seen
     seen.clear()
     assert cli.main(["eval", "compare", "--config", str(cfg)]) == 0
-    assert seen == {"arms": [], "as_json": False, "include_superseded": False}, seen
+    assert seen == {
+        "arms": [],
+        "as_json": False,
+        "include_superseded": False,
+        "no_baseline": False,
+    }, seen
 
 
 def test_eval_replay_hands_run_replay_the_trial_and_its_epoch(
