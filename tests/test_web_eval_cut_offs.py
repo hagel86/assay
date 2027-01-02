@@ -289,8 +289,8 @@ def test_the_note_stands_beside_a_total_and_not_beside_not_measured(cut: Site) -
     assert [one[-1] for one in arm_rows(compared.text)] == [f"unreliable; {TEN}", ""]
     trends = cut.get(f"/eval/trends?cohort={OTHERS}:{OTHERS}")
     assert [(one[4], one[-1]) for one in _rows(trends.text) if len(one) > 1] == [
-        (f"{BARE}: {BARE_ARM}", f"unreliable; {TEN}; not drawn"),
-        (f"{BARE}: {BARE_OTHER}", ""),
+        (f"{BARE}: {BARE_ARM}", f"unreliable; {TEN}; drift alert; not drawn"),
+        (f"{BARE}: {BARE_OTHER}", "drift alert"),  # the run's broken share is the arm's
     ]
 
 
@@ -317,7 +317,7 @@ def test_the_trends_page_marks_a_point_whose_arm_s_trials_were_cut_off(cut: Site
     assert page.status == 200
     assert [(one[4], one[-1]) for one in _rows(page.text) if len(one) > 1] == [
         (f"{CUT}: {ARM_A}", NINE),
-        (f"{TORN}: {TORN_ARM}", f"unreliable; {TEN}; not drawn"),
+        (f"{TORN}: {TORN_ARM}", f"unreliable; {TEN}; drift alert; not drawn"),
         (f"{CUT}: {ARM_B}", ""),
     ]
 

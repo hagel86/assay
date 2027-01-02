@@ -438,11 +438,11 @@ def test_the_row_of_an_unreliable_point_stays_in_the_table_greyed_and_saying_so(
 
     assert tag == f'<tr class="{NOT_DRAWN}">'
     assert cells[4:7] == [f"{UNSOUND}: {ARM_A}", "1", "100.0%"]
-    assert cells[-1] == "unreliable; not drawn"
+    assert cells[-1] == "unreliable; drift alert; not drawn"
     assert _row(_shown(tides), f"{UNSOUND}: {ARM_B}")[0] == "<tr>", "a sound arm of the same run"
     assert _row(_shown(tides), "ebb-3: arm-a")[0] == "<tr>"
     tag, cells = _row(_page(tides, {ASKED: "1"}), f"{UNSOUND}: {ARM_A}")
-    assert (tag, cells[-1]) == ("<tr>", "unreliable")
+    assert (tag, cells[-1]) == ("<tr>", "unreliable; drift alert")
 
 
 def test_the_style_sheet_greys_the_row_of_a_point_that_is_not_drawn(tides: Site) -> None:
