@@ -87,6 +87,8 @@ __all__ = [
     "StreamingRunner",
     "build_image",
     "docker_child_env",
+    "image_present",
+    "overlay_install",
     "pinned_ref",
     "resolve_image_digest",
     "streaming_runner",
@@ -659,6 +661,7 @@ def build_image(
     context: Path,
     tag: str,
     *,
+    mirror: str = "",
     process: ProcessRunner = subprocess_runner,
     secrets: Sequence[str] = (),
 ) -> str:
@@ -667,7 +670,10 @@ def build_image(
     The build is one ``docker build --file <dockerfile> --tag <tag> <context>`` through
     ``process`` with the scrubbed child environment — build arguments and secrets are
     never put in argv, and the CLI sees none of the caller's environment beyond the
-    docker variables — followed by one ``docker image inspect`` of the tag. The returned
+    docker variables — followed by one ``docker image inspect`` of the tag. ``mirror``,
+    when named, reaches the build as ``--build-arg ASSAY_MIRROR=<mirror>`` placed before
+    ``--file``: an internal mirror prefix is not a secret (the loader refuses one with
+    userinfo), and it is the one build argument a build is ever given. The returned
     digest is the record's ``Id`` pushed through the same pin check
     :func:`resolve_image_digest` pins configured images with, so the caller holds
     ``sha256:`` and never the mutable tag.
@@ -678,9 +684,13 @@ def build_image(
     ``secrets``: enough to say why the build failed, never the whole log, never a
     credential. An inspect that fails or answers no readable ``Id`` raises it too.
     """
+    argv = ["docker", "build"]
+    if mirror:
+        argv.extend(["--build-arg", f"ASSAY_MIRROR={mirror}"])
+    argv.extend(["--file", str(dockerfile), "--tag", tag, str(context)])
     try:
         code, stdout, stderr = process(
-            ["docker", "build", "--file", str(dockerfile), "--tag", tag, str(context)],
+            argv,
             _child_env(),
             _BUILD_TIMEOUT_SECONDS,
         )
@@ -739,3 +749,197 @@ def _log_tail(text: str) -> str:
     characters of those."""
     lines = text.strip("\n").split("\n")[-_LOG_TAIL_LINES:]
     return "\n".join(lines)[-_LOG_TAIL_CHARACTERS:]
+
+
+# --- the install overlay's own calls (COLLECTOR 5.4, reuse before rebuild) ----------
+
+
+def overlay_install(
+    image_digest: str,
+    tree: Path,
+    command: Sequence[str],
+    *,
+    timeout: timedelta,
+    process: ProcessRunner = subprocess_runner,
+    secrets: Sequence[str] = (),
+) -> str:
+    """Install ``command`` in a container of ``image_digest`` over the tree at ``tree``
+    and answer the digest of the image the committed container made.
+
+    One ``docker create`` of the image *by digest* — the tree mounted at ``/work``, the
+    command words as written, the scrubbed child environment, no credential, the network
+    the image's build had (an install step needs it) — then one ``docker start -a`` under
+    ``timeout``. A container that exits 0 is committed untagged: ``docker commit``
+    answers the image's own ``sha256:`` Id, pinned through the same check every image is
+    pinned by — that digest is what the candidate's validation runs in and its record
+    pins, and the read-back depends on no name another overlay of the same source
+    running beside this one could move. The container is removed on every exit, a raise
+    included; no failure of the removal replaces the error that got us here. A non-zero
+    exit, a time box overrun, a container that cannot start, and a commit or an inspect
+    that fails raise :class:`RunnerInstallError` — the cheap path failing — whose
+    message carries the tail of what was printed, the last 40 lines and at most the
+    last 4096 characters,
+    scrubbed of ``secrets``."""
+    ref, _digest = _pinned(image_digest)
+    if not tree.is_absolute() or ":" in str(tree):
+        # A relative tree becomes a docker named volume; a ':' breaks the mount spec.
+        raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
+    name = f"assay-{uuid.uuid4()}"
+    env = _child_env()
+    try:
+        _overlay_step(
+            process,
+            env,
+            secrets,
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "-v",
+                f"{tree}:/work",
+                "-w",
+                "/work",
+                ref,
+                *command,
+            ],
+            _CREATE_TIMEOUT_SECONDS,
+            f"create {name}",
+        )
+        _overlay_step(
+            process,
+            env,
+            secrets,
+            ["docker", "start", "-a", name],
+            timeout.total_seconds(),
+            f"start {name}",
+        )
+        _code, stdout, _stderr = _overlay_step(
+            process,
+            env,
+            secrets,
+            ["docker", "commit", name],
+            _COMMIT_TIMEOUT_SECONDS,
+            f"commit {name}",
+        )
+        try:  # the commit's own Id must survive the same pin a configured image is pinned by
+            _, digest = _pinned(stdout.strip())
+        except ValueError as error:
+            raise RunnerInstallError(f"docker commit {name} pins nothing: {error}") from None
+        return digest
+    finally:
+        _remove_quietly(process, name, env)
+
+
+# An overlay's create and inspect are quick, its commit writes the tree as a layer, and
+# its removal follows the runner's own box.
+_CREATE_TIMEOUT_SECONDS = 60.0
+_COMMIT_TIMEOUT_SECONDS = _BUILD_TIMEOUT_SECONDS
+
+
+def _overlay_step(
+    process: ProcessRunner,
+    env: Mapping[str, str],
+    secrets: Sequence[str],
+    argv: Sequence[str],
+    timeout: float,
+    what: str,
+) -> tuple[int, str, str]:
+    """One docker call of an overlay. A call that cannot run, runs past its box or exits
+    non-zero raises :class:`RunnerInstallError` — the cheap path failing — whose message
+    carries the scrubbed tail of what was printed."""
+    try:
+        code, stdout, stderr = process(argv, env, timeout)
+    except subprocess.TimeoutExpired as error:
+        tail = scrub(_log_tail(_printed(error.stdout, error.stderr)), secrets)
+        raise RunnerInstallError(
+            f"docker {what} went over its time box; log tail:\n{tail}"
+        ) from None
+    except OSError as error:
+        raise RunnerInstallError(f"the docker CLI could not be started: {error}") from None
+    if code != 0:
+        tail = scrub(_log_tail(stdout + "\n" + stderr), secrets)
+        raise RunnerInstallError(f"docker {what} failed (exit {code}); log tail:\n{tail}")
+    return code, stdout, stderr
+
+
+def _remove_quietly(process: ProcessRunner, name: str, env: Mapping[str, str]) -> None:
+    """``docker rm -f`` the named container, best effort: no failure of the cleanup is a
+    second error on top of the one that got us here."""
+    try:
+        process(["docker", "rm", "-f", name], env, _KILL_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 - whatever the cleanup raised, the answer stands
+        pass
+
+
+def freeze_output(
+    image_digest: str,
+    tree: Path,
+    command: Sequence[str],
+    *,
+    timeout: timedelta,
+    process: ProcessRunner = subprocess_runner,
+) -> tuple[int, str]:
+    """Run the freeze command (COLLECTOR 5.4, freeze and mirror) in one container of
+    ``image_digest`` over the tree at ``tree`` — created and started attached exactly as
+    an overlay's is, under ``timeout`` — and answer the command's exit code and what it
+    printed on stdout. The freeze failing is data, not an error: a container that cannot
+    start or one that runs past its box answers a non-zero code and what was printed, and
+    no exception leaves this call. The container is removed on every exit."""
+    ref, _digest = _pinned(image_digest)
+    if not tree.is_absolute() or ":" in str(tree):
+        raise ValueError(f"tree {str(tree)!r} must be an absolute path without ':'")
+    name = f"assay-{uuid.uuid4()}"
+    env = _child_env()
+    try:
+        _overlay_step(
+            process,
+            env,
+            (),
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "-v",
+                f"{tree}:/work",
+                "-w",
+                "/work",
+                ref,
+                *command,
+            ],
+            _CREATE_TIMEOUT_SECONDS,
+            f"create {name}",
+        )
+        try:
+            code, stdout, _stderr = process(
+                ["docker", "start", "-a", name], env, timeout.total_seconds()
+            )
+            return code, stdout
+        except subprocess.TimeoutExpired as error:
+            return 124, _printed(error.stdout, error.stderr)
+        except OSError:
+            return 1, ""
+    except RunnerInstallError:
+        return 1, ""
+    finally:
+        _remove_quietly(process, name, env)
+
+
+def image_present(digest: str, *, process: ProcessRunner = subprocess_runner) -> bool:
+    """Whether the daemon holds the image ``digest``: one ``docker image inspect`` of
+    the digest, whose record must name an image — a pruned image reads as absent, as do
+    an inspect that cannot run and one that answers nothing readable."""
+    try:
+        code, stdout, _stderr = process(
+            ["docker", "image", "inspect", digest], _child_env(), INSPECT_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if code != 0:
+        return False
+    try:
+        _inspect_digests(stdout, digest)
+    except RunnerInstallError:
+        return False
+    return True

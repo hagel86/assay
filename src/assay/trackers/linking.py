@@ -9,7 +9,9 @@ the rest of its text. Without ``project_keys``, several distinct regex keys are
 listed project prefix count, and several keys that count are still ambiguous — the
 project filter decides *which* keys count, not which of them wins. Several closing
 references are not ambiguous: the first in scan order wins deterministically, one
-ticket per record (G17).
+ticket per record (G17). Step 1 is GitHub's spelling of a ticket, and names none of
+jira's: that tracker takes ``link(..., closing_references=False)`` and links by its
+patterns alone.
 """
 
 from __future__ import annotations
@@ -18,12 +20,18 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from assay.collect.record import strip_html_comments
-from assay.trackers.base import Candidate, TicketComment
+from assay.trackers.base import Candidate, DevLink, TicketComment
 
 CLOSING_SOURCE = "closing_reference"  # link_sources value of step 1
 REGEX_SOURCE = "regex"  # link_sources value of step 2
+DEV_PANEL_SOURCE = "dev_panel"  # link_sources value of a ticket's development panel
+
+# The key pattern a jira tracker links by when neither the tracker nor the source
+# configures one: a Jira project key, upper case letters and digits, a dash, a number.
+JIRA_KEY_PATTERN = r"\b([A-Z][A-Z0-9]+-\d+)\b"
 
 CLOSING_KEYWORDS: tuple[str, ...] = (
     "close",
@@ -131,12 +139,17 @@ def link(
     *,
     project_keys: Sequence[str] = (),
     link_patterns: Sequence[str] = (),
+    closing_references: bool = True,
 ) -> Link:
     """The keys ``candidate`` links to, best first, and the step that found them.
 
+    Step 1 is left out when ``closing_references`` is false: a tracker whose tickets
+    the reference's number does not name — jira, which reads a bare number at its
+    issue endpoint as an issue's id — links by its patterns alone.
+
     Raises :class:`LinkAmbiguous` when the regex step counts several distinct keys —
     the keys left after ``project_keys`` kept only the ones of a listed project."""
-    closing = _closing_keys(candidate)
+    closing = _closing_keys(candidate) if closing_references else ()
     if closing:  # step 1 wins; the regexes are not consulted at all. G17: one ticket per
         # record, so several closing references pick the first in scan order, and the
         # rest are dropped rather than aggregated.
@@ -155,9 +168,15 @@ def link_keys(
     *,
     project_keys: Sequence[str] = (),
     link_patterns: Sequence[str] = (),
+    closing_references: bool = True,
 ) -> tuple[str, ...]:
     """The keys ``candidate`` links to, best first; ``()`` when nothing links."""
-    return link(candidate, project_keys=project_keys, link_patterns=link_patterns).keys
+    return link(
+        candidate,
+        project_keys=project_keys,
+        link_patterns=link_patterns,
+        closing_references=closing_references,
+    ).keys
 
 
 def hints_before(
@@ -181,12 +200,30 @@ def hints_before(
     )
 
 
+def dev_panel_link(links: Sequence[DevLink], *, repo: str, number: int) -> bool:
+    """Whether the ticket's development panel holds the candidate's pull: an entry
+    whose pull number is the candidate's and whose URL path is ``/{owner}/{repo}/
+    pull/{number}`` for the candidate's repository, compared without case."""
+    for entry in links:
+        if entry.pull_number != number:
+            continue
+        parts = [part for part in urlsplit(entry.url).path.split("/") if part]
+        if len(parts) != 4 or parts[2] != "pull" or parts[3] != str(number):
+            continue
+        if f"{parts[0]}/{parts[1]}".lower() == repo.strip().lower():
+            return True
+    return False
+
+
 __all__ = [
     "CLOSING_KEYWORDS",
     "CLOSING_SOURCE",
+    "DEV_PANEL_SOURCE",
+    "JIRA_KEY_PATTERN",
     "Link",
     "LinkAmbiguous",
     "REGEX_SOURCE",
+    "dev_panel_link",
     "hints_before",
     "link",
     "link_keys",

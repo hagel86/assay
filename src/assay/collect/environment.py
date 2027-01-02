@@ -36,23 +36,41 @@ import os
 import posixpath
 import re
 import shutil
+import stat
+import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from assay.collect.image_cache import ImageCache, image_key
+from assay.collect.journal import RunJournal
+from assay.collect.locks import lock_digest
 from assay.collect.paths import is_test_path
+from assay.collect.validation import RunnerInstallError
 from assay.config.errors import ConfigError
 from assay.config.schema import SourceConfig
-from assay.docker import ProcessRunner, build_image, subprocess_runner
+from assay.docker import (
+    ProcessRunner,
+    build_image,
+    freeze_output,
+    image_present,
+    overlay_install,
+    subprocess_runner,
+)
 
 __all__ = [
     "DockerfileFinding",
+    "OverlayRejected",
     "Recipe",
     "build_recipe",
+    "context_digest",
+    "install_overlay",
     "lint_dockerfile",
     "linted_dockerfile",
     "staged_context",
+    "staged_recipe",
 ]
 
 # Rules as the findings name them: the base-image rule, the pip rule and the network
@@ -197,12 +215,10 @@ def _instructions(text: str) -> list[_Instruction]:
     text, whatever wrote it.
     """
     instructions: list[_Instruction] = []
-    raw = text.split("\n")
-    index = 0
-    while index < len(raw):
-        stripped = raw[index].strip()
+    lines = iter(enumerate(text.split("\n"), start=1))
+    for number, line in lines:
+        stripped = line.strip()
         if not stripped or stripped.startswith("#"):
-            index += 1
             continue
         match = _WORD.match(stripped)
         assert match is not None  # ``stripped`` is not empty
@@ -211,18 +227,18 @@ def _instructions(text: str) -> list[_Instruction]:
         piece_lines: list[int] = []
         segment = match.group(2)
         while True:
-            body = segment.rstrip()
+            body = segment  # both of segment's sources are already stripped
             if body.endswith("\\") and not body.endswith("\\\\"):
                 pieces.append(body[:-1])
-                piece_lines.append(index + 1)
-                index += 1
-                if index >= len(raw):
+                piece_lines.append(number)
+                following = next(lines, None)
+                if following is None:
                     break
-                segment = raw[index].strip()
+                number, segment_line = following
+                segment = segment_line.strip()
                 continue
             pieces.append(segment)
-            piece_lines.append(index + 1)
-            index += 1
+            piece_lines.append(number)
             break
         instructions.append(
             _Instruction(
@@ -588,6 +604,7 @@ def build_recipe(
     test_paths: Sequence[str] = (),
     process: ProcessRunner = subprocess_runner,
     secrets: Sequence[str] = (),
+    mirror: str = "",
 ) -> str:
     """Build ``tag`` from ``recipe`` and pin the result by digest — from a staged copy
     of the context, never the recipe's own directory, never the working directory.
@@ -607,7 +624,274 @@ def build_recipe(
     could be known: the any-depth test-directory and test-file-pattern removal is what
     carries the isolation, and per-candidate excludes remain an open call.
     """
+    with staged_recipe(recipe, exclude=exclude, test_paths=test_paths) as (staged, _digest):
+        return build_image(
+            staged / recipe.path.name, staged, tag, mirror=mirror, process=process, secrets=secrets
+        )
+
+
+# --- the context digest, the overlay and the reuse (COLLECTOR 5.4, reuse before rebuild)
+
+
+class OverlayRejected(Exception):
+    """The install overlay failed for good (``environment.setup``): the cheap path and
+    the rebuild after it, or the one overlay a prebuilt image gets. ``detail`` is the
+    scrubbed tail of what the install printed, for the decision's detail."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def context_digest(tree: Path) -> str:
+    """The ``sha256:`` of a build context at ``tree``: every file, sorted by path, each
+    with its mode and its content digest, each field length-prefixed. A symlink is never
+    read: the staging copies none."""
+    files: list[tuple[str, str, str]] = []
+    for root, directories, names in os.walk(tree):
+        here = Path(root)
+        directories[:] = sorted(name for name in directories if not (here / name).is_symlink())
+        for name in sorted(names):
+            path = here / name
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(tree).as_posix()
+            mode = stat.S_IMODE(path.stat().st_mode)
+            files.append((relative, f"{mode:o}", _content_ref(path)))
+    digest = hashlib.sha256()
+    for where, spelling, ref in sorted(files):
+        for piece in (where, spelling, ref):
+            data = piece.encode()
+            digest.update(len(data).to_bytes(8) + data)
+    return "sha256:" + digest.hexdigest()
+
+
+def _content_ref(path: Path) -> str:
+    """The ``sha256:`` of the file's bytes, read in bounded memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(_READ_BYTES):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()
+
+
+# How much of one file the digests hold at once: a context file can be any size, and
+# nothing here reads it whole.
+_READ_BYTES = 1024 * 1024
+
+
+# The most a freeze may print (COLLECTOR 5.4): a frozen lockfile is a few kilobytes of
+# pins; five mebibytes is a log, not a lock, and is refused as a gold blob is capped.
+FREEZE_MAX_BYTES = 5 * 1024 * 1024
+
+
+@contextlib.contextmanager
+def staged_recipe(
+    recipe: Recipe, *, exclude: Sequence[str] = (), test_paths: Sequence[str] = ()
+) -> Iterator[tuple[Path, str]]:
+    """The staged context with the recipe written in, and its digest.
+
+    Yields ``(staged directory, digest)`` — the digest covers the recipe's text as the
+    lint read it, so whatever a ``COPY`` can name and the recipe itself are one key.
+    ``exclude`` removes further context-relative paths, as :func:`staged_context` does
+    (the run's own builds wire none; a caller that knows test files by name still can).
+    The staging is deleted on every exit, a raise included."""
     with staged_context(recipe.path.parent, exclude=exclude, test_paths=test_paths) as staged:
-        staged_recipe = staged / recipe.path.name
-        staged_recipe.write_text(recipe.text, encoding="utf-8")
-        return build_image(staged_recipe, staged, tag, process=process, secrets=secrets)
+        staged_recipe_path = staged / recipe.path.name
+        staged_recipe_path.write_text(recipe.text, encoding="utf-8")
+        yield staged, context_digest(staged)
+
+
+def install_overlay(
+    source: SourceConfig,
+    *,
+    image_digest: str,
+    dockerfile_ref: str,
+    tree: Path,
+    cache: ImageCache,
+    process: ProcessRunner,
+    secrets: Sequence[str] = (),
+    recipe: Recipe | None,
+    journal: RunJournal | None,
+    put_blob: Callable[[bytes], str],
+) -> tuple[str, str, str | None]:
+    """The image digest one candidate's validation runs in, the lock digest that image
+    was made for, and the frozen lockfile's blob reference (``environment.setup`` and
+    ``environment.freeze``, COLLECTOR 5.4).
+
+    ``tree`` is the tree at the candidate's own commit, whose dependency set the
+    install is for — and the install writes into it, so a caller hands a copy it can
+    spare. The tree's lock digest keys the cache, beside the image the overlay is
+    installed over (the same lock over a rebuilt recipe image is another overlay), and a
+    hit counts only while the stored command is the command as configured (an entry
+    installed by another command is not what this one is good for): a hit whose image
+    the daemon still holds is the candidate's digest, and nothing runs. A tree that
+    names no lock file says nothing another commit could share: nothing is looked up
+    for it and nothing stored. A miss installs the source's setup in a container of
+    ``image_digest`` over ``tree``, commits it, and stores it under the image it was
+    installed over. A failure is the cheap path failing: a Dockerfile source's recipe
+    image is rebuilt (cache bypassed, the new digest stored) and the overlay is tried
+    once more over that image; a second failure — or a first one on a source whose
+    image is prebuilt, which has no recipe — raises :class:`OverlayRejected`, the
+    candidate's rejection.
+
+    A source that names ``environment.freeze`` has it run once per dependency set, in a
+    container of the image the dependencies live in — the committed one after an
+    install, the cached one on a hit — and whatever it prints, read as UTF-8 and neither
+    empty nor over :data:`FREEZE_MAX_BYTES`, is stored once through ``put_blob``; the
+    reference lands in the cache entry, where one is stored, and in every record
+    admitted under that image. A freeze that fails, prints nothing or prints too much is
+    said on stderr and the environment is recorded without a frozen lock: the freeze is a
+    record of what was installed, not a gate."""
+    mirror = source.environment.mirror_prefix or ""
+    setup = _with_mirror(source.environment.setup, mirror)
+    freeze = _with_mirror(source.environment.freeze, mirror)
+    lock = lock_digest(tree, extra=source.environment.lockfiles)
+    key = image_key(source.id, dockerfile_ref, lock, base=image_digest, mirror=mirror)
+    cached = cache.get(key) if lock else None
+    if (
+        cached is not None
+        and image_present(cached.image, process=process)
+        and cached.command == tuple(setup)
+    ):
+        frozen = cached.frozen_lock_ref
+        if freeze and frozen is None:
+            frozen = _freeze_said(source, cached.image, tree, freeze, process, put_blob)
+            cache.put(
+                key,
+                image=cached.image,
+                how=cached.how,
+                command=cached.command,
+                lock_digest=cached.lock_digest,
+                frozen_lock_ref=frozen,
+            )
+        if journal is not None:
+            journal.image_reused(source.id, cached.image)
+        return cached.image, lock, frozen
+    base = image_digest
+    try:
+        overlaid = overlay_install(
+            image_digest,
+            tree,
+            setup,
+            timeout=source.environment.setup_timeout,
+            process=process,
+            secrets=secrets,
+        )
+    except RunnerInstallError as first:
+        if recipe is None:  # a prebuilt image has no recipe to rebuild: rejected at once
+            raise OverlayRejected(str(first)) from None
+        try:
+            rebuilt, rebuilt_key = _rebuilt_recipe_image(
+                source, recipe, process=process, secrets=secrets, mirror=mirror
+            )
+        except RunnerInstallError as second:
+            raise OverlayRejected(str(second)) from None
+        if journal is not None:
+            journal.image_rebuilt(source.id, rebuilt)
+        cache.put(rebuilt_key, image=rebuilt, how="built")
+        base = rebuilt
+        try:
+            overlaid = overlay_install(
+                rebuilt,
+                tree,
+                setup,
+                timeout=source.environment.setup_timeout,
+                process=process,
+                secrets=secrets,
+            )
+        except RunnerInstallError as second:
+            raise OverlayRejected(str(second)) from None
+    frozen = None
+    if freeze:
+        frozen = _freeze_said(source, overlaid, tree, freeze, process, put_blob)
+    if lock:
+        cache.put(
+            image_key(source.id, dockerfile_ref, lock, base=base, mirror=mirror),
+            image=overlaid,
+            how="overlaid",
+            command=tuple(setup),
+            lock_digest=lock,
+            frozen_lock_ref=frozen,
+        )
+    if journal is not None:
+        journal.image_overlaid(source.id, overlaid, lock)
+    return overlaid, lock, frozen
+
+
+def _with_mirror(words: Sequence[str], mirror: str) -> tuple[str, ...]:
+    """The command's words with ``{mirror}`` filled where a mirror is named; a
+    ``{mirror}`` under no mirror is refused when the config loads, so none reaches
+    here."""
+    if not mirror:
+        return tuple(words)
+    return tuple(word.replace("{mirror}", mirror) for word in words)
+
+
+def _freeze_said(
+    source: SourceConfig,
+    image: str,
+    tree: Path,
+    freeze: Sequence[str],
+    process: ProcessRunner,
+    put_blob: Callable[[bytes], str],
+) -> str | None:
+    """Run the freeze in a container of ``image`` over ``tree`` and answer the blob
+    reference of what it printed, or ``None`` — with the reason on stderr — where the
+    freeze fails, prints nothing, or prints more than :data:`FREEZE_MAX_BYTES`."""
+    code, printed = freeze_output(
+        image,
+        tree,
+        freeze,
+        timeout=source.environment.setup_timeout,
+        process=process,
+    )
+    if code != 0:
+        print(
+            f"assay: source {source.id}: the freeze ended with exit {code};"
+            " the environment is recorded without a frozen lock",
+            file=sys.stderr,
+        )
+        return None
+    if not printed.strip():
+        print(
+            f"assay: source {source.id}: the freeze printed nothing usable;"
+            " the environment is recorded without a frozen lock",
+            file=sys.stderr,
+        )
+        return None
+    if len(printed.encode("utf-8")) > FREEZE_MAX_BYTES:
+        print(
+            f"assay: source {source.id}: the freeze printed more than"
+            f" {FREEZE_MAX_BYTES} bytes; the environment is recorded without a frozen lock",
+            file=sys.stderr,
+        )
+        return None
+    return put_blob(printed.encode("utf-8"))
+
+
+def _rebuilt_recipe_image(
+    source: SourceConfig,
+    recipe: Recipe,
+    *,
+    process: ProcessRunner,
+    secrets: Sequence[str] = (),
+    mirror: str,
+) -> tuple[str, str]:
+    """The recipe's image built again — the cache bypassed for the build, the new digest
+    stored under the recipe's key — as ``(digest, key)``. The staging is the recipe's
+    own directory minus every test path, exactly as the first build staged it. The build
+    runs under a tag of this call's own, so two candidates rebuilding beside each other
+    cannot hand one the other's read-back; the tag stays, naming the digest the cache
+    stores, and the mirror stands over the rebuild as it stood over the first build."""
+    tag = f"assay-rebuild-{uuid.uuid4().hex[:12]}"
+    with staged_recipe(recipe, test_paths=source.test_paths) as (staged, context):
+        digest = build_image(
+            staged / recipe.path.name,
+            staged,
+            tag,
+            mirror=mirror,
+            process=process,
+            secrets=secrets,
+        )
+    return digest, image_key(source.id, recipe.content_ref, context, mirror=mirror)

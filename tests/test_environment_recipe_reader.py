@@ -8,6 +8,11 @@ multi-line continuations, comments, CRLF endings, UTF-8 BOMs, JSON exec arrays, 
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, SupportsIndex
+
 from assay.collect.environment import (
     _args_offset,
     _copy_sources,
@@ -18,6 +23,57 @@ from assay.collect.environment import (
 )
 
 PIN = "sha256:" + "ca11" * 16
+
+
+class _CountedLines:
+    """The lines a recipe's text splits into, counting how often the reader indexes
+    them, and refusing past a budget."""
+
+    def __init__(self, lines: list[str], budget: int) -> None:
+        self.lines = lines
+        self.reads = 0
+        self.budget = budget
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __getitem__(self, index: int) -> str:
+        self.reads += 1
+        if self.reads > self.budget:
+            raise AssertionError(
+                f"the reader indexed its lines {self.reads} times, past {self.budget}"
+            )
+        return self.lines[index]
+
+
+class _CountingText(str):
+    """A recipe text whose ``split`` answers the counted lines."""
+
+    counted: _CountedLines
+
+    def split(self, sep: str | None = None, maxsplit: SupportsIndex = -1) -> Any:
+        return self.counted
+
+
+def test_the_reader_touches_each_line_a_bounded_number_of_times() -> None:
+    """The line index moves forward only: a comment or blank line first, one second,
+    two instructions after, and a continuation, each read a bounded number of times,
+    the instructions coming back as they do from the plain text. Kills
+    ``assay.collect.environment.x__instructions__mutmut_13``, ``_14``, ``_54`` and
+    ``_55``: an index that resets or walks back never comes past the line it reads,
+    and the only death such a mutant had was a hang."""
+    lines = ["# a comment", "", "FROM python", "RUN echo a\\", "    b", "RUN echo ok"]
+    text = _CountingText("\n".join(lines))
+    text.counted = _CountedLines(lines, budget=6 * len(lines) + 10)
+
+    parsed = _instructions(text)
+
+    assert [(inst.word, inst.args, inst.first_line, inst.piece_lines) for inst in parsed] == [
+        ("from", "python", 3, (3,)),
+        ("run", "echo a\nb", 4, (4, 5)),
+        ("run", "echo ok", 6, (6,)),
+    ], parsed
+    assert text.counted.reads <= text.counted.budget
 
 
 # --- _instructions: splitting a recipe into instructions --------------------------
@@ -70,6 +126,36 @@ def test_the_reader_handles_crlf_and_bom_with_exact_finding_lines() -> None:
     text = f"\ufeff# header\r\nFROM python@{PIN}\r\nRUN pip install \\\r\n    requests\r\n"
     found = lint_dockerfile(text)
     assert [(f.rule, f.line) for f in found] == [("unpinned_pip", 4)], found
+
+
+def test_the_reader_ends_on_a_recipe_of_comments_blanks_and_continuations(
+    tmp_path: Path,
+) -> None:
+    """The line index walks forward only: a comment or blank line between instructions
+    and a continuation each leave it past the line it read. Kills
+    ``assay.collect.environment.x__instructions__mutmut_14``, ``_54`` and ``_55`` —
+    an index that steps back never comes back, so the parse runs in a subprocess of
+    its own under a small box: the probe hanging ends this test at once instead of
+    hanging the session a mutation run gives it."""
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "from assay.collect.environment import _instructions\n"
+        "text = '# one\\n\\nFROM scratch\\nRUN echo a\\\\\\n    b\\nRUN echo ok\\n'\n"
+        "print(len(_instructions(text)))\n",
+        encoding="utf-8",
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, str(probe)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError("the reader did not end on the recipe") from error
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.strip() == "3", result.stdout
 
 
 # --- _Instruction.line_at: mapping an args offset back to a physical line ---------

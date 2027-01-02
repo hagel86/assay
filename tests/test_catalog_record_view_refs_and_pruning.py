@@ -121,6 +121,9 @@ def test_the_show_view_names_every_field_under_its_own_key_with_its_own_value(
             "dockerfile_ref": "sha256:" + "d0c0" * 16,
             "test_cmd": ["python", "-m", "pytest", "tests"],
             "log_parser": "pytest_json",
+            "setup": [],
+            "lock_digest": "",
+            "mirror_prefix": "",
         },
         "gates": {
             "inline_tests": [],
@@ -162,6 +165,7 @@ def test_the_show_view_names_every_field_under_its_own_key_with_its_own_value(
                     "size": len(GOLD_BINARY),
                 }
             ],
+            "frozen_lock": None,
         },
         "collector_version": "9.9.9+sha.abcdef",
         "config_hash": "sha256:" + "c0de" * 16,

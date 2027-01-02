@@ -1,0 +1,31 @@
+{
+  "id": "10010",
+  "key": "PAY-12",
+  "fields": {
+    "summary": "Refund lag after a timed-out charge",
+    "description": {
+      "type": "doc",
+      "version": 1,
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [{"type": "text", "text": "Charges time out, then refunds lag behind."}]
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "retry the refund"}]}
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "status": {"name": "In Progress", "statusCategory": {"key": "in-progress"}},
+    "created": "2026-11-01T15:30:00.000+0530",
+    "project": {"key": "PAY", "name": "Payments"}
+  }
+}
